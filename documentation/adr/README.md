@@ -4,7 +4,7 @@ Decisions that shape the backend. Each record uses the [MADR 4.0](https://adr.gi
 
 Naming: `NNNN-kebab-title.md`, numbered in the order the decisions were taken. A record is never rewritten after acceptance. A later decision supersedes it with a new ADR and a status change.
 
-The first eight decisions were taken by the owner on 2026-11-16, the next two on 2026-11-17, ADR 0011 (open decision D6) was recorded on 2026-11-22, and ADR 0012 (open decision D10) the same day. ADRs 0001 to 0011 are implemented in steps S1–S3 of the 2026-11 cleanup (S1 structure, S2 taskiq reliability, S3 style pass, strict ruff/mypy, docs); ADR 0012 in step B1.1 of review phase 2 (data layer). ADR 0013 (open decision D4) and ADR 0014 (open decision D9) were decided and implemented on 2026-11-23. ADRs 0015 and 0016 were decided on 2026-12-07 with the rest of the API contract (review phase 2, block B2).
+The first eight decisions were taken by the owner on 2026-11-16, the next two on 2026-11-17, ADR 0011 (open decision D6) was recorded on 2026-11-22, and ADR 0012 (open decision D10) the same day. ADRs 0001 to 0011 are implemented in steps S1–S3 of the 2026-11 cleanup (S1 structure, S2 taskiq reliability, S3 style pass, strict ruff/mypy, docs); ADR 0012 in step B1.1 of review phase 2 (data layer). ADR 0013 (open decision D4) and ADR 0014 (open decision D9) were decided and implemented on 2026-11-23. ADRs 0015 and 0016 were decided on 2026-12-07 with the rest of the API contract (review phase 2, block B2), and ADR 0017 with it, implemented on 2026-12-08.
 
 | ADR | Title | Status | Date | Open decision |
 |---|---|---|---|---|
@@ -24,5 +24,6 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0014](0014-idempotency-keys-in-postgres-same-transaction.md) | Idempotency keys in PostgreSQL, in the transaction of the business write | accepted | 2026-11-23 | D9 |
 | [0015](0015-refresh-token-reuse-interval.md) | A short reuse interval for the previous refresh token | accepted | 2026-12-07 | |
 | [0016](0016-forced-password-change-as-restricted-session.md) | A forced password change makes the account a restricted session | accepted | 2026-12-07 | |
+| [0017](0017-cursor-pagination.md) | Cursor pagination in the core | accepted | 2026-12-08 | |
 
 Conventions that follow from these decisions are in [AGENTS.md](../../AGENTS.md).

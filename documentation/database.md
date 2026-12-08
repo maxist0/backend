@@ -61,7 +61,7 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 - Use `select()` with explicit columns or entities, and `await db.execute(...)`.
 - Avoid lazy loads in async code (they raise): use `selectinload` or `joinedload` in the query, or `await db.refresh(obj, [...])`.
 - Return ORM objects from crud and service functions and convert them to response models in the service or router; never return an ORM object from a route.
-- Bound every list: a route takes `limit` and `offset` with a maximum; order by a stable key.
+- Bound every list: a list route uses `Pagination` and `paginate` from `app.core` (keyset pages on a UUID key, `limit` at most 100), with an index on the filter columns and the key ([modules.md](modules.md#listing-with-pagination)).
 - Lock rows in the documented order: `idempotency_keys` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
 - Database error text can contain user data. Code that reacts to a database error uses `constraint_name(exc)` or the SQLSTATE from `app.core`, and logs with `log_unexpected_error`.
 

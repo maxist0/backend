@@ -11,7 +11,7 @@ The guide builds a `notes` module: each signed-in user has private notes, and a 
 | Method | Path | Status | Purpose |
 |---|---|---|---|
 | POST | `/api/v1/notes` | 201 | Create a note; queues the word count |
-| GET | `/api/v1/notes` | 200 | List your notes, newest first (`limit` 1 to 100, `offset`) |
+| GET | `/api/v1/notes` | 200 | List your notes, newest first, a page at a time (`limit` 1 to 100, `cursor`) |
 | GET | `/api/v1/notes/{note_id}` | 200 | Read one note |
 | PATCH | `/api/v1/notes/{note_id}` | 200 | Change the title or the text |
 | DELETE | `/api/v1/notes/{note_id}` | 204 | Delete a note |
@@ -69,8 +69,9 @@ class Note(UUIDPrimaryKey, Timestamps, Base):
     """A note that belongs to one user."""
 
     __tablename__ = "notes"
-    # Serves the owner's list (newest first) and the foreign key's lookups.
-    __table_args__ = (Index("ix_notes_owner_id_created_at", "owner_id", "created_at"),)
+    # Serves the owner's list (newest first along the UUIDv7 id) and the
+    # foreign key's lookups.
+    __table_args__ = (Index("ix_notes_owner_id_id", "owner_id", "id"),)
 
     owner_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -160,11 +161,11 @@ class NoteNotFoundError(NotFound):
 """Data-access layer of the notes module: queries on `notes`."""
 
 import uuid
-from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import Pagination, paginate
 from app.modules.notes.models import Note
 
 
@@ -182,17 +183,12 @@ async def get_note(db: AsyncSession, note_id: uuid.UUID) -> Note | None:
 
 
 async def list_notes(
-    db: AsyncSession, owner_id: uuid.UUID, *, limit: int, offset: int
-) -> Sequence[Note]:
-    """Return a page of the owner's notes, newest first."""
-    result = await db.execute(
-        select(Note)
-        .where(Note.owner_id == owner_id)
-        .order_by(Note.created_at.desc(), Note.id)
-        .limit(limit)
-        .offset(offset)
+    db: AsyncSession, owner_id: uuid.UUID, page: Pagination
+) -> tuple[list[Note], str | None]:
+    """Return a page of the owner's notes, newest first, and the next cursor."""
+    return await paginate(
+        db, select(Note).where(Note.owner_id == owner_id), key=Note.id, page=page
     )
-    return result.scalars().all()
 
 
 async def delete_note(db: AsyncSession, note: Note) -> None:
@@ -210,10 +206,10 @@ async def delete_note(db: AsyncSession, note: Note) -> None:
 """Business logic of the notes module: a user's notes and their word count."""
 
 import uuid
-from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import Pagination
 from app.modules.notes import crud
 from app.modules.notes.errors import NoteNotFoundError
 from app.modules.notes.models import Note
@@ -262,10 +258,10 @@ async def create_note(db: AsyncSession, owner: User, *, title: str, body: str) -
 
 
 async def list_notes(
-    db: AsyncSession, owner: User, *, limit: int, offset: int
-) -> Sequence[Note]:
-    """Return a page of the owner's notes, newest first."""
-    return await crud.list_notes(db, owner.id, limit=limit, offset=offset)
+    db: AsyncSession, owner: User, page: Pagination
+) -> tuple[list[Note], str | None]:
+    """Return a page of the owner's notes, newest first, and the next cursor."""
+    return await crud.list_notes(db, owner.id, page)
 
 
 async def get_note(db: AsyncSession, owner: User, note_id: uuid.UUID) -> Note:
@@ -385,12 +381,13 @@ A task that must run on a schedule adds `schedule=[{"cron": "0 3 * * *"}]` (UTC)
 """HTTP routes of the notes module: the signed-in user's notes (`/notes`)."""
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Response, status
 
 from app.core import (
     DbSession,
+    Page,
+    Pagination,
     RateLimitedError,
     Unauthorized,
     problem_responses,
@@ -444,14 +441,18 @@ async def create_note(
     responses=problem_responses(Unauthorized, PasswordChangeRequiredError, 422),
 )
 async def list_notes(
-    db: DbSession,
-    current_user: CurrentUser,
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
-) -> list[NoteResponse]:
-    """Return a page of the signed-in user's notes, newest first."""
-    notes = await service.list_notes(db, current_user, limit=limit, offset=offset)
-    return [service.note_to_response(note) for note in notes]
+    db: DbSession, current_user: CurrentUser, page: Pagination
+) -> Page[NoteResponse]:
+    """Return a page of the signed-in user's notes, newest first.
+
+    Pass `next_cursor` as `cursor` to get the next page; it is `null` on the
+    last page.
+    """
+    notes, next_cursor = await service.list_notes(db, current_user, page)
+    return Page[NoteResponse](
+        items=[service.note_to_response(note) for note in notes],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get(
@@ -682,9 +683,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name=op.f("pk_notes")),
     )
     op.create_index(
-        "ix_notes_owner_id_created_at",
+        "ix_notes_owner_id_id",
         "notes",
-        ["owner_id", "created_at"],
+        ["owner_id", "id"],
         unique=False,
     )
     # ### end Alembic commands ###
@@ -693,7 +694,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     # ### commands auto generated by Alembic - please adjust! ###
-    op.drop_index("ix_notes_owner_id_created_at", table_name="notes")
+    op.drop_index("ix_notes_owner_id_id", table_name="notes")
     op.drop_table("notes")
     # ### end Alembic commands ###
 ```
@@ -870,7 +871,8 @@ class TestOwnership:
 
         r = client.get(NOTES, headers=bearer(alice))
 
-        assert [note["title"] for note in r.json()] == ["second", "first"]
+        assert [note["title"] for note in r.json()["items"]] == ["second", "first"]
+        assert r.json()["next_cursor"] is None
 
     def test_answers_404_for_another_users_note(
         self, client: TestClient, db: Db
@@ -964,6 +966,52 @@ uv run pytest
 ## Docstrings and comments
 
 House style ([AGENTS.md → Comments and docstrings](../AGENTS.md#comments-and-docstrings)), as in the example: English, Google-style docstrings with single backticks, `Args:`, `Returns:` and `Raises:` where they add something, and an inline comment only for a WHY the code cannot express. Public functions and classes need a docstring (ruff `D`, google convention); route docstrings are user-facing. No ADR, review or phase IDs in code: they belong in commit messages and ADRs.
+
+## Listing with pagination
+
+A route that returns a list takes `page: Pagination`, its crud function runs `paginate(...)`, and it returns `Page[XResponse]`, all from `app.core` ([ADR 0017](adr/0017-cursor-pagination.md)). The notes example above does exactly this:
+
+```python
+# crud.py
+async def list_notes(
+    db: AsyncSession, owner_id: uuid.UUID, page: Pagination
+) -> tuple[list[Note], str | None]:
+    """Return a page of the owner's notes, newest first, and the next cursor."""
+    return await paginate(
+        db, select(Note).where(Note.owner_id == owner_id), key=Note.id, page=page
+    )
+
+
+# router.py
+@router.get(
+    "",
+    status_code=status.HTTP_200_OK,
+    summary="List the current user's notes",
+    responses=problem_responses(Unauthorized, PasswordChangeRequiredError, 422),
+)
+async def list_notes(
+    db: DbSession, current_user: CurrentUser, page: Pagination
+) -> Page[NoteResponse]:
+    """Return a page of the signed-in user's notes, newest first.
+
+    Pass `next_cursor` as `cursor` to get the next page; it is `null` on the
+    last page.
+    """
+    notes, next_cursor = await service.list_notes(db, current_user, page)
+    return Page[NoteResponse](
+        items=[service.note_to_response(note) for note in notes],
+        next_cursor=next_cursor,
+    )
+```
+
+- **Query parameters:** `limit` (default 20, 1 to 100) and `cursor`, the `next_cursor` of the previous page. A cursor that this API did not issue is a 422 `validation_error` at `query.cursor`, a `limit` out of range one at `query.limit`. List `422` in `responses`.
+- **Order:** newest first along `key`, one unique and immutable UUID column, normally the UUIDv7 primary key (`Model.id`). `paginate` replaces any ordering or limit of the statement. A table that opted out to UUIDv4 keys still pages stably, but not by age.
+- **Filters:** put every filter, the caller's ownership above all, into the statement. It runs on every page, so a cursor cannot reach rows the caller may not see; the cursor is not signed.
+- **Index:** one on the filter columns and the key together, here `(owner_id, id)`, so a page is one index range scan.
+- **Stable under writes:** rows created after the first page have larger keys and do not appear on the following pages; a deleted row, the cursor's own included, leaves no gap and no duplicate.
+- **What it does not do:** no total count, no backward paging, no sort options. A list that needs them is a core change; ask first.
+- Annotate the crud and service functions' `page` parameter with `Pagination` too: it is the validated `limit` and cursor.
+- Tests: `tests/integration/core/test_pagination.py` pages a probe route over 45 rows, with inserts and a deletion between pages.
 
 ## Rate-limiting a route
 
@@ -1064,6 +1112,7 @@ Tests: send `headers=keyed(new_idempotency_key())` and check a replay with `asse
 | A FastAPI dependency | `dependencies.py` with `Annotated` aliases, for example `CurrentUser` in `src/app/modules/users/dependencies.py` |
 | Email | Put Jinja templates into `templates/` (never `base.html`; that is the core layout in `src/app/core/templates/`) and call `send_templated_email(..., template_dir=...)` from a task. It returns `False` when mail is not configured. See `src/app/modules/auth/tasks.py` |
 | Caching | `@cached(ttl, key)` and `invalidate(pattern)` from `app.core`; the key holds every input that changes the result, `{user_id}` included ([redis.md](redis.md)) |
+| Lists | `Pagination`, `paginate` and `Page` from `app.core`, see [Listing with pagination](#listing-with-pagination) |
 | Rate limits | `rate_limit(...)` on a route or `hit(...)` in a service, see [Rate-limiting a route](#rate-limiting-a-route) |
 | Safe retries | `Idempotent` from `app.modules.users` on every route that creates something or has a side effect, see [Making a route idempotent](#making-a-route-idempotent) |
 | Roles and permissions, user events, per-module settings | Not offered yet (open decision D3, [ADR 0001](adr/0001-core-and-module-contract.md)). A new setting is an edit to `src/app/core/config.py`, which needs the owner's approval. Do not build workarounds. |

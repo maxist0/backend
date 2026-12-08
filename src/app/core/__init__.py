@@ -37,6 +37,7 @@ from app.core.idempotency import idempotent
 from app.core.logging import get_logger
 from app.core.mail import get_mailer, mail_delivery_error, send_templated_email
 from app.core.module import Module
+from app.core.pagination import Page, Pagination, paginate
 from app.core.rate_limiting import by_ip, by_ipv6_48, hit, rate_limit
 from app.core.security import (
     TokenData,
@@ -62,6 +63,8 @@ __all__ = [
     "Forbidden",
     "Module",
     "NotFound",
+    "Page",
+    "Pagination",
     "ProblemDetail",
     "RateLimitedError",
     "RedisDep",
@@ -92,6 +95,7 @@ __all__ = [
     "log_unexpected_error",
     "login_admission_limiter",
     "mail_delivery_error",
+    "paginate",
     "password_needs_rehash",
     "problem_responses",
     "rate_limit",
