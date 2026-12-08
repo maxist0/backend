@@ -27,7 +27,7 @@ CLIENT_COLUMNS = ("ip_address", "user_agent", "device_id", "device_name")
 
 
 class TestRefreshGate:
-    @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_refresh_with_reused_token_revokes_newest_token_too(
         self, client: TestClient, db: Db
     ) -> None:
@@ -46,7 +46,7 @@ class TestRefreshGate:
         assert newest.status_code == 401
         assert active_session_count(db, "alice") == 0
 
-    @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_reuse_detection_writes_session_revoked_audit_row(
         self, client: TestClient, db: Db
     ) -> None:
@@ -63,7 +63,7 @@ class TestRefreshGate:
         assert detail
         assert "reuse" in detail.lower()
 
-    @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_rotation_clears_the_client_data_of_the_consumed_session(
         self, client: TestClient, db: Db
     ) -> None:
@@ -102,7 +102,7 @@ class TestRefreshGate:
         assert replay.status_code == 401
         assert active_session_count(db, "alice") == 0
 
-    @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_concurrent_refresh_with_same_cookie_yields_exactly_one_200(
         self, client: TestClient
     ) -> None:

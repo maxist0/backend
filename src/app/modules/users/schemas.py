@@ -30,6 +30,9 @@ class UserResponse(BaseModel):
     profile_picture_url: str | None = None
     is_active: bool
     is_email_verified: bool
+    # True after an administrator forced a password change: until the
+    # password is changed, other routes answer 403 `password_change_required`.
+    password_change_required: bool
     created_at: datetime
     last_login_at: datetime | None = None
     # Placeholder until user preferences exist. Any keeps the published schema

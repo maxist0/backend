@@ -48,6 +48,8 @@ from tests.helpers import (
 # Every test here registers users; record their mails instead of skipping them.
 pytestmark = pytest.mark.usefixtures("captured_emails")
 
+ME = "/api/v1/users/me"
+
 
 @pytest.fixture
 def actor() -> str:
@@ -232,15 +234,18 @@ class TestUserActions:
         assert row["is_locked"] is True
         assert row["locked_until"] is None
 
-    def test_force_password_change_sets_must_change_and_audits(
+    def test_force_password_change_restricts_the_live_session_and_audits(
         self, client: TestClient, db: Db, actor: str
     ) -> None:
         register_ok(client, username="alice")
+        access = login_tokens(client, "alice").access
         admin_login(client)
 
         run_action(client, "user", "force-password-change", [user_id_of(db, "alice")])
 
-        assert db.scalar("SELECT must_change FROM password_credentials") is True
+        assert db.scalar("SELECT password_change_required FROM users") is True
+        r = client.patch(ME, json={"display_name": "x"}, headers=bearer(access))
+        assert (r.status_code, r.json()["code"]) == (403, "password_change_required")
         assert audit_rows(db, "password_change_forced") == [
             {
                 "user_id": user_id_of(db, "alice"),
@@ -261,6 +266,7 @@ class TestUserActions:
 
         assert r.status_code == 303
         assert audit_rows(db, "password_change_forced") == []
+        assert db.scalar("SELECT password_change_required FROM users") is False
 
     @pytest.mark.parametrize(
         ("slug", "event"),

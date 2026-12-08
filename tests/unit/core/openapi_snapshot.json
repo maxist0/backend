@@ -172,6 +172,11 @@
             "title": "Expires In",
             "type": "integer"
           },
+          "password_change_required": {
+            "description": "An administrator forced a password change: until `PUT /users/me/password` succeeds, routes other than the profile, the password change, refresh and the logouts answer 403 `password_change_required`.",
+            "title": "Password Change Required",
+            "type": "boolean"
+          },
           "token_type": {
             "const": "bearer",
             "default": "bearer",
@@ -185,7 +190,8 @@
         "required": [
           "access_token",
           "expires_in",
-          "user"
+          "user",
+          "password_change_required"
         ],
         "title": "LoginResponse",
         "type": "object"
@@ -503,6 +509,10 @@
             ],
             "title": "Last Login At"
           },
+          "password_change_required": {
+            "title": "Password Change Required",
+            "type": "boolean"
+          },
           "permissions": {
             "items": {
               "type": "string"
@@ -553,6 +563,7 @@
           "permissions",
           "is_active",
           "is_email_verified",
+          "password_change_required",
           "created_at"
         ],
         "title": "UserResponse",
@@ -675,7 +686,7 @@
     },
     "/api/v1/auth/email/verify": {
       "post": {
-        "description": "Redeem the token of a verification or email-change link.\n\nA verification link marks the address verified. An email-change link\nswitches the account to the new address (409 `email_taken` if another\naccount took it meanwhile). Each token works once. At most 10 attempts\nper 15 minutes from one client address; more get 429 with `Retry-After`.",
+        "description": "Redeem the token of a verification or email-change link.\n\nA verification link marks the address verified. An email-change link\nswitches the account to the new address (409 `email_taken` if another\naccount took it meanwhile). Each token works once. A refused token gets\n400 with `token_used`, `token_expired` or `token_invalid`, as on the\npassword reset. At most 10 attempts per 15 minutes from one client\naddress; more get 429 with `Retry-After`.",
         "operationId": "email_verify_api_v1_auth_email_verify_post",
         "parameters": [
           {
@@ -710,7 +721,7 @@
                 }
               }
             },
-            "description": "Bad Request: `invalid_token`, `idempotency_key_invalid`"
+            "description": "Bad Request: `token_invalid`, `token_expired`, `token_used`, `idempotency_key_invalid`"
           },
           "409": {
             "content": {
@@ -788,6 +799,16 @@
             },
             "description": "Unauthorized: `unauthorized`"
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
           "409": {
             "content": {
               "application/problem+json": {
@@ -832,7 +853,7 @@
     },
     "/api/v1/auth/login": {
       "post": {
-        "description": "Sign in with the OAuth2 password form (`username`, `password`).\n\nReturns an access token and the user. The refresh token is set as an\nhttpOnly cookie for the auth routes. A wrong password, an unknown user and\na locked or deactivated account all get the same 401.\n\nAt most 20 attempts per minute from one client address (an IPv6 client\nper /64, and 100 per minute per /48), and 10 per 15 minutes for one\nusername from one address, whether the account exists or not; more get\n429 with `Retry-After`.",
+        "description": "Sign in with the OAuth2 password form (`username`, `password`).\n\nReturns an access token and the user. The refresh token is set as an\nhttpOnly cookie for the auth routes. A wrong password, an unknown user and\na locked or deactivated account all get the same 401. With\n`password_change_required` the session is restricted until the password\nis changed (`PUT /users/me/password`).\n\nAt most 20 attempts per minute from one client address (an IPv6 client\nper /64, and 100 per minute per /48), and 10 per 15 minutes for one\nusername from one address, whether the account exists or not; more get\n429 with `Retry-After`.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -929,7 +950,7 @@
     },
     "/api/v1/auth/logout-all": {
       "post": {
-        "description": "Revoke every session of the signed-in user and clear the refresh cookie.\n\nAccess tokens already issued stay valid until they expire\n(`ACCESS_TOKEN_EXPIRE_MINUTES`).",
+        "description": "Revoke every session of the signed-in user and clear the refresh cookie.\n\nAccess tokens already issued stay valid until they expire\n(`ACCESS_TOKEN_EXPIRE_MINUTES`). Allowed while a password change is\npending.",
         "operationId": "logout_all_api_v1_auth_logout_all_post",
         "responses": {
           "204": {
@@ -1035,7 +1056,7 @@
     },
     "/api/v1/auth/password/reset": {
       "post": {
-        "description": "Set a new password with the token from the reset email.\n\nEvery session of the account is signed out. At most 10 attempts per 15\nminutes from one client address; more get 429 with `Retry-After`.",
+        "description": "Set a new password with the token from the reset email.\n\nEvery session of the account is signed out. A refused token gets 400\nwith `token_used` (redeemed already), `token_expired`, or\n`token_invalid` for any other reason (unknown, replaced by a newer\nlink, or closed). The current password is refused with 400\n`password_unchanged`; the link stays valid for another attempt. At\nmost 10 attempts per 15 minutes from one client address; more get 429\nwith `Retry-After`.",
         "operationId": "password_reset_api_v1_auth_password_reset_post",
         "parameters": [
           {
@@ -1070,7 +1091,7 @@
                 }
               }
             },
-            "description": "Bad Request: `invalid_token`, `idempotency_key_invalid`"
+            "description": "Bad Request: `token_invalid`, `token_expired`, `token_used`, `password_unchanged`, `idempotency_key_invalid`"
           },
           "409": {
             "content": {
@@ -1111,7 +1132,7 @@
     },
     "/api/v1/auth/refresh": {
       "post": {
-        "description": "Exchange the refresh cookie for a new access token.\n\nThe refresh token is rotated: the cookie is replaced and the old token\nstops working. Presenting a rotated token again revokes all sessions of\nits family. No access token is needed. A refused cookie (unknown,\nexpired, revoked or reused) is cleared with the 401.\n\nAt most 60 refreshes per minute from one client address and 10 per\nminute for one login session; more get 429 with `Retry-After`, and the\ncookie stays valid.",
+        "description": "Exchange the refresh cookie for a new access token.\n\nThe refresh token is rotated: the cookie is replaced and the old token\nstops working. Presenting a rotated token again revokes all sessions of\nits family, except once within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS`\n(15 s by default) for the most recent one, when its answer was lost:\nthat gets a new pair. No access token is needed. A refused cookie\n(unknown, expired, revoked or reused) is cleared with the 401.\n\nAt most 60 refreshes per minute from one client address and 10 per\nminute for one login session; more get 429 with `Retry-After`, and the\ncookie stays valid.",
         "operationId": "refresh_tokens_api_v1_auth_refresh_post",
         "responses": {
           "200": {
@@ -1236,7 +1257,7 @@
     },
     "/api/v1/users/me": {
       "get": {
-        "description": "Return the profile of the signed-in user.",
+        "description": "Return the profile of the signed-in user.\n\nAlso while a forced password change is pending\n(`password_change_required`), so the client can find out after a reload.",
         "operationId": "get_me_api_v1_users_me_get",
         "responses": {
           "200": {
@@ -1324,6 +1345,16 @@
               }
             },
             "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
           },
           "409": {
             "content": {
@@ -1416,6 +1447,16 @@
             },
             "description": "Unauthorized: `unauthorized`"
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
           "409": {
             "content": {
               "application/problem+json": {
@@ -1460,7 +1501,7 @@
     },
     "/api/v1/users/me/password": {
       "put": {
-        "description": "Change the signed-in user's password; requires the current password.\n\nEvery other session of the user is signed out; the calling session stays.\nAt most 5 attempts per 15 minutes per user; more get 429 with\n`Retry-After`.",
+        "description": "Change the signed-in user's password; requires the current password.\n\nEvery other session of the user is signed out; the calling session stays.\nEnds a forced password change (`password_change_required`). The new\npassword must differ from the current one (400 `password_unchanged`).\nAt most 5 attempts per 15 minutes per user; more get 429 with\n`Retry-After`.",
         "operationId": "change_my_password_api_v1_users_me_password_put",
         "parameters": [
           {
@@ -1495,7 +1536,7 @@
                 }
               }
             },
-            "description": "Bad Request: `wrong_password`, `idempotency_key_invalid`"
+            "description": "Bad Request: `wrong_password`, `password_unchanged`, `idempotency_key_invalid`"
           },
           "401": {
             "content": {

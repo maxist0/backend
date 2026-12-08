@@ -127,3 +127,11 @@ class LoginResponse(TokenResponse):
     """A new access token and the signed-in user."""
 
     user: UserResponse
+    password_change_required: bool = Field(
+        description=(
+            "An administrator forced a password change: until "
+            "`PUT /users/me/password` succeeds, routes other than the profile, "
+            "the password change, refresh and the logouts answer 403 "
+            "`password_change_required`."
+        )
+    )

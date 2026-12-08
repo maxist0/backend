@@ -427,7 +427,7 @@ class TestEmailTokensAfterAPasswordChange:
 
         assert r.status_code == status
         if status == 400:
-            assert r.json()["code"] == "invalid_token"
+            assert r.json()["code"] == "token_invalid"
             assert db.scalar("SELECT email FROM users") == "alice@example.com"
             assert _open_change_email_tokens(db) == 1
         else:
@@ -469,7 +469,7 @@ class TestEmailTokensAfterAPasswordChange:
         r = reset_password(client, token)
 
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_invalid"
         assert db.scalar("SELECT password_hash FROM password_credentials") == before
 
     def test_a_token_requested_after_a_reset_works(

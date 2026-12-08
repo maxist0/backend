@@ -6,12 +6,25 @@ import structlog
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 
-from app.core import DbSession, by_ip, hit
+from app.core import DbSession, Settings, SettingsDep, by_ip, hit
 from app.modules.auth.errors import InvalidRefreshTokenError
 from app.modules.auth.service import authenticate_user
 from app.modules.users import User
 
 REFRESH_COOKIE = "refresh_token"
+
+
+def refresh_cookie_name(settings: Settings) -> str:
+    """Name of the refresh cookie: `__Secure-refresh_token` behind https.
+
+    Browsers accept a `__Secure-` cookie only with `Secure`, set from an
+    https page, so no plain http page can plant one. Chrome and Safari
+    refuse such cookies on `http://localhost`, so dev and the tests keep the
+    plain name.
+    """
+    if settings.plain_http_allowed:
+        return REFRESH_COOKIE
+    return f"__Secure-{REFRESH_COOKIE}"
 
 
 async def authenticate_form_user(
@@ -41,9 +54,9 @@ async def authenticate_form_user(
     return user
 
 
-async def get_refresh_token_from_cookie(request: Request) -> str:
+async def get_refresh_token_from_cookie(request: Request, settings: SettingsDep) -> str:
     """Extract the raw refresh token from the httpOnly cookie."""
-    refresh_token = request.cookies.get(REFRESH_COOKIE)
+    refresh_token = request.cookies.get(refresh_cookie_name(settings))
     if not refresh_token:
         raise InvalidRefreshTokenError("Refresh token missing")
     return refresh_token

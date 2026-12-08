@@ -708,15 +708,21 @@ def forge_access_token(
     secret: str,
     drop: tuple[str, ...] = (),
     algorithm: str = "HS256",
+    typ: str = "at+jwt",
     **overrides: object,
 ) -> str:
-    """Build a signed access token; `drop` removes claims, `overrides` replaces them."""
+    """Build a signed access token; `drop` removes claims, `overrides` replaces them.
+
+    `typ` is the header value; an empty string leaves the header out.
+    """
+    settings = get_settings()
     now = datetime.now(UTC)
     claims: dict[str, object] = {
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.JWT_AUDIENCE,
         "sub": user_id,
-        "username": "forged",
+        "sid": str(uuid.uuid7()),
         "jti": str(uuid.uuid4()),
-        "type": "access",
         "exp": now + timedelta(minutes=5),
         "iat": now,
         "nbf": now,
@@ -724,7 +730,7 @@ def forge_access_token(
     claims.update(overrides)
     for name in drop:
         claims.pop(name, None)
-    return jwt.encode(claims, secret, algorithm=algorithm)
+    return jwt.encode(claims, secret, algorithm=algorithm, headers={"typ": typ})
 
 
 def new_idempotency_key() -> str:

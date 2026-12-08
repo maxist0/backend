@@ -13,7 +13,7 @@ Form: reference. The live document is `GET /openapi.json` (off in `prod`); `test
 | Errors | RFC 9457 `application/problem+json` ([ADR 0002](adr/0002-rfc9457-errors-plain-responses-api-v1.md)). |
 | Paths | Plural nouns, kebab-case; actions as sub-resources (`/auth/password/reset`). |
 | IDs, times | IDs are UUID strings. Timestamps are RFC 3339 in UTC. |
-| Auth | `Authorization: Bearer <access token>`. The refresh token travels only in the `refresh_token` cookie (`HttpOnly`, `SameSite=Lax`, path `<API_PREFIX>/auth`). |
+| Auth | `Authorization: Bearer <access token>`. The refresh token travels only in the cookie `__Secure-refresh_token` (`refresh_token` in `dev` and `unittest`): `Secure` outside them, `HttpOnly`, `SameSite=Strict`, path `<API_PREFIX>/auth`, `Max-Age` the token's remaining life ([authentication.md](authentication.md#the-refresh-cookie)). A forced password change makes every route with `CurrentUser` answer 403 `password_change_required` until the password changes ([authentication.md](authentication.md#forced-password-change)). |
 | Request id | Every response has `X-Request-ID`; a valid client value is echoed. |
 | Request bodies | Pydantic models with `extra="forbid"`: an unknown field is a 422. At most `MAX_REQUEST_BODY_BYTES` (1 MiB by default), else 413. |
 | Rate limits | Per policy, 429 `rate_limited` with `Retry-After` ([Limits](#limits)). |
@@ -40,7 +40,9 @@ Form: reference. The live document is `GET /openapi.json` (off in `prod`); `test
 - A 429 `rate_limited` carries `Retry-After` in whole seconds: after that wait the same request is accepted again ([Limits](#limits)).
 - A route marked idempotent can also answer 400 `idempotency_key_invalid`, 409 `idempotency_key_in_use` (with `Retry-After: 1`), 409 `idempotency_outcome_unknown` and 422 `idempotency_key_reused` ([Idempotency keys](#idempotency-keys)); its OpenAPI operation lists them.
 - Statuses that the framework raises get the reason phrase in snake case as `code`: 404 `not_found` for an unknown path, 405 `method_not_allowed`, 413 `content_too_large` for a body above `MAX_REQUEST_BODY_BYTES`.
-- Services raise `AppError` subclasses (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `RateLimitedError` in `src/app/core/errors.py`); a module sets its own `code` in its `errors.py`. The codes of the auth module are in `src/app/modules/auth/errors.py`; the list with the meaning for clients is in [backend-contract.md](../../frontend/documentation/backend-contract.md#error-codes).
+- Services raise `AppError` subclasses (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `RateLimitedError` in `src/app/core/errors.py`); a module sets its own `code` in its `errors.py`. The codes of the auth module are in `src/app/modules/auth/errors.py`, the users module's `password_change_required` (403) in `src/app/modules/users/errors.py`; the list with the meaning for clients is in [backend-contract.md](../../frontend/documentation/backend-contract.md#error-codes).
+- The email-token routes (`POST /auth/password/reset`, `POST /auth/email/verify`) answer a refused token with 400 `token_used` (redeemed), `token_expired`, or `token_invalid` for every other reason, so the code tells nothing about the account ([authentication.md](authentication.md#pending-email-tokens), Token errors).
+- `PUT /users/me/password` and `POST /auth/password/reset` answer a new password equal to the current one with 400 `password_unchanged`; nothing changes, and a reset link stays valid.
 
 Status codes: 200 read or update, 201 create, 202 accepted for later work, 204 no content, 400 bad input, 401 missing or invalid credentials, 403 authenticated but not allowed, 404 not found, 409 conflict, 413 body too large, 422 validation, 429 rate limited, 500 unexpected.
 

@@ -16,6 +16,12 @@ Apply migrations:
 The URL is normalised like the application's (`postgresql://` and
 `postgres://` become `postgresql+psycopg://`; other drivers are refused).
 
+Each revision runs in its own transaction, and a lock wait gives up after
+`MIGRATION_LOCK_TIMEOUT`: a revision's ACCESS EXCLUSIVE locks are held
+only until that revision commits, and a migration that queues behind a
+long request fails fast (and can be retried) instead of blocking every
+request that queues behind it in turn.
+
 Downgrade one step:
     ENVIRONMENT=dev alembic downgrade -1
 """
@@ -93,6 +99,10 @@ logger.info(
 
 target_metadata = Base.metadata
 
+# Passed to the server as a connection option, so it holds from the first
+# statement of every revision.
+MIGRATION_LOCK_TIMEOUT = "5s"
+
 
 def run_migrations_offline() -> None:
     """Generate SQL scripts without a live connection."""
@@ -103,6 +113,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         compare_server_default=True,
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -115,6 +126,10 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         compare_server_default=True,
+        # One transaction per revision: one transaction for the whole run
+        # held every revision's table locks until the end, and a refresh
+        # (sessions, then users) deadlocked against it.
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -125,6 +140,7 @@ async def run_async_migrations() -> None:
     connectable = create_async_engine(
         _url,
         poolclass=pool.NullPool,  # no pool needed for one-shot migration runs
+        connect_args={"options": f"-c lock_timeout={MIGRATION_LOCK_TIMEOUT}"},
     )
 
     async with connectable.connect() as connection:

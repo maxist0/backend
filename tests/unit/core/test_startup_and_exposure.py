@@ -4,7 +4,7 @@
   `RuntimeError`) when ENVIRONMENT is not dev/unittest and JWT_SECRET_KEY,
   ADMIN_PASSWORD or ADMIN_SECRET_KEY is still the code default, or
   JWT_SECRET_KEY (or, with the admin enabled, an admin secret) has fewer
-  than 32 characters.
+  than 32 characters, or JWT_ISSUER or JWT_AUDIENCE is the code default.
 * JWT_SECRET_KEY, ADMIN_PASSWORD and ADMIN_SECRET_KEY are `SecretStr`.
 * ADMIN_ENABLED=false (or unset outside dev) leaves `/admin` unmounted (404).
 """
@@ -23,6 +23,8 @@ STRONG = {
     "ADMIN_PASSWORD": "a-long-random-admin-password-1234",
     "ADMIN_SECRET_KEY": "s" * 48,
     "FRONTEND_URL": "https://app.example.com",
+    "JWT_ISSUER": "https://api.example.com",
+    "JWT_AUDIENCE": "https://api.example.com",
 }
 DEFAULTS = {
     "JWT_SECRET_KEY": "your-super-secret-jwt-key-change-in-production",
@@ -61,6 +63,8 @@ class TestStartupGuard:
             ENVIRONMENT=env,
             JWT_SECRET_KEY=STRONG["JWT_SECRET_KEY"],
             FRONTEND_URL=STRONG["FRONTEND_URL"],
+            JWT_ISSUER=STRONG["JWT_ISSUER"],
+            JWT_AUDIENCE=STRONG["JWT_AUDIENCE"],
             ADMIN_ENABLED=admin_enabled,
         )
 
@@ -83,6 +87,26 @@ class TestStartupGuard:
 
         with pytest.raises((ValueError, RuntimeError)):
             settings_factory(ENVIRONMENT="prod", ADMIN_ENABLED=True, **kwargs)
+
+    @pytest.mark.parametrize("name", ["JWT_ISSUER", "JWT_AUDIENCE"])
+    @pytest.mark.parametrize("env", ["prod", "stage", "test"])
+    def test_default_token_identifier_outside_dev_refuses_to_start(
+        self, settings_factory: SettingsFactory, env: str, name: str
+    ) -> None:
+        kwargs = {k: v for k, v in STRONG.items() if k != name}
+
+        with pytest.raises(
+            (ValueError, RuntimeError), match=f"{name} is the public default"
+        ):
+            settings_factory(ENVIRONMENT=env, **kwargs)
+
+    @pytest.mark.parametrize("name", ["JWT_ISSUER", "JWT_AUDIENCE"])
+    @pytest.mark.parametrize("value", ["", "two words", "x" * 256])
+    def test_token_identifier_must_be_one_bounded_word(
+        self, settings_factory: SettingsFactory, name: str, value: str
+    ) -> None:
+        with pytest.raises(ValueError, match=name):
+            settings_factory(ENVIRONMENT="unittest", **{name: value})
 
     def test_short_jwt_secret_outside_dev_refuses_to_start(
         self, settings_factory: SettingsFactory
@@ -183,7 +207,7 @@ class TestStartupGuard:
         s = settings_factory(**STRONG)
         text = repr(s) + str(s)
         for name, value in STRONG.items():
-            if name != "FRONTEND_URL":  # not a secret
+            if name.startswith(("JWT_SECRET", "ADMIN_")):  # the others are no secrets
                 assert value not in text
 
     def test_default_secrets_are_not_exposed_by_repr(

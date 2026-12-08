@@ -32,10 +32,9 @@ class TokenData(BaseModel):
     """Decoded and validated JWT access-token payload."""
 
     user_id: str  # canonical UUID string (claim `sub`)
-    username: str | None = None
     jti: str
-    # Refresh-token family id (claim `sid`); None for tokens issued before it existed.
-    session_id: str | None = None
+    # Refresh-token family id (claim `sid`), canonical UUID string.
+    session_id: str
     # Claim `iat` in whole seconds since the epoch (JWT NumericDate).
     issued_at: int
 
@@ -44,31 +43,40 @@ class TokenData(BaseModel):
 # (RFC 8725 section 3.1, OWASP JWT cheat sheet).
 JWT_ALGORITHM: Final = "HS256"
 # Claims every access token must carry; PyJWT rejects tokens without them.
-_REQUIRED_CLAIMS: Final = ["exp", "iat", "nbf", "sub", "jti"]
-_ACCESS_TOKEN_TYPE: Final = "access"  # noqa: S105 - the `type` claim, not a secret
+_REQUIRED_CLAIMS: Final = ["exp", "iat", "nbf", "sub", "jti", "sid", "iss", "aud"]
+# Explicit typing (RFC 8725 section 3.11, RFC 9068 section 2.1): another kind
+# of JWT signed with the same key is never taken for an access token.
+ACCESS_TOKEN_TYPE: Final = "at+jwt"  # noqa: S105 - the `typ` header value, not a secret
 
 
 def create_access_token(
-    username: str,
     user_id: str,
     session_id: str,
     expires_delta: timedelta | None = None,
 ) -> str:
     """Create a JWT access token.
 
-    `session_id` is the refresh-token family id (claim `sid`). It stays
-    stable across refresh rotation and identifies the caller's session.
+    Args:
+        user_id: The user's id (claim `sub`).
+        session_id: The refresh-token family id (claim `sid`). It stays
+            stable across refresh rotation and identifies the caller's
+            session.
+        expires_delta: Lifetime; `ACCESS_TOKEN_EXPIRE_MINUTES` by default.
+
+    Returns:
+        The signed token with the `typ` header `at+jwt`.
     """
+    settings = get_settings()
     if expires_delta is None:
-        expires_delta = timedelta(minutes=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES)
+        expires_delta = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
     now = datetime.now(UTC)
     to_encode = {
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.JWT_AUDIENCE,
         "sub": user_id,
-        "username": username,
         "sid": session_id,
         "jti": str(uuid.uuid4()),
-        "type": _ACCESS_TOKEN_TYPE,
         "exp": now + expires_delta,
         "iat": now,
         "nbf": now,
@@ -76,8 +84,9 @@ def create_access_token(
 
     return jwt.encode(
         to_encode,
-        get_settings().JWT_SECRET_KEY.get_secret_value(),
+        settings.JWT_SECRET_KEY.get_secret_value(),
         algorithm=JWT_ALGORITHM,
+        headers={"typ": ACCESS_TOKEN_TYPE},
     )
 
 
@@ -97,15 +106,22 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
     Args:
         token: The raw bearer token.
 
+    The signature, `exp`, `nbf`, `iss` and `aud` are checked by PyJWT;
+    `aud` must be exactly the configured string (`strict_aud`), since this
+    API issues every token itself.
+
     Returns:
         The payload, or None for any invalid, expired or malformed token.
     """
+    settings = get_settings()
     try:
-        payload = jwt.decode(
+        decoded = jwt.decode_complete(
             token,
-            get_settings().JWT_SECRET_KEY.get_secret_value(),
+            settings.JWT_SECRET_KEY.get_secret_value(),
             algorithms=[JWT_ALGORITHM],
-            options={"require": _REQUIRED_CLAIMS},
+            issuer=settings.JWT_ISSUER,
+            audience=settings.JWT_AUDIENCE,
+            options={"require": _REQUIRED_CLAIMS, "strict_aud": True},
         )
     except jwt.ExpiredSignatureError:
         logger.info("jwt.token_expired")
@@ -114,9 +130,10 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
         logger.warning("jwt.decode_error", error_type=type(e).__name__)
         return None
 
-    if payload.get("type") != _ACCESS_TOKEN_TYPE:
+    if decoded["header"].get("typ") != ACCESS_TOKEN_TYPE:
         logger.warning("jwt.invalid_token", reason="wrong_type")
         return None
+    payload = decoded["payload"]
 
     user_id = _parse_uuid(payload.get("sub"))
     if user_id is None:
@@ -128,20 +145,13 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
         logger.warning("jwt.invalid_token", reason="invalid_jti")
         return None
 
-    # `sid` is optional: tokens issued before it existed stay valid until they
-    # expire (ACCESS_TOKEN_EXPIRE_MINUTES). If present, it must be a UUID.
-    raw_sid = payload.get("sid")
-    session_id = None
-    if raw_sid is not None:
-        session_id = _parse_uuid(raw_sid)
-        if session_id is None:
-            logger.warning("jwt.invalid_token", reason="sid_not_uuid")
-            return None
+    session_id = _parse_uuid(payload.get("sid"))
+    if session_id is None:
+        logger.warning("jwt.invalid_token", reason="sid_not_uuid")
+        return None
 
-    username = payload.get("username")
     return TokenData(
         user_id=user_id,
-        username=username if isinstance(username, str) else None,
         jti=jti,
         session_id=session_id,
         # PyJWT has already checked that `iat` converts with int().

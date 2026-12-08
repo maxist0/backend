@@ -17,6 +17,7 @@ def user_to_response(user: User) -> UserResponse:
         profile_picture_url="",  # Placeholder for profile picture URL
         is_active=user.is_active,
         is_email_verified=user.is_email_verified,
+        password_change_required=user.password_change_required,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
         roles=["test"],  # Placeholder for role-based access control

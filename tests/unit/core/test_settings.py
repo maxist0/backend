@@ -101,6 +101,8 @@ class TestEnvLocal:
         # "test" is guarded: strong secrets, https frontend, admin off.
         fresh_settings.setenv("JWT_SECRET_KEY", "k" * 48)
         fresh_settings.setenv("FRONTEND_URL", "https://app.example.com")
+        fresh_settings.setenv("JWT_ISSUER", "https://api.example.com")
+        fresh_settings.setenv("JWT_AUDIENCE", "https://api.example.com")
         fresh_settings.setenv("ADMIN_ENABLED", "false")
 
         assert get_settings().APP_NAME == "api"

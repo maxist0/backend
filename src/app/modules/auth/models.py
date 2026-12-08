@@ -38,7 +38,6 @@ class PasswordCredential(UUIDPrimaryKey, Timestamps, Base):
         nullable=False,
     )
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
-    must_change: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     def __str__(self) -> str:
         """Label in the admin panel, without the hash."""
@@ -67,6 +66,9 @@ class AuditEventType(PyEnum):
     PASSWORD_CHANGE_FORCED = "password_change_forced"  # noqa: S105 - audit event name, not a secret
     # Written when the account-locked mail went out; it throttles that mail.
     ACCOUNT_LOCKED_NOTICE_SENT = "account_locked_notice_sent"
+    # The previous refresh token was presented again within
+    # REFRESH_TOKEN_REUSE_INTERVAL_SECONDS and got a new pair.
+    REFRESH_REUSE_TOLERATED = "refresh_reuse_tolerated"
 
 
 class AuthAuditLog(UUIDPrimaryKey, CreatedAt, Base):
@@ -163,6 +165,11 @@ class Session(UUIDPrimaryKey, CreatedAt, Base):
     family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     revoke_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The session that replaced this one (a rotation, or a reuse within the
+    # interval). Only followed by primary key, and the row that points is
+    # never deleted after the row it points at, so no foreign key: it would
+    # only add work to the cleanup.
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False

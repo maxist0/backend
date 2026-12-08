@@ -182,7 +182,13 @@ class TestLogin:
 
         assert r.status_code == 200
         body = r.json()
-        assert set(body) == {"access_token", "token_type", "expires_in", "user"}
+        assert set(body) == {
+            "access_token",
+            "token_type",
+            "expires_in",
+            "user",
+            "password_change_required",
+        }
         assert body["access_token"]
         assert body["token_type"] == "bearer"
         assert body["expires_in"] == 15 * 60
@@ -200,7 +206,7 @@ class TestLogin:
         cookie = r.headers["set-cookie"]
         assert "Path=/api/v1/auth" in cookie
         assert "HttpOnly" in cookie
-        assert "SameSite=lax" in cookie
+        assert "SameSite=strict" in cookie
 
     @pytest.mark.usefixtures("captured_emails")
     def test_username_is_matched_regardless_of_case(self, client: TestClient) -> None:
@@ -368,7 +374,7 @@ class TestRefresh:
         r = client.post("/api/v1/auth/email/verify/resend", headers=bearer(new_access))
         assert r.status_code == 202
 
-    @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_old_refresh_token_triggers_reuse_detection(
         self, client: TestClient
     ) -> None:
@@ -408,7 +414,7 @@ class TestRefresh:
         assert "max-age=0" in set_cookie
         assert "path=/api/v1/auth" in set_cookie
 
-    @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_reused_token_answer_clears_the_cookie(self, client: TestClient) -> None:
         register(client, username="alice")
         login(client, username="alice")
@@ -511,7 +517,7 @@ class TestPasswordForgotReset:
     def test_reset_with_invalid_token_returns_400(self, client: TestClient) -> None:
         r = reset_password(client, "totallyinvalidtoken", "NewPassword456!")
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_invalid"
 
     def test_reset_token_cannot_be_reused(
         self, client: TestClient, captured_emails: CapturedEmails
@@ -523,6 +529,7 @@ class TestPasswordForgotReset:
         reset_password(client, token, "NewPassword456!")
         r = reset_password(client, token, "AnotherPass789!")
         assert r.status_code == 400
+        assert r.json()["code"] == "token_used"
 
     def test_second_forgot_request_invalidates_first_token(
         self, client: TestClient, captured_emails: CapturedEmails
@@ -540,6 +547,7 @@ class TestPasswordForgotReset:
         # First token must have been invalidated
         r = reset_password(client, first_token, "NewPassword456!")
         assert r.status_code == 400
+        assert r.json()["code"] == "token_invalid"
 
         # Second token must still work
         r = reset_password(client, second_token, "NewPassword456!")
@@ -579,7 +587,7 @@ class TestEmailVerification:
     def test_verify_with_invalid_token_returns_400(self, client: TestClient) -> None:
         r = verify_email(client, "notavalidtoken")
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_invalid"
 
     def test_verify_token_cannot_be_reused(
         self, client: TestClient, captured_emails: CapturedEmails
@@ -590,6 +598,7 @@ class TestEmailVerification:
         verify_email(client, token)
         r = verify_email(client, token)
         assert r.status_code == 400
+        assert r.json()["code"] == "token_used"
 
     def test_resend_requires_authentication(self, client: TestClient) -> None:
         r = client.post("/api/v1/auth/email/verify/resend")

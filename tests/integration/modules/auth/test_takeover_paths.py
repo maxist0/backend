@@ -59,7 +59,7 @@ def _request_email_change(
 
 def _assert_refused_and_email_unchanged(response: Response, db: Db) -> None:
     assert response.status_code == 400
-    assert response.json()["code"] == "invalid_token"
+    assert response.json()["code"] == "token_invalid"
     assert db.scalar("SELECT email FROM users") == "alice@example.com"
 
 
@@ -140,15 +140,44 @@ class TestPendingEmailChangeIsCancelled:
         _assert_refused_and_email_unchanged(verify_email(client, change), db)
         r = verify_email(client, verify)
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_invalid"
         assert db.scalar("SELECT is_email_verified FROM users") is False
 
-        # The refused tokens are spent: unblocking does not revive them.
+        # The refused tokens are closed: unblocking does not revive them.
         db.execute(
             "UPDATE users SET is_active = true, is_locked = false, locked_until = NULL"
         )
         _assert_refused_and_email_unchanged(verify_email(client, change), db)
         assert verify_email(client, verify).status_code == 400
+
+    @pytest.mark.parametrize(
+        "block_sql",
+        [
+            "UPDATE users SET is_active = false",
+            "UPDATE users SET is_locked = true, locked_until = NULL",
+        ],
+        ids=["inactive", "admin_locked"],
+    )
+    @pytest.mark.usefixtures("alice")
+    def test_a_refused_token_is_closed_not_redeemed(
+        self,
+        client: TestClient,
+        captured_emails: CapturedEmails,
+        db: Db,
+        block_sql: str,
+    ) -> None:
+        """A redeemed token would answer a retry as used and reveal the block."""
+        verify = captured_emails.latest_token("alice@example.com", "verify")
+        db.execute(block_sql)
+
+        first = verify_email(client, verify)
+        retry = verify_email(client, verify)
+
+        assert (first.status_code, first.json()["code"]) == (400, "token_invalid")
+        assert (retry.status_code, retry.json()["code"]) == (400, "token_invalid")
+        row = db.one("SELECT used_at, invalidated_at FROM email_tokens")
+        assert row["used_at"] is None
+        assert row["invalidated_at"] is not None
 
 
 class TestLogoutWithRotatedToken:

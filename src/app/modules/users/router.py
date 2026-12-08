@@ -14,7 +14,13 @@ from app.core import (
     rate_limit,
 )
 from app.modules.users import service
-from app.modules.users.dependencies import CurrentUser, Idempotent, by_user
+from app.modules.users.dependencies import (
+    CurrentUser,
+    CurrentUserAllowPasswordChange,
+    Idempotent,
+    by_user,
+)
+from app.modules.users.errors import PasswordChangeRequiredError
 from app.modules.users.schemas import UpdateProfileRequest, UserResponse
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -26,8 +32,12 @@ router = APIRouter(prefix="/users", tags=["users"])
     summary="Get the current user",
     responses=problem_responses(Unauthorized),
 )
-async def get_me(current_user: CurrentUser) -> UserResponse:
-    """Return the profile of the signed-in user."""
+async def get_me(current_user: CurrentUserAllowPasswordChange) -> UserResponse:
+    """Return the profile of the signed-in user.
+
+    Also while a forced password change is pending
+    (`password_change_required`), so the client can find out after a reload.
+    """
     return service.user_to_response(current_user)
 
 
@@ -39,7 +49,9 @@ async def get_me(current_user: CurrentUser) -> UserResponse:
         rate_limit("users.profile_update.user", "30/minute", key=by_user),
         Idempotent,
     ],
-    responses=problem_responses(Unauthorized, 422, RateLimitedError),
+    responses=problem_responses(
+        Unauthorized, PasswordChangeRequiredError, 422, RateLimitedError
+    ),
 )
 async def update_me(
     body: UpdateProfileRequest, db: DbSession, current_user: CurrentUser

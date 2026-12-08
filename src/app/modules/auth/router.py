@@ -27,9 +27,9 @@ from app.core import (
 )
 from app.modules.auth import service
 from app.modules.auth.dependencies import (
-    REFRESH_COOKIE,
     authenticate_form_user,
     get_refresh_token_from_cookie,
+    refresh_cookie_name,
 )
 from app.modules.auth.errors import (
     EmailAlreadyVerifiedError,
@@ -37,8 +37,11 @@ from app.modules.auth.errors import (
     EmailUnchangedError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
-    InvalidTokenError,
+    PasswordUnchangedError,
     SessionNotFoundError,
+    TokenExpiredError,
+    TokenInvalidError,
+    TokenUsedError,
     TwoFactorNotImplementedError,
     UserExistsError,
     WrongPasswordError,
@@ -53,8 +56,19 @@ from app.modules.auth.schemas import (
     RegisterRequest,
     TokenResponse,
 )
-from app.modules.users import CurrentUser, Idempotent, User, by_user
-from app.modules.users.dependencies import get_current_token_data
+from app.modules.users import (
+    CurrentUser,
+    Idempotent,
+    PasswordChangeRequiredError,
+    User,
+    by_user,
+)
+from app.modules.users.dependencies import (
+    CurrentUserAllowPasswordChange,
+    IdempotentAllowPasswordChange,
+    by_user_allow_password_change,
+    get_current_token_data,
+)
 from app.modules.users.schemas import UserResponse
 from app.modules.users.service import user_to_response
 
@@ -70,18 +84,32 @@ def _cookie_path(settings: Settings) -> str:
     return f"{settings.API_PREFIX}/auth"
 
 
-def _set_refresh_cookie(response: Response, token: str, settings: Settings) -> None:
+def _set_refresh_cookie(
+    response: Response, tokens: service.SessionTokens, settings: Settings
+) -> None:
+    # `Strict`: the frontend and the API run on the same site, so no
+    # cross-site request ever needs the cookie. `Max-Age` ends the cookie
+    # with its token. `_delete_refresh_cookie` repeats every attribute: a
+    # browser ignores a deletion of a `__Secure-` cookie without `Secure`.
     response.set_cookie(
-        key=REFRESH_COOKIE,
-        value=token,
-        httponly=True,
-        samesite="lax",
+        key=refresh_cookie_name(settings),
+        value=tokens.refresh_token,
+        max_age=tokens.refresh_max_age,
         path=_cookie_path(settings),
+        secure=not settings.plain_http_allowed,
+        httponly=True,
+        samesite="strict",
     )
 
 
 def _delete_refresh_cookie(response: Response, settings: Settings) -> None:
-    response.delete_cookie(key=REFRESH_COOKIE, path=_cookie_path(settings))
+    response.delete_cookie(
+        key=refresh_cookie_name(settings),
+        path=_cookie_path(settings),
+        secure=not settings.plain_http_allowed,
+        httponly=True,
+        samesite="strict",
+    )
 
 
 def _delete_refresh_cookie_on(
@@ -151,7 +179,9 @@ async def login(
 
     Returns an access token and the user. The refresh token is set as an
     httpOnly cookie for the auth routes. A wrong password, an unknown user and
-    a locked or deactivated account all get the same 401.
+    a locked or deactivated account all get the same 401. With
+    `password_change_required` the session is restricted until the password
+    is changed (`PUT /users/me/password`).
 
     At most 20 attempts per minute from one client address (an IPv6 client
     per /64, and 100 per minute per /48), and 10 per 15 minutes for one
@@ -159,11 +189,12 @@ async def login(
     429 with `Retry-After`.
     """
     tokens = await service.create_session_tokens(db, user, request)
-    _set_refresh_cookie(response, tokens.refresh_token, settings)
+    _set_refresh_cookie(response, tokens, settings)
     logger.info("auth.user_logged_in")
     return LoginResponse(
         **_token_response(tokens).model_dump(),
         user=user_to_response(user),
+        password_change_required=user.password_change_required,
     )
 
 
@@ -207,12 +238,13 @@ async def logout_all(
     response: Response,
     db: DbSession,
     settings: SettingsDep,
-    current_user: CurrentUser,
+    current_user: CurrentUserAllowPasswordChange,
 ) -> None:
     """Revoke every session of the signed-in user and clear the refresh cookie.
 
     Access tokens already issued stay valid until they expire
-    (`ACCESS_TOKEN_EXPIRE_MINUTES`).
+    (`ACCESS_TOKEN_EXPIRE_MINUTES`). Allowed while a password change is
+    pending.
     """
     await service.logout_all_sessions(db, current_user.id, request)
     _delete_refresh_cookie(response, settings)
@@ -236,8 +268,10 @@ async def refresh_tokens(
 
     The refresh token is rotated: the cookie is replaced and the old token
     stops working. Presenting a rotated token again revokes all sessions of
-    its family. No access token is needed. A refused cookie (unknown,
-    expired, revoked or reused) is cleared with the 401.
+    its family, except once within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS`
+    (15 s by default) for the most recent one, when its answer was lost:
+    that gets a new pair. No access token is needed. A refused cookie
+    (unknown, expired, revoked or reused) is cleared with the 401.
 
     At most 60 refreshes per minute from one client address and 10 per
     minute for one login session; more get 429 with `Retry-After`, and the
@@ -248,7 +282,7 @@ async def refresh_tokens(
     except InvalidRefreshTokenError as exc:
         _delete_refresh_cookie_on(exc, settings)
         raise
-    _set_refresh_cookie(response, tokens.refresh_token, settings)
+    _set_refresh_cookie(response, tokens, settings)
     return _token_response(tokens)
 
 
@@ -287,15 +321,27 @@ async def password_forgot(
         rate_limit("auth.password_reset.ip", "10/15 minutes", key=by_ip),
         Idempotent,
     ],
-    responses=problem_responses(InvalidTokenError, 422, RateLimitedError),
+    responses=problem_responses(
+        TokenInvalidError,
+        TokenExpiredError,
+        TokenUsedError,
+        PasswordUnchangedError,
+        422,
+        RateLimitedError,
+    ),
 )
 async def password_reset(
     body: PasswordResetRequest, request: Request, db: DbSession
 ) -> None:
     """Set a new password with the token from the reset email.
 
-    Every session of the account is signed out. At most 10 attempts per 15
-    minutes from one client address; more get 429 with `Retry-After`.
+    Every session of the account is signed out. A refused token gets 400
+    with `token_used` (redeemed already), `token_expired`, or
+    `token_invalid` for any other reason (unknown, replaced by a newer
+    link, or closed). The current password is refused with 400
+    `password_unchanged`; the link stays valid for another attempt. At
+    most 10 attempts per 15 minutes from one client address; more get 429
+    with `Retry-After`.
     """
     await service.reset_password(db, body.token, body.new_password, request)
 
@@ -310,7 +356,12 @@ async def password_reset(
         Idempotent,
     ],
     responses=problem_responses(
-        InvalidTokenError, EmailTakenError, 422, RateLimitedError
+        TokenInvalidError,
+        TokenExpiredError,
+        TokenUsedError,
+        EmailTakenError,
+        422,
+        RateLimitedError,
     ),
 )
 async def email_verify(
@@ -320,8 +371,10 @@ async def email_verify(
 
     A verification link marks the address verified. An email-change link
     switches the account to the new address (409 `email_taken` if another
-    account took it meanwhile). Each token works once. At most 10 attempts
-    per 15 minutes from one client address; more get 429 with `Retry-After`.
+    account took it meanwhile). Each token works once. A refused token gets
+    400 with `token_used`, `token_expired` or `token_invalid`, as on the
+    password reset. At most 10 attempts per 15 minutes from one client
+    address; more get 429 with `Retry-After`.
     """
     await service.verify_email(db, body.token, request)
 
@@ -336,7 +389,10 @@ async def email_verify(
         Idempotent,
     ],
     responses=problem_responses(
-        EmailAlreadyVerifiedError, Unauthorized, RateLimitedError
+        EmailAlreadyVerifiedError,
+        Unauthorized,
+        PasswordChangeRequiredError,
+        RateLimitedError,
     ),
 )
 async def email_verify_resend(
@@ -393,11 +449,15 @@ async def verify_2fa() -> None:
     response_class=Response,
     summary="Change the password",
     dependencies=[
-        rate_limit("auth.password_change.user", "5/15 minutes", key=by_user),
-        Idempotent,
+        rate_limit(
+            "auth.password_change.user",
+            "5/15 minutes",
+            key=by_user_allow_password_change,
+        ),
+        IdempotentAllowPasswordChange,
     ],
     responses=problem_responses(
-        WrongPasswordError, Unauthorized, 422, RateLimitedError
+        WrongPasswordError, PasswordUnchangedError, Unauthorized, 422, RateLimitedError
     ),
 )
 async def change_my_password(
@@ -405,11 +465,13 @@ async def change_my_password(
     request: Request,
     db: DbSession,
     token_data: Annotated[TokenData, Depends(get_current_token_data)],
-    current_user: CurrentUser,
+    current_user: CurrentUserAllowPasswordChange,
 ) -> None:
     """Change the signed-in user's password; requires the current password.
 
     Every other session of the user is signed out; the calling session stays.
+    Ends a forced password change (`password_change_required`). The new
+    password must differ from the current one (400 `password_unchanged`).
     At most 5 attempts per 15 minutes per user; more get 429 with
     `Retry-After`.
     """
@@ -418,10 +480,8 @@ async def change_my_password(
         user_id=current_user.id,
         current_password=body.current_password,
         new_password=body.new_password,
+        keep_session_family=uuid.UUID(token_data.session_id),
         request=request,
-        keep_session_family=(
-            uuid.UUID(token_data.session_id) if token_data.session_id else None
-        ),
     )
 
 
@@ -438,6 +498,7 @@ async def change_my_password(
         WrongPasswordError,
         EmailUnchangedError,
         Unauthorized,
+        PasswordChangeRequiredError,
         EmailTakenError,
         422,
         RateLimitedError,

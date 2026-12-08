@@ -269,7 +269,12 @@ class TestHit:
             run_async(hit("probe.unit", "1 per minute", key="x"))
 
 
-_STRONG = {"JWT_SECRET_KEY": "k" * 48, "FRONTEND_URL": "https://app.example.com"}
+_STRONG = {
+    "JWT_SECRET_KEY": "k" * 48,
+    "FRONTEND_URL": "https://app.example.com",
+    "JWT_ISSUER": "https://api.example.com",
+    "JWT_AUDIENCE": "https://api.example.com",
+}
 
 
 class _CountingUnreachableStore:

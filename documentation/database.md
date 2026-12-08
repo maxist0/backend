@@ -46,7 +46,7 @@ Every table of the built-in modules follows these rules, and a new module gets t
 | Indexes | one for every foreign key and every filter or sort column, named explicitly or by the convention |
 | Case-insensitive uniqueness | a unique index on `lower(column)`, and queries that filter on the same expression |
 
-**Changing an enum.** Adding or removing a value is a migration: drop the CHECK constraint and create it with the new values (`op.drop_constraint("ck_<table>_<name>", "<table>", type_="check")`, then `op.create_check_constraint(...)`). Autogenerate does not detect a changed value, and `alembic check` does not either; `tests/integration/core/test_migrations.py` fails until the migration exists. Remove a value only after no row holds it. On a large table create the new constraint `NOT VALID` and validate it in a second step, so the table is not locked while every row is checked.
+**Changing an enum.** Adding or removing a value is a migration: drop the CHECK constraint and create it with the new values (`op.drop_constraint("ck_<table>_<name>", "<table>", type_="check")`, then `op.create_check_constraint(...)`). Autogenerate does not detect a changed value, and `alembic check` does not either; `tests/integration/core/test_migrations.py` fails until the migration exists. Remove a value only after no row holds it. On a large table create the new constraint `NOT VALID` and validate it in a second step, so the table is not locked while every row is checked: `op.create_check_constraint(..., postgresql_not_valid=True)`, then `ALTER TABLE ... VALIDATE CONSTRAINT` inside `op.get_context().autocommit_block()` (it takes only SHARE UPDATE EXCLUSIVE). Revision `9aa625ed85af` is the template.
 
 ## Transactions
 
@@ -67,9 +67,9 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 
 ## Schema: users and auth
 
-The five tables of the built-in `users` and `auth` modules. Source of truth: the models (`src/app/modules/users/models.py`, `src/app/modules/auth/models.py`) and the Alembic migrations. This section was checked on 2026-11-22 against `\d <table>` of a database migrated to the head revision.
+The five tables of the built-in `users` and `auth` modules. Source of truth: the models (`src/app/modules/users/models.py`, `src/app/modules/auth/models.py`) and the Alembic migrations. This section was checked on 2026-12-07 against `\d <table>` of a database migrated to the head revision.
 
-All primary keys are UUIDv7 generated in the application (`pk_<table>`). `created_at` and `updated_at` have the server default `now()`; the other defaults (`uuid7()`, `False`, `0`) are set by SQLAlchemy, so those columns have no server default. Timestamps are `timestamptz` in UTC. Your own modules follow the same rules: see [Model conventions](#model-conventions).
+All primary keys are UUIDv7 generated in the application (`pk_<table>`). `created_at` and `updated_at` have the server default `now()`, and `users.password_change_required` has `false` (its revision added it to existing rows); the other defaults (`uuid7()`, `False`, `0`) are set by SQLAlchemy, so those columns have no server default. Timestamps are `timestamptz` in UTC. Your own modules follow the same rules: see [Model conventions](#model-conventions).
 
 ```
 users 1 ── 1 password_credentials
@@ -94,6 +94,7 @@ The identity of an account.
 | `failed_login_attempts` | integer | no | counter for the timed lock |
 | `locked_until` | timestamptz | yes | end of a timed lock |
 | `password_changed_at` | timestamptz | yes | credential version: set by every password change and reset, not by a rehash; NULL = never changed. A login succeeds only if it is unchanged since the login read the hash ([authentication.md](authentication.md#serialisation)) |
+| `password_change_required` | boolean | no | server default `false`. Set by the admin action "Force password change", cleared by every password change or reset; while set, `CurrentUser` answers 403 ([authentication.md](authentication.md#forced-password-change)). On `users`, not on the credential, so the check costs no query |
 | `created_at`, `updated_at` | timestamptz | no | |
 | `last_login_at` | timestamptz | yes | |
 
@@ -108,7 +109,6 @@ One row per user.
 | `id` | uuid | no | primary key |
 | `user_id` | uuid | no | unique (`uq_password_credentials_user_id`), foreign key to `users.id` `ON DELETE CASCADE` |
 | `password_hash` | varchar(512) | no | Argon2id hash |
-| `must_change` | boolean | no | set by the admin action "Force password change"; not enforced yet (known issue 16) |
 | `created_at`, `updated_at` | timestamptz | no | |
 
 ### `sessions` (module `auth`)
@@ -122,7 +122,8 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | `token_hash` | varchar(64) | no | SHA-256 of the refresh token; unique (`uq_sessions_token_hash`) |
 | `family_id` | uuid | no | all rotations of one login share it; index `ix_sessions_family_id` |
 | `is_revoked` | boolean | no | |
-| `revoke_reason` | varchar(64) | yes | for example `rotated`, `logout_all`, `password_reset` |
+| `revoke_reason` | varchar(64) | yes | for example `rotated`, `superseded` (replaced by a tolerated reuse of its predecessor), `logout_all`, `password_reset`. Presenting a `rotated` or `superseded` token again is reuse |
+| `replaced_by_id` | uuid | yes | the session that replaced this one (a rotation, or a tolerated reuse within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS`). No foreign key and no index: it is only followed by primary key, and the row that points is never deleted after the row it points at ([ADR 0015](adr/0015-refresh-token-reuse-interval.md)) |
 | `expires_at` | timestamptz | no | `REFRESH_TOKEN_EXPIRE_DAYS` after creation, at most `family_expires_at` |
 | `family_expires_at` | timestamptz | no | absolute end of the family: `SESSION_MAX_LIFETIME_DAYS` after the login, copied on rotation; index `ix_sessions_family_expires_at` |
 | `device_id`, `device_name` | varchar(255) | yes | from the `X-Device-*` headers, cut to 255 characters; NULL once the session is rotated |
@@ -166,7 +167,7 @@ Append-only record of security-relevant events.
 | `detail` | text | yes | short context, for example "Password confirmation" or `... by admin <name>` |
 | `created_at` | timestamptz | no | index `ix_audit_log_created_at` |
 
-The column stores the values of `AuditEventType`: `register`, `login_success`, `login_failed`, `account_locked`, `account_unlocked`, `email_verification_sent`, `email_verified`, `email_changed`, `password_changed`, `password_reset_requested`, `password_reset_completed`, `session_revoked`, `account_deactivated`, `account_reactivated`, `password_change_forced`, `account_locked_notice_sent`. The cleanup task does not touch this table.
+The column stores the values of `AuditEventType`: `register`, `login_success`, `login_failed`, `account_locked`, `account_unlocked`, `email_verification_sent`, `email_verified`, `email_changed`, `password_changed`, `password_reset_requested`, `password_reset_completed`, `session_revoked`, `account_deactivated`, `account_reactivated`, `password_change_forced`, `account_locked_notice_sent`, `refresh_reuse_tolerated`. The cleanup task does not touch this table.
 
 ## Schema: `idempotency_keys` (core)
 
@@ -192,6 +193,8 @@ The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-k
 | `b799370af501` | baseline: the complete schema of `users` and `auth` |
 | `57d93cf19427` | add `users.password_changed_at` (nullable, no backfill, no table rewrite) |
 | `a575b88f3e52` | add `idempotency_keys` (a new table; no lock on existing tables) |
+| `668c82d91fef` | move `password_credentials.must_change` to `users.password_change_required` (constant default, no table rewrite; data copied both ways; ACCESS EXCLUSIVE on `users` and `password_credentials` until the revision commits) |
+| `9aa625ed85af` | add `sessions.replaced_by_id` (nullable) and the audit event `refresh_reuse_tolerated` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade turns `superseded` back into `rotated` |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 
@@ -230,7 +233,8 @@ Each command needs `DATABASE_URL` in the environment, or `ENVIRONMENT=dev` and a
 - Prefer expand and contract for data migrations. New tables follow the [Model conventions](#model-conventions).
 - Constraint names come from the naming convention. Autogenerate writes them with `op.f(...)`; keep them spelled out, so replaying a revision never depends on the convention. Write a `value_enum` column as `sa.String(length=64)` plus an explicit `sa.CheckConstraint(..., name=op.f("ck_<table>_<name>"))`, as the baseline does.
 - `uv run pytest tests/integration/core/test_migrations.py` runs every revision up, down to base and up again in a throwaway database, then `alembic check`, and compares the enum CHECK constraints with the models.
-- Apply migrations to your local database only. The Swarm stack has a one-shot `migrate` service that runs `alembic upgrade head`; the application never migrates at startup.
+- Each revision runs in its own transaction (`transaction_per_migration` in `env.py`), so its locks end when it commits, not at the end of the whole run. The migration connection sets `lock_timeout` to 5 s, and a revision that changes existing tables starts with `SET LOCAL lock_timeout = '5s'`: a migration that waits behind a long request gives up instead of making every request queue behind it. The run then stops at the last committed revision; run it again. Take the locks of a revision in the application's order (`users` before `sessions` before `password_credentials`), with `LOCK TABLE` first where a revision touches several tables.
+- Apply migrations to your local database only. The Swarm stack has a one-shot `migrate` service that runs `alembic upgrade head`; the application never migrates at startup. Because of the lock timeout that service needs a restart policy that retries a failed run (deploy round).
 
 ## Inspecting the dev database
 

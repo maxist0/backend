@@ -212,7 +212,7 @@ class TestChangeMyEmail:
         r = client.post(VERIFY_URL, json={"token": mail_token})
 
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_used"
         assert audit_count(db, "email_changed", "alice") == 1
 
     def test_confirmed_change_invalidates_reset_links_sent_before(
@@ -229,7 +229,7 @@ class TestChangeMyEmail:
         r = reset_password(client, reset_token, "AttackerPass789!")
 
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_invalid"
         assert login(client, username="alice").status_code == 200
 
     def test_unconfirmed_change_keeps_reset_links_valid(

@@ -31,6 +31,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from taskiq.exceptions import SendTaskError
 
 from app.core import (
+    AppError,
     constraint_name,
     create_access_token,
     equalize_password_timing,
@@ -52,8 +53,11 @@ from app.modules.auth.errors import (
     EmailUnchangedError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
-    InvalidTokenError,
+    PasswordUnchangedError,
     SessionNotFoundError,
+    TokenExpiredError,
+    TokenInvalidError,
+    TokenUsedError,
     UserExistsError,
     WrongPasswordError,
 )
@@ -98,6 +102,15 @@ REFRESH_TOKEN_REUSE = Counter(
     "auth_refresh_token_reuse_total",
     "Rotated refresh tokens presented again; each revoked its session family.",
 )
+REFRESH_TOKEN_REUSE_TOLERATED = Counter(
+    "auth_refresh_token_reuse_tolerated_total",
+    "Previous refresh tokens presented again within the reuse interval; each "
+    "got a new pair instead of revoking its family.",
+)
+
+# Revocation reasons of a refresh token that was replaced: presenting one
+# again is reuse (outside the reuse interval) and revokes the family.
+_REPLACED_REASONS = frozenset({"rotated", "superseded"})
 
 # Header values are client-controlled; cut them to the column sizes in
 # models.py (sessions, auth_audit_log) before storing them.
@@ -110,6 +123,8 @@ _REGISTER_CONFLICT_MESSAGES = {
     EMAIL_UNIQUE_CONSTRAINT: "Email already registered",
 }
 
+# Purposes `POST /auth/email/verify` redeems.
+_VERIFY_PURPOSES = (EmailTokenPurpose.VERIFY_EMAIL, EmailTokenPurpose.CHANGE_EMAIL)
 # Validity of the links in the emails, counted from the request. A retried
 # or redelivered mail task keeps this expiry, so a late retry sends nothing.
 _RESET_TOKEN_LIFETIME = timedelta(hours=1)
@@ -603,6 +618,9 @@ class SessionTokens:
     refresh_token: str
     # Lifetime of the access token in seconds, as encoded in its `exp`.
     expires_in: int
+    # Seconds until the refresh token's session expires: the cookie's
+    # `Max-Age`, so the cookie ends with the token.
+    refresh_max_age: int
 
 
 async def create_session_tokens(
@@ -610,6 +628,7 @@ async def create_session_tokens(
     user: User,
     request: Request | None = None,
     family: SessionFamily | None = None,
+    session_id: uuid.UUID | None = None,
 ) -> SessionTokens:
     """Create an access token and a refresh token (persisted as a session).
 
@@ -620,11 +639,11 @@ async def create_session_tokens(
     `ACCESS_TOKEN_EXPIRE_MINUTES`, but neither after the family's end.
 
     Commits the caller's transaction with the new session; for a rotation
-    that is the same commit as the consumed predecessor.
+    that is the same commit as the consumed predecessor, which already
+    points at `session_id`, the id the new session gets.
 
     Returns:
-        The access token, the raw refresh token and the access token's
-        lifetime.
+        The access token, the raw refresh token and the lifetimes of both.
     """
     settings = get_settings()
     now = utcnow()
@@ -640,20 +659,19 @@ async def create_session_tokens(
             family.expires_at - now,
         ),
     )
-    access_token = create_access_token(
-        user.username, str(user.id), str(family.id), access_lifetime
-    )
+    access_token = create_access_token(str(user.id), str(family.id), access_lifetime)
 
     # The raw token goes to the client only; the session stores its hash.
     raw_refresh = secrets.token_urlsafe(32)
+    refresh_expires_at = min(
+        now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), family.expires_at
+    )
     session = Session(
+        id=session_id or uuid.uuid7(),
         user_id=user.id,
         token_hash=hash_token(raw_refresh),
         family_id=family.id,
-        expires_at=min(
-            now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-            family.expires_at,
-        ),
+        expires_at=refresh_expires_at,
         family_expires_at=family.expires_at,
         device_id=_bounded_header(request, "x-device-id", _DEVICE_HEADER_MAX_LENGTH),
         device_name=_bounded_header(
@@ -669,6 +687,7 @@ async def create_session_tokens(
         access_token=access_token,
         refresh_token=raw_refresh,
         expires_in=int(access_lifetime.total_seconds()),
+        refresh_max_age=max(0, int((refresh_expires_at - now).total_seconds())),
     )
 
 
@@ -679,7 +698,11 @@ async def refresh_session(
 ) -> SessionTokens:
     """Rotate a refresh token. PostgreSQL is the only gate (atomic UPDATE).
 
-    Detects token reuse and revokes the whole family.
+    Detects token reuse and revokes the whole family. One exception: the
+    most recently rotated token of a family, presented again within
+    `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS` of its rotation while its
+    successor is still unused, gets a new pair once (a refresh answer lost
+    in transit). See `_tolerate_reuse`.
 
     The rotation runs under the per-user lock (`crud.lock_user`): a
     revocation of this user (logout-all, password reset or change, admin
@@ -740,21 +763,76 @@ async def refresh_session(
         await db.commit()
         raise InvalidRefreshTokenError()
 
-    family_expires_at = await crud.rotate_session(db, token_hash_val)
+    successor_id = uuid.uuid7()
+    family_expires_at = await crud.rotate_session(db, token_hash_val, successor_id)
     if family_expires_at is None:
         sess = await crud.get_session_by_token_hash(db, token_hash_val)
-        if sess is not None and sess.is_revoked and sess.revoke_reason == "rotated":
-            await _revoke_reused_family(db, sess, request)
-        await db.rollback()  # end the transaction: releases the user lock
-        raise InvalidRefreshTokenError()
+        if sess is not None and sess.revoke_reason == "rotated":
+            family_expires_at = await _tolerate_reuse(db, sess, successor_id, request)
+        if family_expires_at is None:
+            if sess is not None and sess.revoke_reason in _REPLACED_REASONS:
+                await _revoke_reused_family(db, sess, request)
+            await db.rollback()  # end the transaction: releases the user lock
+            raise InvalidRefreshTokenError()
 
     # Same transaction as the rotation: create_session_tokens commits the
     # old and the new session together.
     tokens = await create_session_tokens(
-        db, user, request, SessionFamily(family_id, family_expires_at)
+        db,
+        user,
+        request,
+        SessionFamily(family_id, family_expires_at),
+        session_id=successor_id,
     )
     logger.info("auth.token_refreshed")
     return tokens
+
+
+async def _tolerate_reuse(
+    db: AsyncSession,
+    sess: Session,
+    successor_id: uuid.UUID,
+    request: Request | None,
+) -> datetime | None:
+    """Give a new pair to a rotated token presented again within the interval.
+
+    Only while the token's successor is unused, so only the most recently
+    rotated token of its family qualifies, and only once: the successor is
+    revoked as `superseded`, and presenting it, or this token again, is
+    reuse. Rotation-based theft detection (RFC 9700 section 4.14.2) is off
+    for this one step: a thief who presents the stolen previous token first
+    gets the pair, and the real client's next refresh with the superseded
+    successor revokes the family. An audit row and a metric record every
+    tolerated reuse. The caller holds the user lock; its
+    `create_session_tokens` commits the revocation with the new session.
+
+    Returns:
+        The family's end for the new pair, or None if the reuse is not
+        tolerated (interval 0 or over, successor already used or revoked).
+    """
+    seconds = get_settings().REFRESH_TOKEN_REUSE_INTERVAL_SECONDS
+    if seconds == 0:
+        return None
+    family_expires_at = await crud.supersede_successor(
+        db, sess.id, successor_id, timedelta(seconds=seconds)
+    )
+    if family_expires_at is None:
+        return None
+    REFRESH_TOKEN_REUSE_TOLERATED.inc()
+    logger.warning(
+        "auth.refresh_reuse_tolerated",
+        user_id=str(sess.user_id),
+        family_id=str(sess.family_id),
+    )
+    await _audit(
+        db,
+        AuditEventType.REFRESH_REUSE_TOLERATED,
+        sess.user_id,
+        request,
+        f"Previous refresh token presented again within {seconds} s; "
+        f"superseded its successor in family {sess.family_id}",
+    )
+    return family_expires_at
 
 
 async def _revoke_reused_family(
@@ -819,7 +897,7 @@ async def logout_session(
         await db.rollback()
         raise SessionNotFoundError()
     if sess.is_revoked:
-        if sess.revoke_reason == "rotated":
+        if sess.revoke_reason in _REPLACED_REASONS:
             await _revoke_reused_family(db, sess, request)
         await db.rollback()
         return
@@ -916,6 +994,44 @@ async def forgot_password(
     await _enqueue_token_email(token_id, user.id, EmailTokenPurpose.RESET_PASSWORD)
 
 
+def _refuse_email_token(
+    state: crud.EmailTokenState | None, *purposes: EmailTokenPurpose
+) -> NoReturn:
+    """Raise the error that names why an email token was refused.
+
+    Only the token's own redemption and expiry get their own code; every
+    other reason (unknown, another purpose, replaced, closed by another
+    link's redemption, a password change or an admin action) is
+    `token_invalid`, so the answer tells nothing about the account. Expiry
+    wins over a closure: the holder can tell it from the mail's date.
+
+    Args:
+        state: The token's state, read after the refusal; None if unknown.
+        purposes: The purposes the endpoint accepts.
+
+    Raises:
+        TokenUsedError: The token was redeemed.
+        TokenExpiredError: The token has expired.
+        TokenInvalidError: Any other reason.
+    """
+    error: AppError
+    if state is None or state.purpose not in purposes:
+        reason = "unknown" if state is None else "other_purpose"
+        error = TokenInvalidError()
+    elif state.used:
+        reason, error = "used", TokenUsedError()
+    elif state.expired:
+        reason, error = "expired", TokenExpiredError()
+    else:
+        reason, error = "closed", TokenInvalidError()
+    logger.info(
+        "auth.email_token_refused",
+        user_id=str(state.user_id) if state is not None else None,
+        reason=reason,
+    )
+    raise error
+
+
 async def reset_password(
     db: AsyncSession,
     raw_token: str,
@@ -931,30 +1047,64 @@ async def reset_password(
     the reset, and a failure before the commit changes nothing.
 
     Raises:
-        InvalidTokenError: The token is unknown, used, invalidated or
-            expired, also when it was redeemed while the new password was
-            being hashed.
+        TokenInvalidError: The token is unknown, not a reset token, or no
+            longer valid, or its account is inactive or admin-locked.
+        TokenExpiredError: The token has expired.
+        TokenUsedError: The token was redeemed, also while the new
+            password was being hashed.
+        PasswordUnchangedError: The new password is the current one; the
+            token stays open for a corrected attempt.
     """
     token_hash = hash_token(raw_token)
     # Checked before hashing, so an invalid token never costs Argon2.
-    if not await crud.email_token_is_open(
-        db, token_hash, EmailTokenPurpose.RESET_PASSWORD
+    state = await crud.get_email_token_state(db, token_hash)
+    if (
+        state is None
+        or state.purpose is not EmailTokenPurpose.RESET_PASSWORD
+        or not state.is_open()
     ):
-        raise InvalidTokenError("Invalid or expired reset token")
+        _refuse_email_token(state, EmailTokenPurpose.RESET_PASSWORD)
+    stored = await crud.get_password_version(db, state.user_id)
     # Ends the read transaction: no transaction stays open over Argon2. A
     # commit, not a rollback: it keeps the request's idempotency key, which
     # a rollback would discard (the reads have nothing else to commit).
     await db.commit()
     new_hash = await hash_password(new_password)
+    # Before the redemption, so no row lock lasts over Argon2 and a refusal
+    # leaves the token open. The hash read above is still the current
+    # password if the redemption succeeds: a change committed after the
+    # token was created makes the redemption refuse it. Every valid token
+    # runs this verify, so a match takes as long as a mismatch.
+    if stored is None:
+        await equalize_password_timing(new_password)
+    elif await verify_password(new_password, stored[0]):
+        logger.info("auth.password_reset_unchanged", user_id=str(state.user_id))
+        raise PasswordUnchangedError()
 
     consumed = await crud.consume_email_token(
         db, token_hash, EmailTokenPurpose.RESET_PASSWORD
     )
     if consumed is None:
-        raise InvalidTokenError("Invalid or expired reset token")
+        _refuse_email_token(
+            await crud.get_email_token_state(db, token_hash),
+            EmailTokenPurpose.RESET_PASSWORD,
+        )
     _token_id, user_id, _purpose, _new_email = consumed
     # Lock order email_tokens -> users -> sessions -> password_credentials.
     await crud.invalidate_open_email_tokens(db, user_id)
+    user = await crud.lock_and_get_user(db, user_id)
+    if user is None or not user.is_active or user.is_admin_locked():
+        # As on `verify_email`: closed, not redeemed, so a lifted block does
+        # not revive the link and a retry does not tell that it was blocked.
+        await db.rollback()
+        await crud.invalidate_tokens_for_user_purpose(
+            db, user_id, EmailTokenPurpose.RESET_PASSWORD
+        )
+        await db.commit()
+        logger.warning(
+            "auth.email_token_refused", user_id=str(user_id), reason="account_blocked"
+        )
+        raise TokenInvalidError()
     revoked = await crud.revoke_user_sessions(db, user_id, reason="password_reset")
     await crud.mark_password_changed(db, user_id)
     await crud.update_password_hash(db, user_id, new_hash)
@@ -985,22 +1135,22 @@ async def verify_email(
     verifies. The redemption commits together with its effect.
 
     A token of an inactive or admin-locked account is refused like an
-    invalid one and spent, so lifting the block later does not revive a
+    invalid one and closed, so lifting the block later does not revive a
     link that may be in the wrong hands; the user requests a new one.
 
     Raises:
-        InvalidTokenError: The token is unknown, used, invalidated or
-            expired, or its account is inactive or admin-locked.
+        TokenInvalidError: The token is unknown, a reset token, or no longer
+            valid, or its account is inactive or admin-locked.
+        TokenExpiredError: The token has expired.
+        TokenUsedError: The token was redeemed already.
         EmailTakenError: Another account took the new address meanwhile.
     """
-    consumed = await crud.consume_email_token(
-        db,
-        hash_token(raw_token),
-        EmailTokenPurpose.VERIFY_EMAIL,
-        EmailTokenPurpose.CHANGE_EMAIL,
-    )
+    token_hash = hash_token(raw_token)
+    consumed = await crud.consume_email_token(db, token_hash, *_VERIFY_PURPOSES)
     if consumed is None:
-        raise InvalidTokenError("Invalid or expired verification token")
+        _refuse_email_token(
+            await crud.get_email_token_state(db, token_hash), *_VERIFY_PURPOSES
+        )
     token_id, user_id, purpose, new_email = consumed
     # Parallel requests can leave a second open token of this purpose; it
     # ends with this redemption (email_tokens first in the lock order).
@@ -1009,16 +1159,23 @@ async def verify_email(
     user = await users_crud.get_user_by_id(db, user_id)
     if user is None:
         await db.rollback()
-        raise InvalidTokenError("Invalid or expired verification token")
+        raise TokenInvalidError()
     if not user.is_active or user.is_admin_locked():
-        await db.commit()  # spends the token
-        logger.warning("auth.email_token_refused_account_blocked", user_id=str(user_id))
-        raise InvalidTokenError("Invalid or expired verification token")
+        # Closed, not redeemed: a redeemed token would answer a retry as used
+        # and so tell that the account is blocked. Closed for good, so lifting
+        # the block does not revive a link that may be in the wrong hands.
+        await db.rollback()
+        await crud.invalidate_tokens_for_user_purpose(db, user_id, purpose)
+        await db.commit()
+        logger.warning(
+            "auth.email_token_refused", user_id=str(user_id), reason="account_blocked"
+        )
+        raise TokenInvalidError()
 
     if purpose is EmailTokenPurpose.CHANGE_EMAIL:
         if not new_email:
             await db.rollback()
-            raise InvalidTokenError("Invalid or expired verification token")
+            raise TokenInvalidError()
         await _apply_email_change(db, user, token_id, new_email, request)
         return
 
@@ -1414,6 +1571,8 @@ async def _confirm_password(
     user_id: uuid.UUID,
     password: str,
     request: Request | None,
+    *,
+    new_password: str | None = None,
 ) -> datetime | None:
     """Check the current password of a signed-in user like a login attempt.
 
@@ -1427,6 +1586,14 @@ async def _confirm_password(
     reset before the caller hashes a new password or touches `email_tokens`
     (lock order email_tokens -> users).
 
+    Args:
+        db: The request's session; committed here.
+        user_id: The signed-in user.
+        password: The current password to confirm.
+        request: For the audit rows' client address and user agent.
+        new_password: For a password change: refused if it equals
+            `password`, once that is verified.
+
     Returns:
         The credential version (`users.password_changed_at`) read together
         with the verified hash, for a write that must not overwrite a newer
@@ -1435,6 +1602,8 @@ async def _confirm_password(
     Raises:
         WrongPasswordError: The password is wrong, the user has no password
             credential, or the account is locked.
+        PasswordUnchangedError: `new_password` equals the verified current
+            password.
     """
     settings = get_settings()
     lock_state = await crud.get_lock_state(db, user_id)
@@ -1484,6 +1653,14 @@ async def _confirm_password(
             await db.commit()
         raise WrongPasswordError()
 
+    if new_password is not None and secrets.compare_digest(
+        new_password.encode(), password.encode()
+    ):
+        # Before any write: the refusal commits nothing, so it keeps no
+        # idempotency key, and the corrected request runs.
+        logger.info("auth.password_change_unchanged", user_id=str(user_id))
+        raise PasswordUnchangedError()
+
     # A lock committed by a parallel wrong guess meanwhile still wins.
     if not await crud.reset_failed_logins(db, user_id):
         await _audit(
@@ -1504,16 +1681,23 @@ async def change_password(
     user_id: uuid.UUID,
     current_password: str,
     new_password: str,
+    keep_session_family: uuid.UUID,
     request: Request | None = None,
-    keep_session_family: uuid.UUID | None = None,
 ) -> None:
     """Change password for an authenticated user.
 
     Revokes every session except the caller's family (`keep_session_family`,
     the access token's `sid`) and invalidates every open email token
-    (reset, verification, pending email change). Without a `sid` (token
-    issued before the claim existed) all sessions are revoked. The current
-    password is checked like a login (`_confirm_password`).
+    (reset, verification, pending email change). The current password is
+    checked like a login (`_confirm_password`).
+
+    Args:
+        db: The request's session; the service commits.
+        user_id: The signed-in user.
+        current_password: Confirms the change like a login.
+        new_password: The new password, hashed before any lock is taken.
+        keep_session_family: The caller's session family, which survives.
+        request: For the audit row's client address and user agent.
 
     A password change or reset committed after the confirmation wins: the
     request then changes nothing and is refused like a wrong password,
@@ -1524,8 +1708,11 @@ async def change_password(
         WrongPasswordError: `current_password` is wrong, the user has no
             password credential, the account is locked, or the password
             changed since it was confirmed.
+        PasswordUnchangedError: `new_password` is the current password.
     """
-    seen = await _confirm_password(db, user_id, current_password, request)
+    seen = await _confirm_password(
+        db, user_id, current_password, request, new_password=new_password
+    )
 
     # Hashed before any lock is taken. The open email tokens, the other
     # sessions and the password change in one commit (lock order
@@ -1810,10 +1997,12 @@ async def admin_force_password_change(
     actor: str,
     ip_address: str | None = None,
 ) -> bool:
-    """Set `must_change` on the user's password credential.
+    """Force a password change: the account becomes a restricted session.
 
-    Only the flag is set; nothing enforces it yet (login, refresh and
-    access tokens ignore it). Lock order users -> password_credentials.
+    Sets `users.password_change_required`. From the next request on,
+    `CurrentUser` answers 403 `password_change_required` everywhere except
+    on the profile, the password change and the logouts; login and refresh
+    still work. A password change or reset clears it. Sessions stay.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
@@ -1827,7 +2016,7 @@ async def admin_force_password_change(
     """
     if await _lock_user_or_skip(db, user_id) is None:
         return False
-    if not await crud.set_password_must_change(db, user_id):
+    if not await crud.require_password_change(db, user_id):
         await db.rollback()
         return False
     await _audit(

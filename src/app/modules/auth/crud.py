@@ -25,6 +25,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core import get_logger, utcnow
 from app.modules.auth.models import (
@@ -298,12 +299,17 @@ async def mark_password_changed(db: AsyncSession, user_id: uuid.UUID) -> None:
     """Set `users.password_changed_at` to now: a new credential version.
 
     The application clock, like the `iat` of the access tokens it is
-    compared with (`User.password_changed_after`).
+    compared with (`User.password_changed_after`). Clears a forced password
+    change: the password has changed.
     """
     await db.execute(
         update(User)
         .where(User.id == user_id)
-        .values(password_changed_at=utcnow(), updated_at=func.now())
+        .values(
+            password_changed_at=utcnow(),
+            password_change_required=False,
+            updated_at=func.now(),
+        )
         .execution_options(synchronize_session=False)
     )
 
@@ -322,23 +328,35 @@ async def mark_password_changed_if_unchanged(
             User.id == user_id,
             User.password_changed_at.is_not_distinct_from(seen),
         )
-        .values(password_changed_at=utcnow(), updated_at=func.now())
+        .values(
+            password_changed_at=utcnow(),
+            password_change_required=False,
+            updated_at=func.now(),
+        )
         .returning(User.id)
         .execution_options(synchronize_session=False)
     )
     return result.first() is not None
 
 
-async def set_password_must_change(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    """Flag the user's password for a forced change.
+async def require_password_change(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Set `users.password_change_required` for a forced password change.
 
-    Returns False if the user has no password credential.
+    Only for a user with a password credential: without one, no change
+    could ever clear the flag. The credential is read in a sub-select, which
+    locks nothing there. Returns False (nothing changed) without one.
     """
+    has_password = (
+        select(PasswordCredential.id)
+        .where(PasswordCredential.user_id == User.id)
+        .exists()
+    )
     result = await db.execute(
-        update(PasswordCredential)
-        .where(PasswordCredential.user_id == user_id)
-        .values(must_change=True, updated_at=utcnow())
-        .returning(PasswordCredential.id)
+        update(User)
+        .where(User.id == user_id, has_password)
+        .values(password_change_required=True, updated_at=func.now())
+        .returning(User.id)
+        .execution_options(synchronize_session=False)
     )
     return result.first() is not None
 
@@ -363,8 +381,14 @@ async def get_session_owner(db: AsyncSession, token_hash: str) -> SessionOwner |
     Both columns never change, so reading them before the user lock is safe.
     `live` uses the predicate and the database clock of `rotate_session`; it
     can turn false before the gate runs, never true.
+    `statement_timestamp()`, not `now()`, here and in the gates: `now()` is
+    the start of the transaction, which may lie long before a statement
+    that waited on the user lock.
     """
-    live = and_(Session.is_revoked.is_(False), Session.expires_at > func.now())
+    live = and_(
+        Session.is_revoked.is_(False),
+        Session.expires_at > func.statement_timestamp(),
+    )
     result = await db.execute(
         select(Session.user_id, Session.family_id, live).where(
             Session.token_hash == token_hash
@@ -384,17 +408,22 @@ async def get_session_by_token_hash(
     return result.scalars().first()
 
 
-async def rotate_session(db: AsyncSession, token_hash: str) -> datetime | None:
+async def rotate_session(
+    db: AsyncSession, token_hash: str, successor_id: uuid.UUID
+) -> datetime | None:
     """Atomically consume a refresh token: the single gate for rotation.
 
-    `UPDATE ... WHERE NOT is_revoked AND expires_at > now() RETURNING`: of
-    several concurrent calls with the same token exactly one gets a row.
+    `UPDATE ... WHERE NOT is_revoked AND expires_at > statement_timestamp()
+    RETURNING`: of several concurrent calls with the same token exactly one
+    gets a row.
     A session never expires after its family's end (a CHECK constraint), so
     the gate also refuses every token of an ended family. The consumed row
     drops its IP address, user agent and device: it stays only for reuse
     detection, which needs none of them, and the successor carries the
-    current values. Returns the family's end (`family_expires_at`) or None
-    if the token is unknown, revoked or expired.
+    current values. It points at its successor (`successor_id`, the id the
+    caller gives the new session). Returns the family's end
+    (`family_expires_at`) or None if the token is unknown, revoked or
+    expired.
 
     The caller holds the user lock (`lock_user`) already and writes the
     successor session in the same transaction, so a revocation or replay
@@ -405,18 +434,77 @@ async def rotate_session(db: AsyncSession, token_hash: str) -> datetime | None:
         .where(
             Session.token_hash == token_hash,
             Session.is_revoked.is_(False),
-            Session.expires_at > func.now(),
+            Session.expires_at > func.statement_timestamp(),
         )
         .values(
             is_revoked=True,
             revoke_reason="rotated",
-            revoked_at=func.now(),
+            revoked_at=func.statement_timestamp(),
+            replaced_by_id=successor_id,
             ip_address=None,
             user_agent=None,
             device_id=None,
             device_name=None,
         )
         .returning(Session.family_expires_at)
+    )
+    return result.scalar_one_or_none()
+
+
+async def supersede_successor(
+    db: AsyncSession,
+    rotated_id: uuid.UUID,
+    successor_id: uuid.UUID,
+    interval: timedelta,
+) -> datetime | None:
+    """Revoke the live successor of a rotated token: the reuse-interval gate.
+
+    One conditional `UPDATE ... RETURNING`. It revokes the session the
+    rotated token `rotated_id` points at, as `superseded`, only if that
+    session is still live (so nobody has used it yet) and the rotation lies
+    within `interval` on the database clock, like the rotation gate. The
+    superseded row points at `successor_id` and drops its client data like
+    a rotated one. The window is judged at this statement's time: the
+    caller may have waited on the user lock since its transaction began.
+    A second use of the same rotated token finds its successor revoked and
+    gets None, so a token is tolerated at most once.
+
+    The caller holds the user lock (`lock_user`) and writes the new session
+    in the same transaction.
+
+    Returns:
+        The family's end, or None if the reuse is not tolerated.
+    """
+    rotated = aliased(Session)
+    points_here = (
+        select(rotated.id)
+        .where(
+            rotated.id == rotated_id,
+            rotated.revoke_reason == "rotated",
+            rotated.replaced_by_id == Session.id,
+            rotated.revoked_at > func.statement_timestamp() - interval,
+        )
+        .exists()
+    )
+    result = await db.execute(
+        update(Session)
+        .where(
+            points_here,
+            Session.is_revoked.is_(False),
+            Session.expires_at > func.statement_timestamp(),
+        )
+        .values(
+            is_revoked=True,
+            revoke_reason="superseded",
+            revoked_at=func.statement_timestamp(),
+            replaced_by_id=successor_id,
+            ip_address=None,
+            user_agent=None,
+            device_id=None,
+            device_name=None,
+        )
+        .returning(Session.family_expires_at)
+        .execution_options(synchronize_session=False)
     )
     return result.scalar_one_or_none()
 
@@ -533,24 +621,53 @@ def _created_after_password_change() -> ColumnElement[bool]:
     )
 
 
-async def email_token_is_open(
-    db: AsyncSession, token_hash: str, purpose: EmailTokenPurpose
-) -> bool:
-    """Tell whether a token of `purpose` with this hash is open, without locking.
+class EmailTokenState(NamedTuple):
+    """The state of an email token, read without locking.
 
-    A pre-check only: the redemption (`consume_email_token`) decides.
+    `closed`: invalidated, or created before the owner's last password
+    change. `expired` uses the database clock, like the redemption.
+    """
+
+    user_id: uuid.UUID
+    purpose: EmailTokenPurpose
+    used: bool
+    expired: bool
+    closed: bool
+
+    def is_open(self) -> bool:
+        """Whether the redemption would accept the token now."""
+        return not (self.used or self.expired or self.closed)
+
+
+async def get_email_token_state(
+    db: AsyncSession, token_hash: str
+) -> EmailTokenState | None:
+    """Return the state of the email token with this hash, or None.
+
+    Informational only: the redemption (`consume_email_token`) decides,
+    and this read names a refusal or saves a redemption's cost. A plain
+    `SELECT`: no lock, so the lock order is unchanged.
     """
     result = await db.execute(
-        select(EmailToken.id).where(
-            EmailToken.token_hash == token_hash,
-            EmailToken.purpose == purpose,
-            EmailToken.used_at.is_(None),
-            EmailToken.invalidated_at.is_(None),
-            EmailToken.expires_at > func.now(),
-            _created_after_password_change(),
+        select(
+            EmailToken.user_id,
+            EmailToken.purpose,
+            EmailToken.used_at.is_not(None),
+            EmailToken.expires_at <= func.now(),
+            or_(
+                EmailToken.invalidated_at.is_not(None),
+                not_(_created_after_password_change()),
+            ),
         )
+        .where(EmailToken.token_hash == token_hash)
+        .order_by(EmailToken.created_at.desc())
+        .limit(1)
     )
-    return result.first() is not None
+    row = result.first()
+    if row is None:
+        return None
+    user_id, purpose, used, expired, closed = row
+    return EmailTokenState(user_id, purpose, bool(used), bool(expired), bool(closed))
 
 
 async def lock_open_email_token(

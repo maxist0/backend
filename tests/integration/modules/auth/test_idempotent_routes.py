@@ -193,7 +193,7 @@ class TestForgotPassword:
 
 
 class TestResetPassword:
-    def test_a_retry_after_the_reset_replays_204_instead_of_invalid_token(
+    def test_a_retry_after_the_reset_replays_204_instead_of_token_used(
         self, client: TestClient, db: Db, captured_emails: CapturedEmails
     ) -> None:
         register_ok(client, username="alice")
@@ -209,6 +209,7 @@ class TestResetPassword:
         assert first.status_code == 204
         assert_replayed(first, retry)
         assert without_key.status_code == 400
+        assert without_key.json()["code"] == "token_used"
         assert audit_count(db, "password_reset_completed", "alice") == 1
 
     def test_an_invalid_token_leaves_no_key(self, client: TestClient, db: Db) -> None:
@@ -218,7 +219,7 @@ class TestResetPassword:
         r = client.post(RESET, json=body, headers=keyed(key))
 
         assert r.status_code == 400
-        assert r.json()["code"] == "invalid_token"
+        assert r.json()["code"] == "token_invalid"
         assert idempotency_rows(db) == []
 
 
@@ -237,9 +238,10 @@ class TestVerifyEmail:
         assert_replayed(first, retry)
         assert audit_count(db, "email_verified", "alice") == 1
 
-    def test_a_token_of_a_blocked_account_is_spent_and_the_400_replayed(
+    def test_a_token_of_a_blocked_account_is_closed_and_a_retry_answers_alike(
         self, client: TestClient, db: Db, captured_emails: CapturedEmails
     ) -> None:
+        """The refusal keeps no key, like an unknown token's; the retry runs again."""
         register_ok(client, username="alice")
         token = captured_emails.latest_token("alice@example.com", "verify")
         db.execute("UPDATE users SET is_active = false")
@@ -249,8 +251,11 @@ class TestVerifyEmail:
         retry = client.post(VERIFY, json={"token": token}, headers=keyed(key))
 
         assert first.status_code == 400
-        assert first.json()["code"] == "invalid_token"
-        assert_replayed(first, retry)
+        assert first.json()["code"] == "token_invalid"
+        assert retry.status_code == 400
+        assert retry.json()["code"] == first.json()["code"]
+        assert "Idempotent-Replayed" not in retry.headers
+        assert not idempotency_rows(db, key)
 
 
 class TestResendVerification:

@@ -166,3 +166,100 @@ def test_constraint_names_follow_the_naming_convention(sync_engine: Engine) -> N
     ]
     assert rows
     assert misnamed == []
+
+
+_FORCED_USER = "00000000-0000-7000-8000-000000000001"
+_FREE_USER = "00000000-0000-7000-8000-000000000002"
+
+
+def _user_flags(engine: Engine, sql: str) -> dict[str, bool]:
+    with engine.connect() as conn:
+        return {str(row[0]): row[1] for row in conn.execute(text(sql))}
+
+
+def test_the_forced_password_change_moves_to_users_and_back(
+    scratch_db: Engine,
+) -> None:
+    """`password_credentials.must_change` <-> `users.password_change_required`."""
+    cfg = _alembic_config()
+    command.upgrade(cfg, "a575b88f3e52")
+    with scratch_db.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, username, email, is_active, "
+                "is_email_verified, is_locked, failed_login_attempts) VALUES "
+                "(:forced, 'forced', 'f@example.com', true, false, false, 0), "
+                "(:free, 'free', 'g@example.com', true, false, false, 0)"
+            ),
+            {"forced": _FORCED_USER, "free": _FREE_USER},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO password_credentials (id, user_id, password_hash, "
+                "must_change) VALUES (gen_random_uuid(), :forced, 'h', true), "
+                "(gen_random_uuid(), :free, 'h', false)"
+            ),
+            {"forced": _FORCED_USER, "free": _FREE_USER},
+        )
+
+    command.upgrade(cfg, "668c82d91fef")
+    assert _user_flags(
+        scratch_db, "SELECT id, password_change_required FROM users"
+    ) == {_FORCED_USER: True, _FREE_USER: False}
+
+    command.downgrade(cfg, "a575b88f3e52")
+    assert _user_flags(
+        scratch_db, "SELECT user_id, must_change FROM password_credentials"
+    ) == {_FORCED_USER: True, _FREE_USER: False}
+
+
+def test_a_superseded_session_is_rotated_again_after_the_downgrade(
+    scratch_db: Engine,
+) -> None:
+    """Code before `9aa625ed85af` treats only `rotated` as reuse."""
+    cfg = _alembic_config()
+    command.upgrade(cfg, "9aa625ed85af")
+    with scratch_db.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, username, email, is_active, "
+                "is_email_verified, is_locked, failed_login_attempts) VALUES "
+                "(:user, 'alice', 'a@example.com', true, false, false, 0)"
+            ),
+            {"user": _FORCED_USER},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions (id, user_id, token_hash, family_id, "
+                "is_revoked, revoke_reason, expires_at, family_expires_at) VALUES "
+                "(gen_random_uuid(), :user, 'h', gen_random_uuid(), true, "
+                "'superseded', now(), now())"
+            ),
+            {"user": _FORCED_USER},
+        )
+
+    command.downgrade(cfg, "668c82d91fef")
+
+    with scratch_db.connect() as conn:
+        reason = conn.execute(text("SELECT revoke_reason FROM sessions")).scalar()
+    assert reason == "rotated"
+
+
+def test_each_revision_commits_and_a_lock_wait_gives_up(scratch_db: Engine) -> None:
+    """A held lock stops the second revision after the timeout; the first stays.
+
+    The migration connection sets `lock_timeout` (5 s), so this test waits
+    that long once.
+    """
+    cfg = _alembic_config()
+    command.upgrade(cfg, "a575b88f3e52")
+
+    with scratch_db.connect() as blocker:
+        blocker.execute(text("LOCK TABLE sessions IN ACCESS SHARE MODE"))
+        with pytest.raises(Exception, match="lock timeout"):
+            command.upgrade(cfg, "head")
+        blocker.rollback()
+
+    with scratch_db.connect() as conn:
+        current = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    assert current == "668c82d91fef"

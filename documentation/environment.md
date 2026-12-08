@@ -33,6 +33,7 @@ Priority, highest first:
 Outside `dev` and `unittest` the application refuses to start when:
 
 - `JWT_SECRET_KEY` is the public default or shorter than 32 characters;
+- `JWT_ISSUER` or `JWT_AUDIENCE` is the public default `api` (set both per deployment, for example to the API's public base URL);
 - `FRONTEND_URL` is the development default (`http://localhost:5173`) or does not use `https`, because email links carry tokens;
 - `FORWARDED_ALLOW_IPS` contains `*` or a catch-all network (`0.0.0.0/0`, `::/0`): uvicorn would then take any client's `X-Forwarded-For` as its address, so every per-address rate limit and every logged IP would be client-controlled;
 - the admin panel is enabled and `ADMIN_PASSWORD` or `ADMIN_SECRET_KEY` is a public default or shorter than 32 characters.
@@ -70,7 +71,7 @@ Checklist for a staging deployment:
 
 1. Build the image and tag it ([docker.md](docker.md#image)).
 2. Provide separate secrets and separate Postgres and Redis instances. Never point staging at production data or reuse production secrets.
-3. Set `ENVIRONMENT=stage`, `JWT_SECRET_KEY`, `DATABASE_URL`, `CACHE_*`, `TASKIQ_*_URL`, an `https` `FRONTEND_URL`, `CORS_ORIGINS` for the staging frontend and `FORWARDED_ALLOW_IPS` for the proxy ([README → Configuration](../README.md#configuration)).
+3. Set `ENVIRONMENT=stage`, `JWT_SECRET_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `DATABASE_URL`, `CACHE_*`, `TASKIQ_*_URL`, an `https` `FRONTEND_URL`, `CORS_ORIGINS` for the staging frontend and `FORWARDED_ALLOW_IPS` for the proxy ([README → Configuration](../README.md#configuration)).
 4. Run `alembic upgrade head` as a separate step before the API starts. Test the downgrade of a new migration on a copy first.
 5. Start the API, a worker and **one** scheduler. Without the scheduler, retries and the nightly cleanup never run.
 6. Check `GET /health/ready` and, for the worker, its metrics port ([monitoring.md](monitoring.md)). Send a real mail to confirm the `MAIL_*` values.

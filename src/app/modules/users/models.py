@@ -8,7 +8,7 @@ rows through the foreign keys' `ON DELETE` rules.
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, func
+from sqlalchemy import Boolean, DateTime, Index, Integer, String, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core import Base, Timestamps, UUIDPrimaryKey, utcnow
@@ -62,6 +62,13 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     # with the hash it verified. NULL: never changed.
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # Set by the admin action "Force password change", cleared by every
+    # password change or reset. While set, `CurrentUser` refuses the account
+    # with 403 except on the routes that change the password. On `users`,
+    # not on the auth module's credential, so the check costs no query.
+    password_change_required: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
     )
 
     last_login_at: Mapped[datetime | None] = mapped_column(

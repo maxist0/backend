@@ -63,6 +63,7 @@ class UserAdmin(ModelView, model=User):
         User.is_email_verified,
         User.is_locked,
         User.failed_login_attempts,
+        User.password_change_required,
         User.created_at,
         User.last_login_at,
     ]
@@ -121,10 +122,12 @@ class UserAdmin(ModelView, model=User):
     @action(
         name="force_password_change",
         label="Force password change",
-        confirmation_message="Flag the selected users' passwords for a change?",
+        confirmation_message=(
+            "Require the selected users to change their password before anything else?"
+        ),
     )
     async def force_password_change(self, request: Request) -> Response:
-        """Flag the selected users' passwords for a change."""
+        """Restrict the selected users' sessions until they change the password."""
         return await _run_for_selected(
             self, request, service.admin_force_password_change
         )

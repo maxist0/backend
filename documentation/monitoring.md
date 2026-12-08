@@ -24,6 +24,7 @@ The metrics, health endpoints and the monitoring stack of the backend. Form: ref
 | `auth_login_failures_total` | counter | `reason`: `invalid_password`, `unknown_user`, `locked`, `inactive` | `src/app/modules/auth/service.py` |
 | `auth_lockouts_total` | counter | none | `src/app/modules/auth/service.py` |
 | `auth_refresh_token_reuse_total` | counter | none | `src/app/modules/auth/service.py` |
+| `auth_refresh_token_reuse_tolerated_total` | counter | none; previous refresh tokens presented again within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS` that got a new pair | `src/app/modules/auth/service.py` |
 | `rate_limit_rejections_total` | counter | `policy` (fixed names such as `auth.login.ip`) | `src/app/core/rate_limiting.py` |
 | `rate_limit_fail_open_total` | counter | `policy`; requests let through unchecked because Redis was unreachable | `src/app/core/rate_limiting.py` |
 | `idempotency_requests_total` | counter | `outcome`: `stored` (ran, response stored), `not_stored` (ran or refused; nothing stored), `replayed`, `in_use` (409), `outcome_unknown` (409, a lost result), `reused` (422), `invalid` (400) | `src/app/core/idempotency.py` |
@@ -93,6 +94,11 @@ increase(idempotency_cleanup_capped_total[3h]) >= 2
 
 # Any reuse of a rotated refresh token
 increase(auth_refresh_token_reuse_total[1h]) > 0
+
+# Tolerated reuses of a previous refresh token per hour: a panel, not an
+# alert yet; the normal rate depends on the clients' networks. A jump means
+# lost refresh answers (network, proxy timeouts) or stolen previous tokens
+increase(auth_refresh_token_reuse_tolerated_total[1h])
 ```
 
 ## Related

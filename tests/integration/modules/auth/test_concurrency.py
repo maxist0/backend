@@ -33,6 +33,7 @@ import asyncio
 import logging
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 
@@ -93,6 +94,7 @@ def rotation_gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RotationGate]:
         user: User,
         request: Request | None = None,
         family: service.SessionFamily | None = None,
+        session_id: uuid.UUID | None = None,
     ) -> service.SessionTokens:
         if family is not None and gate.armed:  # refresh path, not login
             gate.armed = False
@@ -101,7 +103,7 @@ def rotation_gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RotationGate]:
                 None, gate.release.wait, 30
             )
             assert released, "rotation gate was never released"
-        return await original(db, user, request, family)
+        return await original(db, user, request, family, session_id)
 
     monkeypatch.setattr(service, "create_session_tokens", gated)
     yield gate
@@ -231,6 +233,7 @@ class TestRevocationVersusRotation:
         assert active_session_count(db, "alice") == 1
 
     @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.usefixtures("reuse_interval_off")
     def test_replay_during_rotation_revokes_the_successor(
         self, client: TestClient, db: Db, rotation_gate: _RotationGate
     ) -> None:
@@ -251,6 +254,47 @@ class TestRevocationVersusRotation:
         assert replay_r.status_code == 401
         assert active_session_count(db, "alice") == 0
         assert _refresh_raw(client, successor)[0].status_code == 401
+
+
+class TestReuseIntervalUnderTheUserLock:
+    @pytest.mark.usefixtures("captured_emails")
+    def test_a_replay_held_past_the_interval_is_not_tolerated(
+        self, client: TestClient, db: Db, rotation_gate: _RotationGate
+    ) -> None:
+        """The window is judged when the decision runs, not when its transaction began.
+
+        A replay of the token being rotated starts its transaction within
+        the interval and then waits on the user lock. The rotation holds the
+        lock past the interval; once it commits, the replay is reuse. The
+        test has to wait real time: the interval runs on the database clock.
+        """
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("REFRESH_TOKEN_REUSE_INTERVAL_SECONDS", "1")
+            get_settings.cache_clear()
+            try:
+                register_ok(client, username="alice")
+                t0 = login_tokens(client, "alice")
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    refresh_future = pool.submit(_refresh_raw, client, t0.refresh)
+                    assert rotation_gate.reached.wait(30)
+                    replay_future = pool.submit(
+                        lambda: _refresh_raw(client, t0.refresh)[0]
+                    )
+                    try:
+                        blocked = _wait_until_a_backend_is_blocked(db, replay_future)
+                        time.sleep(1.5)
+                    finally:
+                        rotation_gate.release.set()
+                    refresh_r, _ = refresh_future.result(60)
+                    replay_r = replay_future.result(60)
+            finally:
+                get_settings.cache_clear()
+
+        assert blocked, "the replay did not wait on the user lock"
+        assert refresh_r.status_code == 200, refresh_r.text
+        assert replay_r.status_code == 401
+        assert active_session_count(db, "alice") == 0
+        assert audit_count(db, "refresh_reuse_tolerated", "alice") == 0
 
 
 class _LoginBurstSpy:

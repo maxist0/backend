@@ -27,6 +27,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _DEFAULT_JWT_SECRET_KEY = "your-super-secret-jwt-key-change-in-production"  # noqa: S105 - public dev default, refused by the guard
 _DEFAULT_ADMIN_PASSWORD = "admin"  # noqa: S105 - public dev default, refused by the guard
 _DEFAULT_ADMIN_SECRET_KEY = "admin-secret-key-change-in-production"  # noqa: S105 - public dev default, refused by the guard
+# Public defaults of the access tokens' `iss` and `aud`. They separate
+# deployments only when each sets its own values, so the guard refuses them.
+_DEFAULT_JWT_ISSUER = "api"
+_DEFAULT_JWT_AUDIENCE = "api"
+# RFC 7519 StringOrURI, bounded and without whitespace.
+_JWT_IDENTIFIER = r"^\S{1,255}$"
 # RFC 7518 section 3.2: an HS256 key must have at least 256 bits.
 _MIN_JWT_SECRET_LENGTH = 32
 # The admin password guards every account; ADMIN_SECRET_KEY signs the admin
@@ -182,8 +188,19 @@ class Settings(BaseSettings):
 
     # JWT Authentication (the algorithm is pinned in code: app.core.security)
     JWT_SECRET_KEY: SecretStr = SecretStr(_DEFAULT_JWT_SECRET_KEY)
+    # Claims `iss` and `aud` of every access token, required and compared
+    # exactly on decode (RFC 9068 section 4): a token issued for another
+    # deployment or service is refused even if it shares the key.
+    JWT_ISSUER: str = Field(default=_DEFAULT_JWT_ISSUER, pattern=_JWT_IDENTIFIER)
+    JWT_AUDIENCE: str = Field(default=_DEFAULT_JWT_AUDIENCE, pattern=_JWT_IDENTIFIER)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # Seconds in which the most recently rotated refresh token of a family
+    # may be presented once more and gets a fresh pair instead of the
+    # family's revocation (a refresh response lost in transit). 0 switches
+    # it off. A stolen previous token is usable for this long, so a minute
+    # at most (RFC 9700 section 4.14.2).
+    REFRESH_TOKEN_REUSE_INTERVAL_SECONDS: int = Field(default=15, ge=0, le=60)
     # Absolute lifetime of a login's refresh-token family: rotation never
     # extends a session past it, so a stolen family cannot be kept alive
     # for good, and the cleanup can rely on it. At least the refresh
@@ -298,6 +315,15 @@ class Settings(BaseSettings):
         return self.ENVIRONMENT == Environment.PROD
 
     @property
+    def plain_http_allowed(self) -> bool:
+        """Whether browsers may reach the app over plain http (dev and unittest).
+
+        Everywhere else cookies are `Secure`, so a browser sends them over
+        https only.
+        """
+        return self.ENVIRONMENT in (Environment.DEV, Environment.UNITTEST)
+
+    @property
     def admin_enabled(self) -> bool:
         """Whether the admin panel is mounted (opt-in outside dev)."""
         if self.ADMIN_ENABLED is None:
@@ -363,8 +389,10 @@ class Settings(BaseSettings):
     def _refuse_insecure_defaults(self) -> Self:
         """Startup guard: no public defaults outside dev and unittest.
 
-        Covers the secrets, `FRONTEND_URL`, which must be an https URL
-        other than the dev server (email links carry tokens), and
+        Covers the secrets, `JWT_ISSUER` and `JWT_AUDIENCE` (the defaults
+        are the same in every deployment, so they separate none),
+        `FRONTEND_URL`, which must be an https URL other than the dev
+        server (email links carry tokens), and
         `FORWARDED_ALLOW_IPS`, which must not trust every peer. Admin secrets
         are only checked when the admin panel is enabled, because they are
         not used otherwise.
@@ -380,6 +408,14 @@ class Settings(BaseSettings):
             problems.append(
                 f"JWT_SECRET_KEY is shorter than {_MIN_JWT_SECRET_LENGTH} characters"
             )
+        problems.extend(
+            f"{name} is the public default"
+            for name, value, default in (
+                ("JWT_ISSUER", self.JWT_ISSUER, _DEFAULT_JWT_ISSUER),
+                ("JWT_AUDIENCE", self.JWT_AUDIENCE, _DEFAULT_JWT_AUDIENCE),
+            )
+            if value == default
+        )
         if self.FRONTEND_URL == _DEFAULT_FRONTEND_URL:
             problems.append("FRONTEND_URL is the development default")
         elif not self.FRONTEND_URL.startswith("https://"):

@@ -377,7 +377,7 @@ A task that must run on a schedule adds `schedule=[{"cron": "0 3 * * *"}]` (UTC)
 
 ## Step 8: the routes
 
-`router.py` is thin: it validates through the models, calls one service function and returns a typed model. Every route declares `status_code`, a `summary` (imperative, at most 60 characters), a return annotation and the errors it can produce through `problem_responses(...)`. The docstring renders in Swagger, so write it for API consumers. The router carries its own `prefix` and `tags`; `create_app()` adds `API_PREFIX`. The routes that create, change or delete a note carry a per-user rate limit and, last, the `Idempotent` marker, so a client can retry them safely ([Making a route idempotent](#making-a-route-idempotent)). The service still checks that the note belongs to the caller.
+`router.py` is thin: it validates through the models, calls one service function and returns a typed model. Every route declares `status_code`, a `summary` (imperative, at most 60 characters), a return annotation and the errors it can produce through `problem_responses(...)`. A route with `CurrentUser` lists `Unauthorized` (401) and `PasswordChangeRequiredError` (403 `password_change_required`): while an administrator's forced password change is pending, `CurrentUser` refuses the account on every route until the password is changed, with no code in the module ([authentication.md](authentication.md#forced-password-change)). `OptionalUser` treats such an account as anonymous (None). The permissive alias `CurrentUserAllowPasswordChange` is for the built-in profile and password routes only; a module never needs it. The docstring renders in Swagger, so write it for API consumers. The router carries its own `prefix` and `tags`; `create_app()` adds `API_PREFIX`. The routes that create, change or delete a note carry a per-user rate limit and, last, the `Idempotent` marker, so a client can retry them safely ([Making a route idempotent](#making-a-route-idempotent)). The service still checks that the note belongs to the caller.
 
 `src/app/modules/notes/router.py`:
 
@@ -403,7 +403,12 @@ from app.modules.notes.schemas import (
     NoteResponse,
     UpdateNoteRequest,
 )
-from app.modules.users import CurrentUser, Idempotent, by_user
+from app.modules.users import (
+    CurrentUser,
+    Idempotent,
+    PasswordChangeRequiredError,
+    by_user,
+)
 
 router = APIRouter(prefix="/notes", tags=["notes"])
 
@@ -416,7 +421,9 @@ router = APIRouter(prefix="/notes", tags=["notes"])
         rate_limit("notes.create.user", "30/minute", key=by_user),
         Idempotent,
     ],
-    responses=problem_responses(Unauthorized, 422, RateLimitedError),
+    responses=problem_responses(
+        Unauthorized, PasswordChangeRequiredError, 422, RateLimitedError
+    ),
 )
 async def create_note(
     body: CreateNoteRequest, db: DbSession, current_user: CurrentUser
@@ -434,7 +441,7 @@ async def create_note(
     "",
     status_code=status.HTTP_200_OK,
     summary="List the current user's notes",
-    responses=problem_responses(Unauthorized, 422),
+    responses=problem_responses(Unauthorized, PasswordChangeRequiredError, 422),
 )
 async def list_notes(
     db: DbSession,
@@ -451,7 +458,9 @@ async def list_notes(
     "/{note_id}",
     status_code=status.HTTP_200_OK,
     summary="Get a note",
-    responses=problem_responses(Unauthorized, NoteNotFoundError, 422),
+    responses=problem_responses(
+        Unauthorized, PasswordChangeRequiredError, NoteNotFoundError, 422
+    ),
 )
 async def get_note(
     note_id: uuid.UUID, db: DbSession, current_user: CurrentUser
@@ -470,7 +479,11 @@ async def get_note(
         Idempotent,
     ],
     responses=problem_responses(
-        Unauthorized, NoteNotFoundError, 422, RateLimitedError
+        Unauthorized,
+        PasswordChangeRequiredError,
+        NoteNotFoundError,
+        422,
+        RateLimitedError,
     ),
 )
 async def update_note(
@@ -500,7 +513,11 @@ async def update_note(
         Idempotent,
     ],
     responses=problem_responses(
-        Unauthorized, NoteNotFoundError, 422, RateLimitedError
+        Unauthorized,
+        PasswordChangeRequiredError,
+        NoteNotFoundError,
+        422,
+        RateLimitedError,
     ),
 )
 async def delete_note(
@@ -956,7 +973,7 @@ Per client address or per signed-in user, add a dependency to the route and list
 
 ```python
 from app.core import RateLimitedError, by_ip, problem_responses, rate_limit
-from app.modules.users import CurrentUser, by_user
+from app.modules.users import CurrentUser, PasswordChangeRequiredError, by_user
 
 
 @router.post(
@@ -964,7 +981,9 @@ from app.modules.users import CurrentUser, by_user
     status_code=status.HTTP_201_CREATED,
     summary="Create a note",
     dependencies=[rate_limit("notes.create.user", "30/minute", key=by_user)],
-    responses=problem_responses(Unauthorized, 422, RateLimitedError),
+    responses=problem_responses(
+        Unauthorized, PasswordChangeRequiredError, 422, RateLimitedError
+    ),
 )
 async def create_note(
     body: CreateNoteRequest, db: DbSession, current_user: CurrentUser
@@ -986,7 +1005,7 @@ async def send_invitation(db: AsyncSession, inviter: User, email: str) -> None:
 
 - **Policy names** are fixed, lower-case and dotted: `<module>.<action>.<key>`. They become a metric label and part of the Redis key, so never build them from input, and give every limit its own name: two limits with one name share one counter.
 - **Limits** are `"<count>/<unit>"` or `"<count>/<number> <unit>s"` with the units `second`, `minute`, `hour` and `day`: `"20/minute"`, `"10/15 minutes"`. A malformed name or limit fails when the module is imported (`rate_limit`) or on the first call (`hit`).
-- **Keys:** `by_ip` counts the client address from the trusted proxy (IPv6 per /64), `by_ipv6_48` the client's IPv6 /48 for a coarser second policy (IPv4 clients are not counted by it), `by_user` the signed-in user (a request without a valid token gets 401 and is not counted). Any FastAPI dependency that returns a string can be a key; a key that returns `None` skips the policy for that request. The identifier is stored only as an HMAC, so an email address as a key is fine.
+- **Keys:** `by_ip` counts the client address from the trusted proxy (IPv6 per /64), `by_ipv6_48` the client's IPv6 /48 for a coarser second policy (IPv4 clients are not counted by it), `by_user` the signed-in user through `CurrentUser` (a request without a valid token gets 401, and an account with a pending forced password change 403, before anything is counted). Any FastAPI dependency that returns a string can be a key; a key that returns `None` skips the policy for that request. The identifier is stored only as an HMAC, so an email address as a key is fine.
 - A refused request raises `RateLimitedError` (429 `rate_limited`, `Retry-After`). Do not catch it. Count before the expensive part, and before anything that would tell an attacker more than the 429 does (an account lookup, for example).
 - `hit` works only in the API process: the API lifespan sets up the store, and a call from a worker task raises `NotConfiguredError`.
 - When Redis fails, the check lets requests through, skips Redis for 5 s and counts them in `rate_limit_fail_open_total`. `RATE_LIMIT_ENABLED=false` turns every limit off.
@@ -999,7 +1018,12 @@ Every route that creates something or has a side effect (writes, sends mail, cal
 
 ```python
 from app.core import RateLimitedError, problem_responses, rate_limit
-from app.modules.users import CurrentUser, Idempotent, by_user
+from app.modules.users import (
+    CurrentUser,
+    Idempotent,
+    PasswordChangeRequiredError,
+    by_user,
+)
 
 
 @router.post(
@@ -1007,7 +1031,9 @@ from app.modules.users import CurrentUser, Idempotent, by_user
     status_code=status.HTTP_201_CREATED,
     summary="Create a note",
     dependencies=[rate_limit("notes.create.user", "30/minute", key=by_user), Idempotent],
-    responses=problem_responses(Unauthorized, 422, RateLimitedError),
+    responses=problem_responses(
+        Unauthorized, PasswordChangeRequiredError, 422, RateLimitedError
+    ),
 )
 async def create_note(
     body: CreateNoteRequest, db: DbSession, current_user: CurrentUser
@@ -1018,7 +1044,7 @@ That is all. The service stays as it is: it commits its use case once, and the k
 
 Rules for the service and the route behind the marker:
 
-- **Checks a replay must pass go before the marker.** A replay skips everything after the marker: the endpoint's own dependencies (`CurrentUser`, a permission check), the route and the service. The marker itself checks only the account state of the bearer token's user (active, not admin-locked, token not older than the last password change). So every authorisation check that must hold for a retry too (a role, a permission, a membership) is a route-level dependency listed before `Idempotent`, which is the last entry of `dependencies`. Object-level checks in the service still protect the first execution; a replay only returns the same user's earlier answer.
+- **Checks a replay must pass go before the marker.** A replay skips everything after the marker: the endpoint's own dependencies (`CurrentUser`, a permission check), the route and the service. The marker itself checks only the account state of the bearer token's user (active, not admin-locked, token not older than the last password change, no forced password change pending: such an account is scoped like an anonymous request, so a replay never returns it an answer stored before the restriction). So every authorisation check that must hold for a retry too (a role, a permission, a membership) is a route-level dependency listed before `Idempotent`, which is the last entry of `dependencies`. Object-level checks in the service still protect the first execution; a replay only returns the same user's earlier answer.
 - **Only for answers that depend on the user, method, path, query and body.** The key's scope is the signed-in user or, without a valid access token, the route; the fingerprint covers method, path, query and body. Other credentials (an API-key header, a cookie) are not part of either, so on such a route all their holders would share the route scope. Do not mark it.
 - **The same commit point on every success path when the answer must not reveal state.** A parallel request with the same key sees the first one's key row when that request first commits: before the response is stored it gets 409 `idempotency_key_in_use`, after it a replay. If one success path commits early and another only at the end (the guard then commits the row with the response), the pair answers differently and tells the paths apart. `forgot_password` therefore commits on the unknown-address path too.
 - **Never on a route whose response carries credentials** (an access or refresh token, `Set-Cookie`): a stored response is replayed to whoever repeats the request. Such a response is never stored anyway, but the route would then not be protected. GET routes and routes that are idempotent by nature (a logout) need no marker.

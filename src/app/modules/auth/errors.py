@@ -35,14 +35,32 @@ class SessionNotFoundError(BadRequest):
     detail = "Session not found"
 
 
-class InvalidTokenError(BadRequest):
-    """An email token is unknown, used, invalidated or expired.
+class TokenInvalidError(BadRequest):
+    """An email token is unknown, of another purpose, or no longer valid.
 
-    Covers verification, email-change and password-reset tokens.
+    No longer valid: replaced by a newer link, closed by the redemption of
+    another link or by a password change or reset, or its account is
+    blocked. One code for all of these, so the answer tells the holder of
+    a link nothing about the account. Covers verification, email-change
+    and password-reset tokens, like the two errors below.
     """
 
-    code = "invalid_token"
-    detail = "Invalid or expired token"
+    code = "token_invalid"
+    detail = "The token is not valid"
+
+
+class TokenExpiredError(BadRequest):
+    """An email token's validity has run out."""
+
+    code = "token_expired"
+    detail = "The token has expired"
+
+
+class TokenUsedError(BadRequest):
+    """An email token was redeemed already."""
+
+    code = "token_used"
+    detail = "The token has already been used"
 
 
 class WrongPasswordError(BadRequest):
@@ -50,6 +68,17 @@ class WrongPasswordError(BadRequest):
 
     code = "wrong_password"
     detail = "Current password is incorrect"
+
+
+class PasswordUnchangedError(BadRequest):
+    """The new password is the current one.
+
+    Refused on every change and reset, so a forced password change cannot
+    be ended without changing the password.
+    """
+
+    code = "password_unchanged"
+    detail = "The new password must differ from the current one"
 
 
 class EmailTakenError(Conflict):
