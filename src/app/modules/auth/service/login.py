@@ -1,4 +1,7 @@
-"""Password login with lockout, and the password check before account changes."""
+"""Password login with lockout, and the password check before account changes.
+
+Steps, commit points and timing: `documentation/authentication.md#password-checks`.
+"""
 
 import secrets
 import uuid
@@ -49,6 +52,218 @@ for _reason in LOGIN_FAILURE_REASONS:
 LOCKOUTS = Counter(
     "auth_lockouts_total", "Accounts locked by too many failed password logins."
 )
+# The count of a failure whose user was deleted meanwhile.
+_NOT_COUNTED = crud.FailedLogin(attempts=0, is_locked=False, locked_until=None)
+
+
+async def authenticate_user(
+    db: AsyncSession,
+    username: str,
+    password: str,
+    request: Request | None = None,
+) -> User:
+    """Verify a password login; lock the account after repeated failures.
+
+    See `documentation/authentication.md#login-steps`.
+
+    Args:
+        db: The request's session; committed here.
+        username: The submitted name; one outside the username pattern counts
+            as unknown.
+        password: The submitted password.
+        request: For the audit rows' client address and user agent.
+
+    Returns:
+        The signed-in user.
+
+    Raises:
+        InvalidCredentialsError: Unknown user, wrong password, locked or
+            inactive account; one answer for all of them.
+    """
+    user = await _find_user(db, username, password)
+    if user.is_locked:
+        await _refuse_or_lift_lock(db, user, request)
+    if not user.is_active:
+        await _refuse_inactive(user.id, password)
+    stored = await _check_password_admitted(db, user.id, password, request)
+    await _record_login(db, user, stored, request)
+    # After the commit above: its user row lock must not last over Argon2.
+    if password_needs_rehash(stored.password_hash):
+        await _rehash_password(db, user.id, password, stored.password_hash)
+    logger.info("auth.login_success", user_id=str(user.id))
+    return user
+
+
+async def _find_user(db: AsyncSession, username: str, password: str) -> User:
+    """Return the user of a login name; refuse an unknown name."""
+    # Never looked up outside the pattern: `lower()` in the database could
+    # fold it onto another user's ASCII username.
+    user = (
+        await users_crud.get_user_by_username(db, username)
+        if is_username(username)
+        else None
+    )
+    if user is None:
+        await equalize_password_timing(password)
+        LOGIN_FAILURES.labels(reason="unknown_user").inc()
+        logger.warning("auth.login_attempt_unknown_user")
+        raise InvalidCredentialsError()
+    return user
+
+
+async def _refuse_or_lift_lock(
+    db: AsyncSession, user: User, request: Request | None
+) -> None:
+    """Refuse an active lock; lift an expired timed lock and commit."""
+    if user.is_lock_active():
+        await _record_locked_login(db, user.id, user.locked_until, request)
+        await _refuse_locked_login()
+
+    # Conditional: a parallel guess may have locked the account again.
+    if await crud.clear_expired_lock(db, user.id):
+        await audit(
+            db,
+            AuditEventType.ACCOUNT_UNLOCKED,
+            user.id,
+            request,
+            "Lock expired",
+        )
+        logger.info("auth.account_unlocked", user_id=str(user.id))
+    # Before Argon2: the UPDATE holds the user row lock.
+    await db.commit()
+
+
+async def _refuse_inactive(user_id: uuid.UUID, password: str) -> NoReturn:
+    """Refuse an inactive account like a wrong password."""
+    await equalize_password_timing(password)
+    LOGIN_FAILURES.labels(reason="inactive").inc()
+    logger.warning("auth.login_attempt_inactive_account", user_id=str(user_id))
+    raise InvalidCredentialsError()
+
+
+async def _check_password_admitted(
+    db: AsyncSession, user_id: uuid.UUID, password: str, request: Request | None
+) -> crud.StoredPassword:
+    """Verify the password under the admission limiter; refuse a lock or a failure."""
+    async with login_admission_limiter():
+        result = await _check_password(db, user_id, password, request)
+    # Outside the limiter: the timing wait must not hold an admission slot.
+    if result is None:
+        await _refuse_locked_login()
+    if isinstance(result, crud.FailedLogin):
+        await _refuse_wrong_password(db, user_id, result, request)
+    return result
+
+
+async def _check_password(
+    db: AsyncSession, user_id: uuid.UUID, password: str, request: Request | None
+) -> crud.StoredPassword | crud.FailedLogin | None:
+    """Re-check the lock, verify the password and count a failure.
+
+    Returns:
+        The stored password if it matches, the committed failure if not, or
+        None if the account was locked meanwhile (audited).
+    """
+    # Fresh read after the wait: queued guesses may have locked the account.
+    lock = await crud.get_lock_state(db, user_id)
+    if lock is None:
+        LOGIN_FAILURES.labels(reason="unknown_user").inc()
+        raise InvalidCredentialsError()
+    if lock_is_active(lock.is_locked, lock.locked_until):
+        await _record_locked_login(db, user_id, lock.locked_until, request)
+        return None
+
+    stored = await _verified_password(db, user_id, password)
+    if stored is not None:
+        return stored
+    settings = get_settings()
+    failure = (
+        await crud.register_failed_login(
+            db, user_id, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
+        )
+        or _NOT_COUNTED
+    )
+    # Before the admission slot is released, so queued guesses see the lock.
+    await db.commit()
+    return failure
+
+
+async def _verified_password(
+    db: AsyncSession, user_id: uuid.UUID, password: str
+) -> crud.StoredPassword | None:
+    """Return the stored password if `password` matches it, else None."""
+    stored = await crud.get_password_version(db, user_id)
+    if stored is None:
+        await equalize_password_timing(password)
+        return None
+    if not await verify_password(password, stored.password_hash):
+        return None
+    return stored
+
+
+async def _refuse_wrong_password(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    failure: crud.FailedLogin,
+    request: Request | None,
+) -> NoReturn:
+    """Count, audit and refuse a wrong login password; record a new lock."""
+    LOGIN_FAILURES.labels(reason="invalid_password").inc()
+    logger.warning("auth.login_failed", user_id=str(user_id), attempts=failure.attempts)
+    await _record_failure(
+        db,
+        user_id,
+        failure,
+        request,
+        lock_detail=f"Locked after {failure.attempts} failed attempts",
+        detail=None,
+    )
+    raise InvalidCredentialsError()
+
+
+async def _record_login(
+    db: AsyncSession,
+    user: User,
+    stored: crud.StoredPassword,
+    request: Request | None,
+) -> None:
+    """Reset the counters unless locked or the password changed; commit."""
+    last_login_at = await crud.record_successful_login(db, user.id, stored.changed_at)
+    if last_login_at is None:
+        # No timing wait: this request ran a real verify already.
+        lock = await crud.get_lock_state(db, user.id)
+        if lock is None or lock_is_active(lock.is_locked, lock.locked_until):
+            await _record_locked_login(
+                db, user.id, lock.locked_until if lock else None, request
+            )
+        else:
+            await _record_outdated_password_login(db, user.id, request)
+        raise InvalidCredentialsError()
+    # Not marked dirty, so a later flush cannot write these values again.
+    set_committed_value(user, "failed_login_attempts", 0)
+    set_committed_value(user, "is_locked", False)
+    set_committed_value(user, "locked_until", None)
+    set_committed_value(user, "last_login_at", last_login_at)
+    await audit(db, AuditEventType.LOGIN_SUCCESS, user.id, request)
+    await db.commit()
+
+
+async def _record_failure(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    failure: crud.FailedLogin,
+    request: Request | None,
+    *,
+    lock_detail: str,
+    detail: str | None,
+) -> None:
+    """Audit and commit a wrong password, or the lock it set."""
+    # Exactly one request reaches the threshold; it records the lock.
+    if failure.is_locked and failure.attempts == get_settings().LOGIN_MAX_ATTEMPTS:
+        await _record_lockout(db, user_id, failure.attempts, request, lock_detail)
+    else:
+        await audit(db, AuditEventType.LOGIN_FAILED, user_id, request, detail)
+        await db.commit()
 
 
 async def _record_lockout(
@@ -58,13 +273,7 @@ async def _record_lockout(
     request: Request | None,
     detail: str,
 ) -> None:
-    """Audit, log and count a lock set by failed passwords; notify the user.
-
-    Called by the one request whose failure reached `LOGIN_MAX_ATTEMPTS`.
-    Commits the caller's transaction with the audit row before the notice
-    is enqueued, and the caller answers the same way whether the enqueue
-    worked or not.
-    """
+    """Audit, log and count a new lock; commit, then enqueue the notice."""
     LOCKOUTS.inc()
     await audit(db, AuditEventType.ACCOUNT_LOCKED, user_id, request, detail)
     await db.commit()
@@ -83,11 +292,7 @@ async def _record_locked_login(
     locked_until: datetime | None,
     request: Request | None,
 ) -> None:
-    """Audit, log and count a login attempt on a locked account.
-
-    Commits the audit row: the caller raises the refusal next, which would
-    roll it back.
-    """
+    """Audit, log and count a login on a locked account; commits the audit row."""
     LOGIN_FAILURES.labels(reason="locked").inc()
     remaining = (
         max(int((locked_until - utcnow()).total_seconds()), 0)
@@ -112,175 +317,17 @@ async def _record_locked_login(
 
 
 async def _refuse_locked_login() -> NoReturn:
-    """Refuse a guess on a locked account like a wrong password.
-
-    Same answer and, without running Argon2, about the same duration, so
-    neither reveals that the account exists or is locked.
-    """
+    """Refuse a locked account like a wrong password, without running Argon2."""
     await wait_like_password_verify()
     raise InvalidCredentialsError()
-
-
-async def authenticate_user(  # noqa: PLR0912, PLR0915 - the lock checks, their order and the timing equalisation stay reviewable in one place
-    db: AsyncSession,
-    username: str,
-    password: str,
-    request: Request | None = None,
-) -> User:
-    """Verify credentials. Handles account locking on repeated failures.
-
-    Every refusal (unknown user, wrong password, locked or inactive account)
-    raises the same `InvalidCredentialsError`. A name that is not a
-    well-formed username counts as unknown.
-
-    Burst safety: the credential check runs under an admission limiter, it
-    re-reads the lock state after the wait, and a failure is counted before
-    the slot is released. Once one guess of a burst has locked the account,
-    later guesses are refused without an Argon2 evaluation. The success
-    path is a conditional UPDATE that refuses if a lock, or a password
-    change or reset, was committed while the password was being verified.
-    """
-    settings = get_settings()
-    # A name outside the pattern is never looked up: `lower()` in the
-    # database could fold it onto another user's ASCII username.
-    user = (
-        await users_crud.get_user_by_username(db, username)
-        if is_username(username)
-        else None
-    )
-    if user is None:
-        await equalize_password_timing(password)
-        LOGIN_FAILURES.labels(reason="unknown_user").inc()
-        logger.warning("auth.login_attempt_unknown_user")
-        raise InvalidCredentialsError()
-
-    # Locked account: is_locked with locked_until NULL is indefinite (admin),
-    # a timed lock ends once locked_until lies in the past.
-    if user.is_locked:
-        if user.is_lock_active():
-            await _record_locked_login(db, user.id, user.locked_until, request)
-            await _refuse_locked_login()
-
-        # The timed lock has expired: clear it, unless a parallel guess
-        # locked the account again since the check above.
-        if await crud.clear_expired_lock(db, user.id):
-            await audit(
-                db,
-                AuditEventType.ACCOUNT_UNLOCKED,
-                user.id,
-                request,
-                "Lock expired",
-            )
-            logger.info("auth.account_unlocked", user_id=str(user.id))
-        # Commit before the password check: the UPDATE holds the user row
-        # lock, which must not last over Argon2, and the cleared lock stays
-        # cleared whatever this attempt's outcome.
-        await db.commit()
-
-    if not user.is_active:
-        await equalize_password_timing(password)
-        LOGIN_FAILURES.labels(reason="inactive").inc()
-        logger.warning("auth.login_attempt_inactive_account", user_id=str(user.id))
-        raise InvalidCredentialsError()
-
-    locked_meanwhile = False
-    stored: tuple[str, datetime | None] | None = None
-    failure: tuple[int, bool, datetime | None] | None = None
-    async with login_admission_limiter():
-        # Re-check after the wait: guesses evaluated meanwhile may have
-        # locked the account (fresh read, not the cached User).
-        lock_state = await crud.get_lock_state(db, user.id)
-        if lock_state is None:
-            LOGIN_FAILURES.labels(reason="unknown_user").inc()
-            raise InvalidCredentialsError()
-        if lock_is_active(*lock_state):
-            await _record_locked_login(db, user.id, lock_state[1], request)
-            locked_meanwhile = True
-        else:
-            # The hash and its version in one read: the success write below
-            # is conditional on that version.
-            stored = await crud.get_password_version(db, user.id)
-            if stored is None:
-                await equalize_password_timing(password)
-                valid = False
-            else:
-                valid = await verify_password(password, stored[0])
-
-            if not valid:
-                # Atomic increment + lock in the database (no lost update),
-                # committed before the admission slot is released, so the
-                # guesses queued behind this one see the lock.
-                failure = await crud.register_failed_login(
-                    db,
-                    user.id,
-                    settings.LOGIN_MAX_ATTEMPTS,
-                    settings.LOGIN_LOCKOUT_SECONDS,
-                ) or (0, False, None)
-                await db.commit()
-
-    if locked_meanwhile:
-        # Outside the limiter: the timing wait must not hold an admission slot.
-        await _refuse_locked_login()
-
-    if failure is not None or stored is None:
-        attempts, is_locked, _locked_until = failure or (0, False, None)
-        LOGIN_FAILURES.labels(reason="invalid_password").inc()
-        logger.warning("auth.login_failed", user_id=str(user.id), attempts=attempts)
-        # Exactly one request reaches the threshold; it records the lock.
-        if is_locked and attempts == settings.LOGIN_MAX_ATTEMPTS:
-            await _record_lockout(
-                db,
-                user.id,
-                attempts,
-                request,
-                f"Locked after {attempts} failed attempts",
-            )
-        else:
-            await audit(db, AuditEventType.LOGIN_FAILED, user.id, request)
-            await db.commit()
-        raise InvalidCredentialsError()
-
-    # Success: reset the counters, unless a parallel guess locked the account
-    # or the password changed while it was being verified (conditional
-    # UPDATE). No timing wait on a refusal: this request has already run a
-    # real verify, so it already takes as long as a wrong password.
-    password_hash, password_changed_at = stored
-    last_login_at = await crud.record_successful_login(db, user.id, password_changed_at)
-    if last_login_at is None:
-        lock_state = await crud.get_lock_state(db, user.id)
-        if lock_state is None or lock_is_active(*lock_state):
-            await _record_locked_login(
-                db, user.id, lock_state[1] if lock_state else None, request
-            )
-        else:
-            await _record_outdated_password_login(db, user.id, request)
-        raise InvalidCredentialsError()
-    # Mirror the written row into the cached object without marking it
-    # dirty, so a later flush cannot write these values a second time.
-    set_committed_value(user, "failed_login_attempts", 0)
-    set_committed_value(user, "is_locked", False)
-    set_committed_value(user, "locked_until", None)
-    set_committed_value(user, "last_login_at", last_login_at)
-    await audit(db, AuditEventType.LOGIN_SUCCESS, user.id, request)
-    await db.commit()
-
-    # After the commit: the reset above holds the user row lock until then,
-    # and it must not last over the Argon2 hashing.
-    if password_needs_rehash(password_hash):
-        await _rehash_password(db, user.id, password, password_hash)
-
-    logger.info("auth.login_success", user_id=str(user.id))
-    return user
 
 
 async def _record_outdated_password_login(
     db: AsyncSession, user_id: uuid.UUID, request: Request | None
 ) -> None:
-    """Audit, log and count a login whose password changed while it was checked.
+    """Audit a login whose password changed while it was checked.
 
-    The password was right when it was read, so the failure counter stays:
-    a reset racing the real user's login must not count towards a lockout.
-    Commits the audit row before the caller raises the refusal.
+    Not a failed attempt: the password was right when it was read.
     """
     LOGIN_FAILURES.labels(reason="invalid_password").inc()
     await audit(
@@ -297,16 +344,10 @@ async def _record_outdated_password_login(
 async def _rehash_password(
     db: AsyncSession, user_id: uuid.UUID, password: str, old_hash: str
 ) -> None:
-    """Store `password` hashed with the configured Argon2 parameters.
-
-    Best effort: the login has already committed, so a failure keeps the
-    old hash and the login goes on. Only `old_hash` is replaced, so a
-    password change or reset committed meanwhile is never overwritten.
-    The savepoint confines a failed write to itself; rolling back the whole
-    session would expire the loaded `User` the login still returns.
-    """
+    """Store `password` with the current Argon2 parameters; best effort."""
     try:
         new_hash = await hash_password(password)
+        # A savepoint: rolling back the session would expire the returned User.
         async with db.begin_nested():
             rehashed = await crud.update_password_hash(
                 db, user_id, new_hash, expected_hash=old_hash
@@ -333,15 +374,8 @@ async def confirm_password(
 ) -> datetime | None:
     """Check the current password of a signed-in user like a login attempt.
 
-    Same counter, threshold and timed lock as `authenticate_user`, and like
-    there a lock does not end sessions. While the account is locked even
-    the correct password is refused, without an Argon2 evaluation. A
-    correct password resets the counter, as a successful login does.
-
-    Commits its writes, a refusal included: a refusal is raised and would
-    roll them back, and a success must release the user row lock of the
-    reset before the caller hashes a new password or touches `email_tokens`
-    (lock order email_tokens -> users).
+    Commits its writes, a refusal included. See
+    `documentation/authentication.md#password-confirmation`.
 
     Args:
         db: The request's session; committed here.
@@ -362,72 +396,70 @@ async def confirm_password(
         PasswordUnchangedError: `new_password` equals the verified current
             password.
     """
-    settings = get_settings()
-    lock_state = await crud.get_lock_state(db, user_id)
-    if lock_state is None or lock_is_active(*lock_state):
-        await audit(
-            db,
-            AuditEventType.LOGIN_FAILED,
-            user_id,
-            request,
-            "Password confirmation, account locked",
-        )
-        await db.commit()
+    lock = await crud.get_lock_state(db, user_id)
+    if lock is None or lock_is_active(lock.is_locked, lock.locked_until):
+        await _audit_locked_confirmation(db, user_id, request)
         await wait_like_password_verify()
         raise WrongPasswordError()
 
-    stored = await crud.get_password_version(db, user_id)
+    stored = await _verified_password(db, user_id, password)
     if stored is None:
-        await equalize_password_timing(password)
-        valid = False
-    else:
-        valid = await verify_password(password, stored[0])
-
-    if stored is None or not valid:
-        attempts, is_locked, _locked_until = await crud.register_failed_login(
-            db, user_id, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
-        ) or (0, False, None)
-        logger.warning(
-            "auth.password_confirmation_failed", user_id=str(user_id), attempts=attempts
-        )
-        # Exactly one request reaches the threshold; it records the lock.
-        if is_locked and attempts == settings.LOGIN_MAX_ATTEMPTS:
-            await _record_lockout(
-                db,
-                user_id,
-                attempts,
-                request,
-                f"Locked after {attempts} failed attempts (password confirmation)",
-            )
-        else:
-            await audit(
-                db,
-                AuditEventType.LOGIN_FAILED,
-                user_id,
-                request,
-                "Password confirmation",
-            )
-            await db.commit()
-        raise WrongPasswordError()
+        await _refuse_wrong_confirmation(db, user_id, request)
 
     if new_password is not None and secrets.compare_digest(
         new_password.encode(), password.encode()
     ):
-        # Before any write: the refusal commits nothing, so it keeps no
-        # idempotency key, and the corrected request runs.
+        # Before any write: the refusal keeps no idempotency key.
         logger.info("auth.password_change_unchanged", user_id=str(user_id))
         raise PasswordUnchangedError()
 
     # A lock committed by a parallel wrong guess meanwhile still wins.
     if not await crud.reset_failed_logins(db, user_id):
-        await audit(
-            db,
-            AuditEventType.LOGIN_FAILED,
-            user_id,
-            request,
-            "Password confirmation, account locked",
-        )
-        await db.commit()
+        await _audit_locked_confirmation(db, user_id, request)
         raise WrongPasswordError()
+    # Releases the user row lock before the caller hashes or locks email_tokens.
     await db.commit()
-    return stored[1]
+    return stored.changed_at
+
+
+async def _audit_locked_confirmation(
+    db: AsyncSession, user_id: uuid.UUID, request: Request | None
+) -> None:
+    """Audit and commit a password confirmation on a locked account."""
+    await audit(
+        db,
+        AuditEventType.LOGIN_FAILED,
+        user_id,
+        request,
+        "Password confirmation, account locked",
+    )
+    await db.commit()
+
+
+async def _refuse_wrong_confirmation(
+    db: AsyncSession, user_id: uuid.UUID, request: Request | None
+) -> NoReturn:
+    """Count, audit and refuse a wrong current password; record a new lock."""
+    settings = get_settings()
+    failure = (
+        await crud.register_failed_login(
+            db, user_id, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
+        )
+        or _NOT_COUNTED
+    )
+    logger.warning(
+        "auth.password_confirmation_failed",
+        user_id=str(user_id),
+        attempts=failure.attempts,
+    )
+    await _record_failure(
+        db,
+        user_id,
+        failure,
+        request,
+        lock_detail=(
+            f"Locked after {failure.attempts} failed attempts (password confirmation)"
+        ),
+        detail="Password confirmation",
+    )
+    raise WrongPasswordError()

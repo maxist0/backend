@@ -1,9 +1,6 @@
 """ORM models of the auth module: credentials, sessions, email tokens, audit log.
 
-Each row belongs to a `users.User`. The relationships point from here to
-`User` only (no `back_populates`), so the users module does not depend on
-auth. The foreign keys' `ON DELETE` rules remove or detach these rows when a
-user is deleted.
+Relationships point to `User` only, so the users module does not depend on auth.
 """
 
 import uuid
@@ -124,8 +121,7 @@ class EmailToken(UUIDPrimaryKey, CreatedAt, Base):
     )
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     new_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # The address an email change replaced, set when the change is
-    # confirmed, so the worker can notify the old address afterwards.
+    # The address an email change replaced, for the notice to it.
     previous_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     expires_at: Mapped[datetime] = mapped_column(
@@ -165,18 +161,15 @@ class Session(UUIDPrimaryKey, CreatedAt, Base):
     family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     revoke_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # The session that replaced this one (a rotation, or a reuse within the
-    # interval). Only followed by primary key, and the row that points is
-    # never deleted after the row it points at, so no foreign key: it would
-    # only add work to the cleanup.
+    # The session that replaced this one. No foreign key: only followed by
+    # primary key, and a foreign key would only add work to the cleanup.
     replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    # Absolute end of the login's rotation family: set at login, copied
-    # unchanged on every rotation. No session of the family expires later
-    # (CHECK below), so after this time no token of the family is accepted.
+    # Absolute end of the login's rotation family, copied on every rotation;
+    # no session of the family expires later (CHECK below).
     family_expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

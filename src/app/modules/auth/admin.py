@@ -1,9 +1,7 @@
-"""Admin panel views of the auth module, registered via `Module.admin_views`.
+"""Read-only admin views of the auth module; changes are audited service actions.
 
-The views are read-only. Every change goes through an action that calls an
-auth service function, so it is audited and follows the lock order. The
-`User` view lives here, not in the users module: its actions end sessions
-and touch credentials, which belong to auth, and users must not import auth.
+The `User` view lives here: its actions touch auth data, and users must not
+import auth.
 """
 
 import uuid

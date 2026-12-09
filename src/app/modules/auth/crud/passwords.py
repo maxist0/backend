@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from typing import NamedTuple
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,13 +20,20 @@ async def create_password_credential(
     return credential
 
 
+class StoredPassword(NamedTuple):
+    """A password hash and the credential version read with it."""
+
+    password_hash: str
+    # `users.password_changed_at`; None: never changed.
+    changed_at: datetime | None
+
+
 async def get_password_version(
     db: AsyncSession, user_id: uuid.UUID
-) -> tuple[str, datetime | None] | None:
-    """Return `(password_hash, users.password_changed_at)` in one statement.
+) -> StoredPassword | None:
+    """Read the hash and its version in one statement; None without a credential.
 
-    One statement reads both from one snapshot, so the version always
-    belongs to the hash. None if the user has no password credential.
+    One snapshot, so the version always belongs to the hash.
     """
     result = await db.execute(
         select(PasswordCredential.password_hash, User.password_changed_at)
@@ -35,7 +43,7 @@ async def get_password_version(
     row = result.first()
     if row is None:
         return None
-    return row[0], row[1]
+    return StoredPassword(row[0], row[1])
 
 
 async def update_password_hash(
@@ -45,10 +53,10 @@ async def update_password_hash(
     *,
     expected_hash: str | None = None,
 ) -> bool:
-    """Replace the user's password hash.
+    """Replace the user's password hash; True if a row changed.
 
     With `expected_hash` only that hash is replaced, so a rehash never
-    overwrites a password changed meanwhile. Returns True if a row changed.
+    overwrites a password changed meanwhile.
     """
     conditions = [PasswordCredential.user_id == user_id]
     if expected_hash is not None:
@@ -63,11 +71,9 @@ async def update_password_hash(
 
 
 async def mark_password_changed(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """Set `users.password_changed_at` to now: a new credential version.
+    """Set a new credential version and clear a forced password change.
 
-    The application clock, like the `iat` of the access tokens it is
-    compared with (`User.password_changed_after`). Clears a forced password
-    change: the password has changed.
+    The application clock, like the access tokens' `iat` it is compared with.
     """
     await db.execute(
         update(User)
@@ -84,11 +90,7 @@ async def mark_password_changed(db: AsyncSession, user_id: uuid.UUID) -> None:
 async def mark_password_changed_if_unchanged(
     db: AsyncSession, user_id: uuid.UUID, seen: datetime | None
 ) -> bool:
-    """`mark_password_changed`, only if the version is still `seen`.
-
-    Returns False, and changes nothing, if a password change or reset was
-    committed since `seen` was read.
-    """
+    """`mark_password_changed` if the version is still `seen`; False otherwise."""
     result = await db.execute(
         update(User)
         .where(
@@ -107,11 +109,10 @@ async def mark_password_changed_if_unchanged(
 
 
 async def require_password_change(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    """Set `users.password_change_required` for a forced password change.
+    """Set `users.password_change_required`; False without a password credential.
 
-    Only for a user with a password credential: without one, no change
-    could ever clear the flag. The credential is read in a sub-select, which
-    locks nothing there. Returns False (nothing changed) without one.
+    Without a credential no change could ever clear the flag. The sub-select
+    on the credential locks nothing.
     """
     has_password = (
         select(PasswordCredential.id)

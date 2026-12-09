@@ -22,9 +22,8 @@ _USERNAME_RE = re.compile(r"[a-zA-Z0-9_-]+")
 def is_username(value: str) -> bool:
     """Tell whether `value` is a well-formed username (ASCII only).
 
-    The database compares usernames with `lower()`, which also folds some
-    non-ASCII characters onto ASCII letters (the Kelvin sign onto `k`), so a
-    login name is looked up only when this holds.
+    A login name is looked up only when this holds: `lower()` in the
+    database folds some non-ASCII letters onto ASCII ones.
     """
     return _USERNAME_RE.fullmatch(value) is not None
 

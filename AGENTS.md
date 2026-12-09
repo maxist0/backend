@@ -143,6 +143,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 
 - English throughout. Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with single backticks. An example is `token_link` in `src/app/modules/auth/tasks.py`.
 - Docstrings are required on public functions and classes in `core/` and on service functions. Route docstrings are user-facing: they render in Swagger.
+- A docstring is one summary line, plus `Args:`/`Returns:`/`Raises:` where the function is public or its arguments are not obvious; a private helper usually needs only the summary line. Reasoning longer than a few lines (lock order, timing, commit points, a flow's edge cases) lives once in the topic page under `documentation/`, and the docstring links its section (`See documentation/authentication.md#serialisation.`). Route docstrings, Pydantic model docstrings and `Field(description=...)` render in OpenAPI and are written for API consumers.
 - An inline comment explains only a WHY the code cannot express: a security invariant, a lock order, a library quirk with a source link, or a non-obvious bound.
 - Forbidden:
   - file-path header comments (`# src/app/...`);

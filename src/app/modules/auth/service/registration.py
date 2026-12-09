@@ -40,12 +40,10 @@ async def register_user(
     display_name: str | None = None,
     request: Request | None = None,
 ) -> User:
-    """Register a new user and send the verification email.
+    """Register a new user and send the verification email; one commit.
 
-    The pre-checks answer the common case cheaply; the unique constraints
-    decide parallel registrations (the loser gets the same 409). The user,
-    its password credential, the verification token and the audit rows
-    commit together or not at all.
+    The unique constraints decide parallel registrations (the loser gets the
+    same 409).
 
     Returns:
         The new user.

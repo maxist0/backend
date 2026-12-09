@@ -1,10 +1,6 @@
-"""HTTP routes of the auth module.
+"""HTTP routes of the auth module: `/auth`, and `/users/me/password|email`.
 
-`auth_router` (`/auth`): register, login, refresh, logout, logout-all,
-password forgot and reset, email verification and the 2FA stubs.
-`me_router` (`/users`, tag `users`): password and email change of the
-signed-in user; they need credentials and email tokens, so they live here
-and not in the users module. `router` is the module router combining both.
+The two `/users` routes need credentials and email tokens, so they live here.
 """
 
 import uuid
@@ -87,10 +83,8 @@ def _cookie_path(settings: Settings) -> str:
 def _set_refresh_cookie(
     response: Response, tokens: service.SessionTokens, settings: Settings
 ) -> None:
-    # `Strict`: the frontend and the API run on the same site, so no
-    # cross-site request ever needs the cookie. `Max-Age` ends the cookie
-    # with its token. `_delete_refresh_cookie` repeats every attribute: a
-    # browser ignores a deletion of a `__Secure-` cookie without `Secure`.
+    # `_delete_refresh_cookie` repeats every attribute: a browser ignores a
+    # deletion of a `__Secure-` cookie without `Secure`.
     response.set_cookie(
         key=refresh_cookie_name(settings),
         value=tokens.refresh_token,

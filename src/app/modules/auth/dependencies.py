@@ -17,10 +17,8 @@ REFRESH_COOKIE = "refresh_token"
 def refresh_cookie_name(settings: Settings) -> str:
     """Name of the refresh cookie: `__Secure-refresh_token` behind https.
 
-    Browsers accept a `__Secure-` cookie only with `Secure`, set from an
-    https page, so no plain http page can plant one. Chrome and Safari
-    refuse such cookies on `http://localhost`, so dev and the tests keep the
-    plain name.
+    Dev and the tests keep the plain name: browsers refuse `__Secure-`
+    cookies on `http://localhost`.
     """
     if settings.plain_http_allowed:
         return REFRESH_COOKIE
@@ -38,9 +36,8 @@ async def authenticate_form_user(
         RateLimitedError: More than 10 attempts in 15 minutes for this
             username from this client address.
     """
-    # Before any lookup, admission slot or Argon2: a refused guess costs no
-    # hash, and the count is the same whether the account exists or not.
-    # Lower case, as the lookup compares usernames.
+    # Before any lookup, admission slot or Argon2, so the count is the same
+    # whether the account exists; lower case, as the lookup compares.
     await hit(
         "auth.login.ip_username",
         "10/15 minutes",

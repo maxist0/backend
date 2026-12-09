@@ -32,8 +32,7 @@ from app.modules.users import crud as users_crud
 
 logger = get_logger(__name__)
 
-# Validity of the links in the emails, counted from the request. A retried
-# or redelivered mail task keeps this expiry, so a late retry sends nothing.
+# Counted from the request; a retried mail task keeps this expiry.
 _RESET_TOKEN_LIFETIME = timedelta(hours=1)
 
 
@@ -42,27 +41,21 @@ async def forgot_password(
     email: str,
     request: Request | None = None,
 ) -> None:
-    """Initiate a password reset.
+    """Start a password reset; answers alike whether the address is known.
 
-    Always returns normally, so the caller cannot tell whether the address
-    belongs to an account. An inactive or admin-locked account gets no
-    token and no mail, only an audit row: `verify_email` refuses the
-    tokens of such accounts as well. The mail goes to the stored address,
-    never to the request input. The response time still differs between
-    known and unknown addresses (README, Known issues).
+    An inactive or admin-locked account gets no token and no mail, only an
+    audit row. See `documentation/authentication.md#pending-email-tokens`.
 
     Raises:
         RateLimitedError: More than 3 requests in an hour for this address,
-            counted before the lookup, so the refusal does not tell whether
-            the address belongs to an account.
+            counted before the lookup.
     """
     email = email.lower()
     await hit("auth.password_forgot.email", "3/hour", key=email)
     user = await users_crud.get_user_by_email(db, email)
     if user is None:
-        # Nothing to write, but every path commits at the same point: with an
-        # Idempotency-Key the commit decides what a parallel retry sees (409
-        # or a replay), which must not tell known from unknown addresses.
+        # Every path commits here: with an Idempotency-Key the commit point
+        # must not tell known from unknown addresses.
         await db.commit()
         return
 
@@ -101,13 +94,10 @@ async def reset_password(
     new_password: str,
     request: Request | None = None,
 ) -> None:
-    """Complete the password-reset flow.
+    """Complete a password reset; revoke every session and open email token.
 
-    Revokes every session of the user and every other open email token: a
-    pending email change or verification started by whoever knew the old
-    password ends here. The redemption, the new hash and the revocations
-    commit together, so nothing the old password does meanwhile survives
-    the reset, and a failure before the commit changes nothing.
+    The redemption, the new hash and the revocations commit together. See
+    `documentation/authentication.md#serialisation`.
 
     Raises:
         TokenInvalidError: The token is unknown, not a reset token, or no
@@ -128,19 +118,15 @@ async def reset_password(
     ):
         refuse_email_token(state, EmailTokenPurpose.RESET_PASSWORD)
     stored = await crud.get_password_version(db, state.user_id)
-    # Ends the read transaction: no transaction stays open over Argon2. A
-    # commit, not a rollback: it keeps the request's idempotency key, which
-    # a rollback would discard (the reads have nothing else to commit).
+    # No transaction open over Argon2; a rollback would discard the
+    # request's idempotency key.
     await db.commit()
     new_hash = await hash_password(new_password)
     # Before the redemption, so no row lock lasts over Argon2 and a refusal
-    # leaves the token open. The hash read above is still the current
-    # password if the redemption succeeds: a change committed after the
-    # token was created makes the redemption refuse it. Every valid token
-    # runs this verify, so a match takes as long as a mismatch.
+    # leaves the token open.
     if stored is None:
         await equalize_password_timing(new_password)
-    elif await verify_password(new_password, stored[0]):
+    elif await verify_password(new_password, stored.password_hash):
         logger.info("auth.password_reset_unchanged", user_id=str(state.user_id))
         raise PasswordUnchangedError()
 
@@ -152,13 +138,12 @@ async def reset_password(
             await crud.get_email_token_state(db, token_hash),
             EmailTokenPurpose.RESET_PASSWORD,
         )
-    _token_id, user_id, _purpose, _new_email = consumed
+    user_id = consumed.user_id
     # Lock order email_tokens -> users -> sessions -> password_credentials.
     await crud.invalidate_open_email_tokens(db, user_id)
     user = await crud.lock_and_get_user(db, user_id)
     if user is None or not user.is_active or user.is_admin_locked():
-        # As on `verify_email`: closed, not redeemed, so a lifted block does
-        # not revive the link and a retry does not tell that it was blocked.
+        # Closed, not redeemed, as on `verify_email`.
         await db.rollback()
         await crud.invalidate_tokens_for_user_purpose(
             db, user_id, EmailTokenPurpose.RESET_PASSWORD
@@ -194,12 +179,11 @@ async def change_password(
     keep_session_family: uuid.UUID,
     request: Request | None = None,
 ) -> None:
-    """Change password for an authenticated user.
+    """Change the password of a signed-in user after `confirm_password`.
 
-    Revokes every session except the caller's family (`keep_session_family`,
-    the access token's `sid`) and invalidates every open email token
-    (reset, verification, pending email change). The current password is
-    checked like a login (`confirm_password`).
+    Revokes every session except the caller's family and invalidates every
+    open email token. A password change or reset committed after the
+    confirmation wins; see `documentation/authentication.md#serialisation`.
 
     Args:
         db: The request's session; the service commits.
@@ -208,11 +192,6 @@ async def change_password(
         new_password: The new password, hashed before any lock is taken.
         keep_session_family: The caller's session family, which survives.
         request: For the audit row's client address and user agent.
-
-    A password change or reset committed after the confirmation wins: the
-    request then changes nothing and is refused like a wrong password,
-    without counting towards the lockout (the password was right when it
-    was checked).
 
     Raises:
         WrongPasswordError: `current_password` is wrong, the user has no
@@ -224,18 +203,15 @@ async def change_password(
         db, user_id, current_password, request, new_password=new_password
     )
 
-    # Hashed before any lock is taken. The open email tokens, the other
-    # sessions and the password change in one commit (lock order
-    # email_tokens -> users -> sessions -> password_credentials).
+    # Hashed before any lock; lock order email_tokens -> users -> sessions
+    # -> password_credentials.
     new_hash = await hash_password(new_password)
     await crud.invalidate_open_email_tokens(db, user_id)
     revoked = await crud.revoke_user_sessions(
         db, user_id, reason="password_changed", except_family=keep_session_family
     )
-    # Every password write holds the user lock (taken by the revocation)
-    # or, for the rehash, is conditional on the old hash; so once the
-    # version is still `seen` here, the hash below cannot overwrite a newer
-    # password.
+    # Under the user lock (taken by the revocation): a version still `seen`
+    # means no newer password exists.
     if not await crud.mark_password_changed_if_unchanged(db, user_id, seen):
         await db.rollback()
         await audit(

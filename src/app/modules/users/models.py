@@ -1,9 +1,6 @@
 """ORM model of the users module: the `User` entity.
 
-Other modules reference users by foreign key and may keep a many-to-one
-relationship to `User`; `User` itself has no relationships to them, so this
-module depends on no other module. Deleting a user removes the dependent
-rows through the foreign keys' `ON DELETE` rules.
+`User` has no relationships to other modules, so this module depends on none.
 """
 
 from datetime import datetime
@@ -13,22 +10,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core import Base, Timestamps, UUIDPrimaryKey, utcnow
 
-# Names of the unique constraints, for telling the conflicts apart
-# (`constraint_name`). The email constraint is named by the core's naming
-# convention; the username index is named here.
+# Names of the unique constraints, for telling conflicts apart
+# (`constraint_name`).
 USERNAME_UNIQUE_INDEX = "uq_users_lower_username"
 EMAIL_UNIQUE_CONSTRAINT = "uq_users_email"
 
 
 def lock_is_active(
-    is_locked: bool,  # noqa: FBT001 - callers unpack the `(is_locked, locked_until)` row
+    is_locked: bool,  # noqa: FBT001 - the column pair, passed positionally
     locked_until: datetime | None,
     now: datetime | None = None,
 ) -> bool:
     """Lock rule shared by `User.is_lock_active` and fresh column reads.
 
-    `is_locked` with `locked_until IS NULL` is an indefinite (admin) lock;
-    a timed lock ends once `locked_until` lies in the past.
+    See `documentation/authentication.md#two-kinds-of-lock`.
     """
     if not is_locked:
         return False
@@ -57,16 +52,13 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     locked_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Credential version: set by every password change or reset, never by a
-    # rehash. A login only succeeds if it is still the value read together
-    # with the hash it verified. NULL: never changed.
+    # Credential version, set by every password change or reset, never by a
+    # rehash; NULL: never changed.
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Set by the admin action "Force password change", cleared by every
-    # password change or reset. While set, `CurrentUser` refuses the account
-    # with 403 except on the routes that change the password. On `users`,
-    # not on the auth module's credential, so the check costs no query.
+    # A forced password change is pending. On `users`, not on the credential,
+    # so `CurrentUser` checks it without a query.
     password_change_required: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )
@@ -86,20 +78,13 @@ class User(UUIDPrimaryKey, Timestamps, Base):
         return f"{self.username} ({self.email})"
 
     def is_lock_active(self, now: datetime | None = None) -> bool:
-        """Return True while the account is locked.
-
-        `is_locked` with `locked_until IS NULL` is an indefinite (admin)
-        lock. A timed lock ends once `locked_until` lies in the past.
-        """
+        """Return True while the account is locked (admin or timed lock)."""
         return lock_is_active(self.is_locked, self.locked_until, now)
 
     def password_changed_after(self, issued_at: int) -> bool:
         """Return True if the password changed after a token's `iat`.
 
-        `issued_at` is a JWT `iat` in whole seconds, so the change time is
-        cut to whole seconds too: a token issued in the same second as the
-        change counts as newer, even if it predates the change by up to a
-        second.
+        Compared in whole seconds; see `documentation/authentication.md#tokens`.
         """
         if self.password_changed_at is None:
             return False
@@ -108,8 +93,7 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     def is_admin_locked(self) -> bool:
         """Return True for the indefinite (admin) lock: `locked_until IS NULL`.
 
-        Only this lock ends existing sessions: access tokens and refresh are
-        rejected. A timed lock from failed logins blocks the password login
-        only (`is_lock_active`), so guessing cannot log the real user out.
+        Only this lock ends sessions; see
+        `documentation/authentication.md#two-kinds-of-lock`.
         """
         return self.is_locked and self.locked_until is None

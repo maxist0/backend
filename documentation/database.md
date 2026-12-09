@@ -132,7 +132,7 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | `created_at` | timestamptz | no | |
 | `revoked_at` | timestamptz | yes | |
 
-The nightly `auth.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#emails), Cleanup).
+The nightly `auth.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
 
 ### `email_tokens` (module `auth`)
 
@@ -149,7 +149,7 @@ Single-use tokens mailed to a user. Only the SHA-256 hash of the token value is 
 | `expires_at` | timestamptz | no | index `ix_email_tokens_expires_at` |
 | `used_at` | timestamptz | yes | set when the token is redeemed |
 | `invalidated_at` | timestamptz | yes | set when a newer token or a security event closes it |
-| `created_at` | timestamptz | no | written by the application (`utcnow()`, the clock of `users.password_changed_at`); the server default only fills rows written outside the ORM. A token not created after the owner's `password_changed_at` is dead ([authentication.md](authentication.md#flows)) |
+| `created_at` | timestamptz | no | written by the application (`utcnow()`, the clock of `users.password_changed_at`); the server default only fills rows written outside the ORM. A token not created after the owner's `password_changed_at` is dead ([authentication.md](authentication.md#pending-email-tokens)) |
 
 The cleanup task deletes closed tokens, and with them `new_email` and `previous_email`, after the retention.
 

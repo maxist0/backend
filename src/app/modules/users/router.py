@@ -1,7 +1,6 @@
 """HTTP routes of the users module: the current user's profile (`/users/me`).
 
-`PUT /users/me/password` and `PUT /users/me/email` need credentials and
-email tokens, so the auth module serves them under the same path and tag.
+The auth module serves `PUT /users/me/password` and `PUT /users/me/email`.
 """
 
 from fastapi import APIRouter, status

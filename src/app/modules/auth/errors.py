@@ -11,11 +11,7 @@ class UserExistsError(Conflict):
 
 
 class InvalidCredentialsError(Unauthorized):
-    """Login refused.
-
-    One answer for an unknown user, a wrong password, a locked and an inactive
-    account, so the response does not reveal whether an account exists.
-    """
+    """Login refused: unknown user, wrong password, locked or inactive account."""
 
     code = "invalid_credentials"
     detail = "Invalid username or password"
@@ -38,11 +34,8 @@ class SessionNotFoundError(BadRequest):
 class TokenInvalidError(BadRequest):
     """An email token is unknown, of another purpose, or no longer valid.
 
-    No longer valid: replaced by a newer link, closed by the redemption of
-    another link or by a password change or reset, or its account is
-    blocked. One code for all of these, so the answer tells the holder of
-    a link nothing about the account. Covers verification, email-change
-    and password-reset tokens, like the two errors below.
+    One code for every closure; see
+    `documentation/authentication.md#pending-email-tokens`.
     """
 
     code = "token_invalid"
@@ -71,11 +64,7 @@ class WrongPasswordError(BadRequest):
 
 
 class PasswordUnchangedError(BadRequest):
-    """The new password is the current one.
-
-    Refused on every change and reset, so a forced password change cannot
-    be ended without changing the password.
-    """
+    """The new password is the current one; refused on every change and reset."""
 
     code = "password_unchanged"
     detail = "The new password must differ from the current one"

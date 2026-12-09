@@ -1,18 +1,12 @@
-"""Data-access layer of the auth module.
+"""Data-access layer of the auth module; one file per table, re-exported here.
 
-Credentials, sessions, email tokens and the audit log, plus the lockout
-counters and the per-user lock on `users`. PostgreSQL is the single source
-of truth for sessions (refresh tokens); nothing is cached in Redis.
-
-No function here commits or rolls back: the calling service owns the
-transaction and decides when it ends.
-
-One file per table; this package only re-exports their names.
+No function commits or rolls back: the calling service owns the transaction.
 """
 
 from app.modules.auth.crud.audit import audit_event_since, create_audit_log
 from app.modules.auth.crud.email_tokens import (
     EmailTokenState,
+    RedeemedEmailToken,
     consume_email_token,
     create_email_token,
     delete_closed_email_tokens,
@@ -26,6 +20,8 @@ from app.modules.auth.crud.email_tokens import (
     set_email_token_previous_email,
 )
 from app.modules.auth.crud.login_state import (
+    FailedLogin,
+    LockState,
     clear_expired_lock,
     get_lock_state,
     lock_and_get_user,
@@ -35,6 +31,7 @@ from app.modules.auth.crud.login_state import (
     reset_failed_logins,
 )
 from app.modules.auth.crud.passwords import (
+    StoredPassword,
     create_password_credential,
     get_password_version,
     mark_password_changed,
@@ -58,7 +55,11 @@ from app.modules.auth.crud.sessions import (
 
 __all__ = [
     "EmailTokenState",
+    "FailedLogin",
+    "LockState",
+    "RedeemedEmailToken",
     "SessionOwner",
+    "StoredPassword",
     "audit_event_since",
     "clear_expired_lock",
     "consume_email_token",

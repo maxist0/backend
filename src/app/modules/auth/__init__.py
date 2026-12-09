@@ -1,8 +1,6 @@
-"""Built-in auth module: how a user proves identity.
+"""Built-in auth module: credentials, sessions, email tokens and the audit log.
 
-Credentials, refresh-token sessions, email tokens, the audit log and the
-flows that use them (register, login, refresh, logout, password reset and
-change, email verification). It depends on the users module.
+It depends on the users module; see `documentation/authentication.md`.
 """
 
 from app.core import Module

@@ -1,11 +1,4 @@
-"""Helpers shared by the auth flows: audit rows, header bounds, email tokens.
-
-Email tokens are issued in two steps. The request stores the token row
-with the hash of a random value that is never sent, commits, and enqueues
-the mail task with the token's id only. The worker (`prepare_token_email`)
-gives that token a fresh value, commits, and mails it. No token, address
-or username passes through Redis.
-"""
+"""Helpers shared by the auth flows: audit rows, header bounds, email tokens."""
 
 import secrets
 import uuid
@@ -35,11 +28,9 @@ logger = get_logger(__name__)
 USER_AGENT_MAX_LENGTH = 512
 DEVICE_HEADER_MAX_LENGTH = 255
 
-# Validity of the links in the emails, counted from the request. A retried
-# or redelivered mail task keeps this expiry, so a late retry sends nothing.
+# Counted from the request; a retried mail task keeps this expiry.
 EMAIL_TOKEN_LIFETIME = timedelta(hours=24)
-# Audit details are written when the mail is requested; whether it was sent
-# is logged by the worker (`email.sent`, `email.not_sent`).
+# Written when the mail is requested; the worker logs whether it was sent.
 VERIFICATION_REQUESTED = "Verification email requested"
 
 
@@ -86,11 +77,8 @@ async def open_email_token(
 ) -> uuid.UUID:
     """Replace the user's open tokens of `purpose` by a new one; no commit.
 
-    The stored hash belongs to a random value that is never sent: the mail
-    task sets the hash of the value it mails (`prepare_token_email`), so
-    the raw token never has to be enqueued. Lock order: `email_tokens`
-    first. `created_at` comes from the application clock, like
-    `users.password_changed_at`, which it is compared with at redemption.
+    The stored hash belongs to a value that is never sent; the worker
+    re-keys the token. See `documentation/authentication.md#emails`.
 
     Returns:
         The new token's id, for `enqueue_token_email` after the commit.
@@ -105,6 +93,7 @@ async def open_email_token(
             purpose=purpose,
             token_hash=hash_token(secrets.token_urlsafe(32)),
             new_email=new_email,
+            # The clock of `users.password_changed_at`, compared at redemption.
             created_at=utcnow(),
             expires_at=utcnow() + valid_for,
         ),
@@ -119,18 +108,17 @@ async def enqueue_email(
     user_id: uuid.UUID,
     purpose: str,
 ) -> None:
-    """Enqueue a mail task with one row id.
+    """Enqueue a mail task with one row id, after the commit.
 
-    Call it after the commit: the worker must find the row. A broker that
-    cannot take the task is logged, not raised: the request has succeeded,
-    and its answer must not depend on the mail. Only `row_id` is enqueued;
-    `user_id` and `purpose` are for the log.
+    A broker failure is logged, not raised: the request's answer must not
+    depend on the mail.
 
     Args:
         kiq: The task's `kiq` method.
-        row_id: The email token's id, or the user's id for the lock notice.
-        user_id: The account the mail is about.
-        purpose: The mail's purpose, for the log.
+        row_id: The email token's id, or the user's id for the lock notice;
+            the only value enqueued (tasks get one row id, ADR 0010).
+        user_id: The account the mail is about, for the log only.
+        purpose: The mail's purpose, for the log only.
     """
     try:
         await kiq(str(row_id))
@@ -158,11 +146,7 @@ def refuse_email_token(
 ) -> NoReturn:
     """Raise the error that names why an email token was refused.
 
-    Only the token's own redemption and expiry get their own code; every
-    other reason (unknown, another purpose, replaced, closed by another
-    link's redemption, a password change or an admin action) is
-    `token_invalid`, so the answer tells nothing about the account. Expiry
-    wins over a closure: the holder can tell it from the mail's date.
+    See `documentation/authentication.md#pending-email-tokens`.
 
     Args:
         state: The token's state, read after the refusal; None if unknown.

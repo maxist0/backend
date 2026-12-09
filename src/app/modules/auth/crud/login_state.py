@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import and_, case, func, not_, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,20 +11,25 @@ from app.core import utcnow
 from app.modules.users import User
 
 
+class LockState(NamedTuple):
+    """The lock columns of a user, read fresh from the database."""
+
+    is_locked: bool
+    locked_until: datetime | None
+
+
+class FailedLogin(NamedTuple):
+    """The failure counter and the lock after one failed password."""
+
+    attempts: int
+    is_locked: bool
+    locked_until: datetime | None
+
+
 async def lock_user(db: AsyncSession, user_id: uuid.UUID) -> None:
-    """Take the per-user lock that serialises session rotation and revocation.
+    """Take the per-user row lock until the transaction ends; no-op if unknown.
 
-    `SELECT ... FOR NO KEY UPDATE` on the user row, held until the caller's
-    transaction ends. Every transaction that rotates or revokes refresh
-    sessions takes it BEFORE it touches `sessions`, so they queue per user,
-    and the next statement after the wait sees what the previous holder
-    committed (READ COMMITTED takes a new snapshot per statement).
-
-    Lock order everywhere: `email_tokens` -> `users` -> `sessions` ->
-    `password_credentials`.
-    `NO KEY UPDATE` (not `UPDATE`) leaves the `KEY SHARE` locks of
-    foreign-key checks free: inserts into sessions or auth_audit_log for
-    this user do not wait. No-op for an unknown user.
+    See `documentation/authentication.md#serialisation`.
     """
     await db.execute(
         select(User.id).where(User.id == user_id).with_for_update(key_share=True)
@@ -31,11 +37,8 @@ async def lock_user(db: AsyncSession, user_id: uuid.UUID) -> None:
 
 
 async def lock_and_get_user(db: AsyncSession, user_id: uuid.UUID) -> User | None:
-    """`lock_user` that also returns the current row (fresh, not cached).
-
-    `populate_existing` overwrites an instance already in the session's
-    identity map with the values read under the lock.
-    """
+    """`lock_user` that also returns the row as read under the lock."""
+    # `populate_existing`: overwrite a cached instance with the locked read.
     result = await db.execute(
         select(User)
         .where(User.id == user_id)
@@ -45,21 +48,15 @@ async def lock_and_get_user(db: AsyncSession, user_id: uuid.UUID) -> User | None
     return result.scalars().first()
 
 
-async def get_lock_state(
-    db: AsyncSession, user_id: uuid.UUID
-) -> tuple[bool, datetime | None] | None:
-    """Read `(is_locked, locked_until)` from the database.
-
-    Bypasses the identity map: a cached `User` would show the state of the
-    first read.
-    """
+async def get_lock_state(db: AsyncSession, user_id: uuid.UUID) -> LockState | None:
+    """Read the lock columns, bypassing a cached `User`; None if unknown."""
     result = await db.execute(
         select(User.is_locked, User.locked_until).where(User.id == user_id)
     )
     row = result.first()
     if row is None:
         return None
-    return row[0], row[1]
+    return LockState(row[0], row[1])
 
 
 async def record_successful_login(
@@ -67,14 +64,17 @@ async def record_successful_login(
 ) -> datetime | None:
     """Reset the failure counter, unless locked or the password changed.
 
-    One conditional `UPDATE ... RETURNING`: a lock committed by a parallel
-    wrong guess after this request checked the lock still wins, and so does
-    a password change or reset committed after this request read the hash
-    it verified (`password_changed_at` is the value read with that hash).
-    Under READ COMMITTED a row changed by a concurrent transaction is
-    re-checked against the condition before it is updated. An expired
-    timed lock is cleared. Returns the new `last_login_at`, or None when
-    the account is locked, its password changed meanwhile, or it is gone.
+    One conditional `UPDATE ... RETURNING`; an expired timed lock is cleared.
+    See `documentation/authentication.md#serialisation`.
+
+    Args:
+        db: The caller's session.
+        user_id: The user who logs in.
+        password_changed_at: The credential version read with the verified hash.
+
+    Returns:
+        The new `last_login_at`, or None when the account is locked, its
+        password changed meanwhile, or it is gone.
     """
     lock_active = and_(
         User.is_locked.is_(True),
@@ -102,11 +102,9 @@ async def record_successful_login(
 
 
 async def reset_failed_logins(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    """Reset the failure counter after a correct password, unless locked.
+    """Reset the failure counter unless locked; False when locked or gone.
 
-    The conditional `UPDATE` of `record_successful_login` without
-    `last_login_at`: a lock committed meanwhile wins, an expired timed lock
-    is cleared. Returns False when the account is locked (or gone).
+    `record_successful_login` without `last_login_at`.
     """
     lock_active = and_(
         User.is_locked.is_(True),
@@ -128,12 +126,9 @@ async def reset_failed_logins(db: AsyncSession, user_id: uuid.UUID) -> bool:
 
 
 async def clear_expired_lock(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    """Lift a timed lock that has run out, and reset the failure counter.
+    """Lift a timed lock that is still expired; True if this call lifted it.
 
-    Conditional on the stored lock still being expired, so a lock committed
-    after the caller's check is never erased. Expiry is judged on the
-    application clock, like `User.is_lock_active`. Returns True if this
-    call lifted the lock.
+    Judged on the application clock, like `User.is_lock_active`.
     """
     result = await db.execute(
         update(User)
@@ -157,22 +152,19 @@ async def clear_expired_lock(db: AsyncSession, user_id: uuid.UUID) -> bool:
 
 async def register_failed_login(
     db: AsyncSession, user_id: uuid.UUID, max_attempts: int, lock_seconds: int
-) -> tuple[int, bool, datetime | None] | None:
-    """Count a failed login atomically and lock the account at the threshold.
+) -> FailedLogin | None:
+    """Count a failed password atomically and lock the account at the threshold.
 
-    One `UPDATE ... RETURNING`: the increment happens in the database, so
-    parallel failures cannot overwrite each other (no lost update). A timed
-    lock (`locked_until`) is only set when the account is not locked yet,
-    so an indefinite admin lock (`locked_until IS NULL`) is never weakened.
+    See `documentation/authentication.md#counting-failures`.
 
-    An expired timed lock counts as no lock, and the failure is the first of
-    a new series: only a successful login clears an expired lock, so without
-    this, wrong password confirmations after a lock ran out would count on
-    past the threshold with the old `locked_until` and never lock again.
-    The request whose failure reaches `max_attempts` is still exactly one.
+    Args:
+        db: The caller's session.
+        user_id: The user whose password was wrong.
+        max_attempts: Failures that set the timed lock.
+        lock_seconds: Duration of the timed lock.
 
-    Returns `(failed_login_attempts, is_locked, locked_until)` or None if
-    the user does not exist.
+    Returns:
+        The counter and lock after this failure, or None if the user is gone.
     """
     # All SET expressions read the row as it was before this UPDATE.
     lock_expired = and_(
@@ -210,4 +202,4 @@ async def register_failed_login(
     row = result.first()
     if row is None:
         return None
-    return row[0], row[1], row[2]
+    return FailedLogin(row[0], row[1], row[2])

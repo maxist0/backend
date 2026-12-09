@@ -33,11 +33,6 @@ async def admin_lock_user(
 ) -> bool:
     """Lock an account indefinitely and end all its sessions and email tokens.
 
-    The indefinite lock (`locked_until` NULL) also rejects the user's access
-    tokens and refresh, unlike a timed lock from failed logins. A pending
-    email change or verification is cancelled. One transaction, lock order
-    email_tokens -> users -> sessions.
-
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account to lock.
@@ -111,10 +106,6 @@ async def admin_deactivate_user(
 ) -> bool:
     """Deactivate an account and end all its sessions and email tokens.
 
-    An inactive account cannot log in, and its access tokens and refresh
-    are rejected. A pending email change or verification is cancelled. One
-    transaction, lock order email_tokens -> users -> sessions.
-
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account to deactivate.
@@ -185,10 +176,7 @@ async def admin_force_password_change(
 ) -> bool:
     """Force a password change: the account becomes a restricted session.
 
-    Sets `users.password_change_required`. From the next request on,
-    `CurrentUser` answers 403 `password_change_required` everywhere except
-    on the profile, the password change and the logouts; login and refresh
-    still work. A password change or reset clears it. Sessions stay.
+    See `documentation/authentication.md#forced-password-change`.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
@@ -224,12 +212,10 @@ async def admin_revoke_session(
     actor: str,
     ip_address: str | None = None,
 ) -> bool:
-    """Revoke one refresh session (reason `admin`) and audit it.
+    """Revoke one refresh session (reason `admin`) under its owner's user lock.
 
-    Takes the owner's user lock first (lock order users -> sessions), so a
-    rotation of this session in flight commits before. If it did, the
-    session is already revoked as `rotated` and its successor stays active;
-    the admin then revokes the successor or locks the user.
+    A session rotated meanwhile keeps its active successor; see
+    `documentation/authentication.md#refresh-rotation`.
 
     Args:
         db: Session for this transaction; committed or rolled back here.

@@ -1,9 +1,4 @@
-"""What the mail tasks read in the worker before they send.
-
-The security notices (account locked, email change requested or
-completed) are enqueued like the token emails, with a user's or a token's
-id, and the worker reads the rest here.
-"""
+"""What the mail tasks read in the worker before they send."""
 
 import secrets
 import uuid
@@ -20,10 +15,8 @@ from app.modules.users import crud as users_crud
 
 logger = get_logger(__name__)
 
-# At most one account-locked mail per user in this time. A guessing attack
-# can lock an account again every `LOGIN_LOCKOUT_SECONDS` (default 15 min,
-# at least 1 s); one mail a day tells the user without flooding the inbox or
-# letting anyone who knows a username send that user mail at will.
+# At most one account-locked mail per user in this time; see
+# `documentation/authentication.md#emails`.
 _LOCK_NOTICE_INTERVAL = timedelta(hours=24)
 
 
@@ -43,18 +36,8 @@ async def prepare_token_email(
 ) -> TokenEmail | None:
     """Give one open email token a fresh value for one mail.
 
-    The worker side of the token emails. Every run, a retry or a redelivery
-    included, sets a new value, so only the latest mail's link works. The
-    expiry stays as the request set it. One transaction under the token's
-    row lock: nothing is committed unless the new hash is.
-
-    Nothing is sent, and None returned, when the token is no longer open
-    (expired, redeemed, or cancelled by a password change, an admin action,
-    a newer request or the redemption of another token of its purpose),
-    when the account is inactive or admin-locked, and for a verification
-    mail when the address is verified already. A token skipped for the
-    account's state is invalidated, so a redelivery after the block is
-    lifted does not mail a link requested while it was in place.
+    One transaction under the token's row lock. See
+    `documentation/authentication.md#emails`.
 
     Args:
         db: The task's session; committed or rolled back here.
@@ -124,14 +107,8 @@ async def prepare_account_locked_notice(
 ) -> AccountLockedNotice | None:
     """Decide whether to tell a user that failed passwords locked the account.
 
-    The worker side of the lock notice; it only reads. Nothing is sent, and
-    None returned, when the account is gone or inactive, when its address
-    was never verified (it may not belong to the user), when the timed lock
-    has ended (expired, or lifted by an admin), when an admin lock replaced
-    it (the mail would state a wrong end), or when a lock notice was sent to
-    this user within `_LOCK_NOTICE_INTERVAL`. The interval counts the
-    `account_locked_notice_sent` audit rows, which only a sent notice
-    writes, so admin locks and notices that were never sent do not count.
+    Only reads. See `documentation/authentication.md#emails` for the skip
+    reasons and the throttle.
 
     Args:
         db: The task's session; its read transaction ends here.
@@ -207,17 +184,8 @@ async def prepare_email_change_notice(
 ) -> EmailChangeNotice | None:
     """Find the old address to tell about an email change.
 
-    The worker side of the two notices; it only reads. The completed notice
-    goes to the token's `previous_email`. The requested notice goes to the
-    address the account had when the change was requested: the token's
-    `previous_email` once this change is confirmed, otherwise the current
-    address. Only verified addresses get a notice: `previous_email` is
-    stored only for a verified old address, and an unverified current
-    address is skipped (`unverified_address`). Nothing is sent either when
-    the token or the account is gone, the account is inactive, or a
-    completed notice finds no confirmed change. A pending, expired or
-    replaced token does not stop the requested notice: the request happened
-    all the same.
+    Only reads. See `documentation/authentication.md#emails` for the
+    recipient and the skip reasons.
 
     Args:
         db: The task's session; its read transaction ends here.
@@ -240,8 +208,8 @@ async def prepare_email_change_notice(
     elif token.used_at is not None and (
         token.previous_email is not None or user.email == token.new_email
     ):
-        # This change was confirmed. Without `previous_email` the replaced
-        # address was unverified, and the current one is the new address.
+        # Confirmed. Without `previous_email` the replaced address was
+        # unverified.
         if token.previous_email is None:
             skip_reason = "unverified_address"
         else:

@@ -1,15 +1,6 @@
 """FastAPI dependencies of the users module: the current user.
 
-Other modules use the `CurrentUser` and `OptionalUser` aliases, the
-rate-limit key `by_user` and the `Idempotent` route marker. The
-token is decoded by the core (`app.core.security`), so resolving the user
-needs nothing from the auth module.
-
-An account with a pending forced password change is a restricted session:
-`CurrentUser` answers it with 403, `OptionalUser` and the idempotency scope
-treat it as anonymous. Only the built-in routes that let it change the
-password (and sign out) use `CurrentUserAllowPasswordChange` and
-`IdempotentAllowPasswordChange`; modules never need them.
+Restricted sessions: `documentation/authentication.md#forced-password-change`.
 """
 
 import uuid
@@ -42,9 +33,8 @@ logger = get_logger(__name__)
 class _PasswordBearer(OAuth2PasswordBearer):
     """Bearer scheme whose Swagger token URLs follow `API_PREFIX`.
 
-    Importing a module reads no settings, so the URLs cannot be fixed in
-    `__init__`. FastAPI reads `model` only while it builds the OpenAPI
-    document (`fastapi/openapi/utils.py`), when the settings exist.
+    FastAPI reads `model` only while it builds the OpenAPI document
+    (`fastapi/openapi/utils.py`), when the settings exist.
     """
 
     def __init__(self, *, auto_error: bool) -> None:
@@ -87,11 +77,9 @@ async def get_current_user_allow_password_change(
 ) -> User:
     """Return the User of the bearer token, also with a pending password change.
 
-    Rejects deleted, deactivated and admin-locked accounts, so those take
-    effect immediately and not only at the next refresh. A timed lock from
-    failed logins blocks only the password login and is not checked here.
-    Rejects tokens issued before the last password change or reset: the
-    client refreshes, and only sessions the change kept still can.
+    Raises:
+        Unauthorized: The user is gone, deactivated or admin-locked, or the
+            token predates the last password change.
     """
     user = await crud.get_user_by_id(db, uuid.UUID(token_data.user_id))
     if user is None:
@@ -103,8 +91,7 @@ async def get_current_user_allow_password_change(
     if user.password_changed_after(token_data.issued_at):
         logger.info("auth.access_token_outdated", user_id=str(user.id))
         raise Unauthorized("Invalid or expired access token")
-    # Stamp every subsequent log in this request with the authenticated user
-    # (user_id only: no usernames or emails in logs).
+    # user_id only: no usernames or emails in logs.
     structlog.contextvars.bind_contextvars(user_id=str(user.id))
     return user
 
@@ -114,9 +101,7 @@ async def get_current_user(
 ) -> User:
     """Return the authenticated user, unless a password change is pending.
 
-    The checks of `get_current_user_allow_password_change` first, so a
-    refused token is a 401 before it is a 403. FastAPI resolves that
-    dependency once per request, so both aliases share one query.
+    A refused token is a 401 before it is a 403.
 
     Raises:
         PasswordChangeRequiredError: An administrator forced a password
@@ -144,11 +129,9 @@ async def _user_of_token(
     log_outdated: bool,
     allow_password_change: bool = False,
 ) -> User | None:
-    """The user of a valid access token, with the checks of `CurrentUser`.
+    """Return the user of a valid access token, with the checks of `CurrentUser`.
 
-    `log_outdated` logs `auth.access_token_outdated` for a token issued
-    before the last password change. A pending password change counts as
-    no user unless `allow_password_change` is set.
+    A pending password change counts as no user unless `allow_password_change`.
     """
     try:
         token_data = decode_token(token)
@@ -185,11 +168,7 @@ OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 def by_user(user: CurrentUser) -> str:
     """Rate-limit key of a route: the signed-in user's id.
 
-    For `rate_limit(..., key=by_user)` from `app.core`. It resolves
-    `CurrentUser` first, so a request without a valid token gets 401, and
-    a pending forced password change 403, before anything is counted and
-    before the idempotency guard; FastAPI reuses the resolved user for the
-    route.
+    Resolves `CurrentUser` first, so 401 and 403 come before any counting.
     """
     return str(user.id)
 
@@ -200,10 +179,10 @@ def by_user_allow_password_change(user: CurrentUserAllowPasswordChange) -> str:
 
 
 def _bearer_token(request: Request) -> str | None:
-    """The bearer token, read like the OAuth2 scheme reads it.
+    """Return the bearer token, read like the OAuth2 scheme reads it.
 
-    Not through the scheme: it would mark every idempotent route as
-    secured in OpenAPI, the anonymous ones too.
+    Not through the scheme: it would mark every idempotent route as secured
+    in OpenAPI.
     """
     scheme, token = get_authorization_scheme_param(request.headers.get("Authorization"))
     if scheme.lower() != "bearer" or not token:
@@ -212,14 +191,10 @@ def _bearer_token(request: Request) -> str | None:
 
 
 async def idempotency_scope(request: Request, db: DbSession) -> str | None:
-    """Idempotency scope of a request: the signed-in user's id.
+    """Idempotency scope of a request: the signed-in user's id, else None.
 
-    None for an anonymous request (no or an invalid token), which the core
-    scopes by route. The checks are those of `OptionalUser`, so a
-    deactivated or locked account, an outdated token or a pending password
-    change never reaches the user's stored responses: a replay skips the
-    route's `CurrentUser`, and must not hand a restricted session an answer
-    stored before the restriction.
+    The checks of `OptionalUser`: a replay skips the route's `CurrentUser`.
+    See `documentation/authentication.md#forced-password-change`.
     """
     token = _bearer_token(request)
     if token is None:
@@ -235,8 +210,7 @@ async def password_change_idempotency_scope(
 ) -> str | None:
     """`idempotency_scope` that keeps a restricted session in its user scope.
 
-    For the password change: its retry after a lost answer comes after the
-    change cleared the restriction, and must find the key it stored before.
+    For the password change, whose retry comes after the restriction ended.
     """
     token = _bearer_token(request)
     if token is None:

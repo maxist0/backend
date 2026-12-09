@@ -29,12 +29,8 @@ class SessionOwner(NamedTuple):
 async def get_session_owner(db: AsyncSession, token_hash: str) -> SessionOwner | None:
     """Return the owner and family of a session (any state) without locking.
 
-    Both columns never change, so reading them before the user lock is safe.
-    `live` uses the predicate and the database clock of `rotate_session`; it
-    can turn false before the gate runs, never true.
-    `statement_timestamp()`, not `now()`, here and in the gates: `now()` is
-    the start of the transaction, which may lie long before a statement
-    that waited on the user lock.
+    `live` uses the gate's predicate; see
+    `documentation/authentication.md#refresh-rotation`.
     """
     live = and_(
         Session.is_revoked.is_(False),
@@ -62,23 +58,18 @@ async def get_session_by_token_hash(
 async def rotate_session(
     db: AsyncSession, token_hash: str, successor_id: uuid.UUID
 ) -> datetime | None:
-    """Atomically consume a refresh token: the single gate for rotation.
+    """Consume a refresh token atomically: the single gate for rotation.
 
-    `UPDATE ... WHERE NOT is_revoked AND expires_at > statement_timestamp()
-    RETURNING`: of several concurrent calls with the same token exactly one
-    gets a row.
-    A session never expires after its family's end (a CHECK constraint), so
-    the gate also refuses every token of an ended family. The consumed row
-    drops its IP address, user agent and device: it stays only for reuse
-    detection, which needs none of them, and the successor carries the
-    current values. It points at its successor (`successor_id`, the id the
-    caller gives the new session). Returns the family's end
-    (`family_expires_at`) or None if the token is unknown, revoked or
-    expired.
+    The caller holds the user lock and writes the successor in the same
+    transaction; see `documentation/authentication.md#refresh-rotation`.
 
-    The caller holds the user lock (`lock_user`) already and writes the
-    successor session in the same transaction, so a revocation or replay
-    that queues on the user lock sees the successor.
+    Args:
+        db: The caller's session.
+        token_hash: Hash of the presented refresh token.
+        successor_id: The id the caller gives the new session.
+
+    Returns:
+        The family's end, or None if the token is unknown, revoked or expired.
     """
     result = await db.execute(
         update(Session)
@@ -110,18 +101,14 @@ async def supersede_successor(
 ) -> datetime | None:
     """Revoke the live successor of a rotated token: the reuse-interval gate.
 
-    One conditional `UPDATE ... RETURNING`. It revokes the session the
-    rotated token `rotated_id` points at, as `superseded`, only if that
-    session is still live (so nobody has used it yet) and the rotation lies
-    within `interval` on the database clock, like the rotation gate. The
-    superseded row points at `successor_id` and drops its client data like
-    a rotated one. The window is judged at this statement's time: the
-    caller may have waited on the user lock since its transaction began.
-    A second use of the same rotated token finds its successor revoked and
-    gets None, so a token is tolerated at most once.
+    The caller holds the user lock and writes the new session in the same
+    transaction; see `documentation/authentication.md#reuse-interval`.
 
-    The caller holds the user lock (`lock_user`) and writes the new session
-    in the same transaction.
+    Args:
+        db: The caller's session.
+        rotated_id: The rotated session that was presented again.
+        successor_id: The id the caller gives the new session.
+        interval: How long after its rotation a token is tolerated.
 
     Returns:
         The family's end, or None if the reuse is not tolerated.
@@ -166,17 +153,13 @@ async def revoke_user_sessions(
     reason: str,
     except_family: uuid.UUID | None = None,
 ) -> int:
-    """Revoke every active session of a user, optionally keeping one family.
+    """Revoke the user's active sessions, optionally keeping one family.
 
-    Active means not revoked and not expired. An expired session cannot be
-    refreshed any more, and leaving it alone keeps its `revoked_at` empty,
-    so the cleanup's retention still counts from its family's end. Reuse
-    detection is unaffected: it looks only for sessions revoked as
-    `rotated`.
+    Takes the user lock first; expired sessions stay untouched. See
+    `documentation/authentication.md#refresh-rotation`.
 
-    Takes the user lock first, so a refresh rotating a session of this user
-    right now finishes before, and its successor is revoked as well.
-    Returns the number of revoked sessions.
+    Returns:
+        The number of revoked sessions.
     """
     await lock_user(db, user_id)
     conditions = [
@@ -198,10 +181,7 @@ async def revoke_user_sessions(
 async def get_session_user_id(
     db: AsyncSession, session_id: uuid.UUID
 ) -> uuid.UUID | None:
-    """Return the owner of a session (any state) without locking.
-
-    `user_id` never changes, so reading it before the user lock is safe.
-    """
+    """Return the owner of a session (any state) without locking."""
     result = await db.execute(select(Session.user_id).where(Session.id == session_id))
     return result.scalar_one_or_none()
 
@@ -209,11 +189,9 @@ async def get_session_user_id(
 async def revoke_active_session(
     db: AsyncSession, session_id: uuid.UUID, reason: str
 ) -> bool:
-    """Revoke one session if it is still active.
+    """Revoke one session if still active; True if this call revoked it.
 
-    A session revoked earlier keeps its original reason and time. The
-    caller holds the user lock (`lock_user`). Returns True if the session
-    was revoked by this call.
+    The caller holds the user lock. A revoked session keeps its reason.
     """
     result = await db.execute(
         update(Session)
@@ -230,10 +208,10 @@ async def revoke_family(
     family_id: uuid.UUID,
     reason: str = "reuse_detected",
 ) -> int:
-    """Revoke all active sessions in a rotation family.
+    """Revoke the active sessions of a rotation family; takes the user lock first.
 
-    Takes the user lock first (same order as every other revocation).
-    Returns the number of revoked sessions.
+    Returns:
+        The number of revoked sessions.
     """
     await lock_user(db, user_id)
     result = await db.execute(
@@ -249,34 +227,20 @@ async def revoke_family(
     return len(result.all())
 
 
-# PostgreSQL's GREATEST ignores NULL arguments, so these are the latest of
-# the row's timestamps: when it (or its family) ended, or a later
-# revocation, use or invalidation. The first argument is NOT NULL, so the
-# value is never NULL. The extra `... < cutoff` on the first argument is
-# implied by it, but lets the planner use that column's index, oldest rows
-# first.
-
-
 async def delete_ended_sessions(
     db: AsyncSession, retention: timedelta, limit: int
 ) -> int:
-    """Delete up to `limit` sessions whose family ended longer than `retention` ago.
+    """Delete up to `limit` sessions whose family ended over `retention` ago.
 
-    A session is kept until its family has ended (`family_expires_at`) and
-    it was last changed (revoked) for `retention`. Until the family ends, a
-    successor of a rotated token can still be refreshed, and a rotated
-    token that comes back must be found to revoke the family (reuse
-    detection); after the end, every token of the family is refused anyway.
-    No session expires after its family, so this also covers `expires_at`.
-
-    Rows locked by another transaction (a revocation, a second cleanup run)
-    are skipped (`SKIP LOCKED`), so this never waits on a row lock and never
-    joins a deadlock. Takes no user lock.
+    Skips locked rows and takes no user lock; see
+    `documentation/authentication.md#cleanup`.
 
     Returns:
         The number of deleted sessions.
     """
     cutoff = func.now() - retention
+    # GREATEST ignores NULL; the extra condition on its first, NOT NULL
+    # argument lets the planner use that column's index.
     batch = (
         select(Session.id)
         .where(

@@ -62,8 +62,7 @@ class SessionTokens:
     refresh_token: str
     # Lifetime of the access token in seconds, as encoded in its `exp`.
     expires_in: int
-    # Seconds until the refresh token's session expires: the cookie's
-    # `Max-Age`, so the cookie ends with the token.
+    # The cookie's `Max-Age`, so the cookie ends with the token's session.
     refresh_max_age: int
 
 
@@ -76,15 +75,16 @@ async def create_session_tokens(
 ) -> SessionTokens:
     """Create an access token and a refresh token (persisted as a session).
 
-    Without `family` (a login) the session starts a new family that ends
-    `SESSION_MAX_LIFETIME_DAYS` from now. A rotation passes the family of
-    the rotated session; the new session expires after
-    `REFRESH_TOKEN_EXPIRE_DAYS`, and the access token after
-    `ACCESS_TOKEN_EXPIRE_MINUTES`, but neither after the family's end.
-
     Commits the caller's transaction with the new session; for a rotation
-    that is the same commit as the consumed predecessor, which already
-    points at `session_id`, the id the new session gets.
+    that is the commit of the consumed predecessor too. See
+    `documentation/authentication.md#tokens`.
+
+    Args:
+        db: The request's session; committed here.
+        user: The signed-in user.
+        request: For the session's client address, user agent and device.
+        family: The rotated session's family; None starts a new one (login).
+        session_id: The id the rotated predecessor already points at.
 
     Returns:
         The access token, the raw refresh token and the lifetimes of both.
@@ -138,18 +138,10 @@ async def refresh_session(
     raw_token: str,
     request: Request | None = None,
 ) -> SessionTokens:
-    """Rotate a refresh token. PostgreSQL is the only gate (atomic UPDATE).
+    """Rotate a refresh token under the user lock; revoke the family on reuse.
 
-    Detects token reuse and revokes the whole family. One exception: the
-    most recently rotated token of a family, presented again within
-    `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS` of its rotation while its
-    successor is still unused, gets a new pair once (a refresh answer lost
-    in transit). See `_tolerate_reuse`.
-
-    The rotation runs under the per-user lock (`crud.lock_user`): a
-    revocation of this user (logout-all, password reset or change, admin
-    lock) waits until the successor session is committed and then revokes
-    it as well. Lock order: users, then sessions.
+    See `documentation/authentication.md#refresh-rotation` and
+    `#reuse-interval`.
 
     Returns:
         The tokens of the successor session.
@@ -159,37 +151,28 @@ async def refresh_session(
             ended included), revoked or reused, or the account is inactive
             or admin-locked.
         RateLimitedError: More than 10 refreshes in a minute for the
-            token's session family; nothing was changed. Only live tokens
-            are counted and refused; a rotated one always gets the reuse
-            check.
+            token's session family (live tokens only); nothing was changed.
     """
     token_hash_val = hash_token(raw_token)
 
     owner = await crud.get_session_owner(db, token_hash_val)
     if owner is None:
         raise InvalidRefreshTokenError()
-    owner_id, family_id, live = owner
-    # Only a live token is counted. A rotated one must always reach the reuse
-    # check below: whoever keeps the family's window full (the thief) must
-    # not turn the victim's replay into a 429 that revokes nothing. Counted
-    # before the user lock, so a refused refresh takes no lock and rotates
-    # nothing; the cookie stays valid.
-    if live:
-        await hit("auth.refresh.family", "10/minute", key=str(family_id))
+    # Only a live token is counted: a rotated one must always reach the reuse
+    # check. Before the user lock, so a refused refresh changes nothing.
+    if owner.live:
+        await hit("auth.refresh.family", "10/minute", key=str(owner.family_id))
 
-    user = await crud.lock_and_get_user(db, owner_id)
-    # Only the indefinite (admin) lock ends sessions; a timed lock from
-    # failed logins blocks the password login only.
+    user = await crud.lock_and_get_user(db, owner.user_id)
+    # A timed lock does not end sessions; only the admin lock does.
     if user is None or not user.is_active or user.is_admin_locked():
-        # The presented session is revoked as "account_disabled", never
-        # "rotated", so a retry with the same cookie is a plain 401 and not a
-        # reuse signal.
+        # Not "rotated": a retry with the same cookie is a plain 401, not reuse.
         revoked = await crud.revoke_family(
-            db, owner_id, family_id, reason="account_disabled"
+            db, owner.user_id, owner.family_id, reason="account_disabled"
         )
         logger.warning(
             "auth.refresh_denied_account_disabled",
-            user_id=str(owner_id),
+            user_id=str(owner.user_id),
             revoked_sessions=revoked,
         )
         if user is not None and revoked:
@@ -217,13 +200,12 @@ async def refresh_session(
             await db.rollback()  # end the transaction: releases the user lock
             raise InvalidRefreshTokenError()
 
-    # Same transaction as the rotation: create_session_tokens commits the
-    # old and the new session together.
+    # Commits the old and the new session together.
     tokens = await create_session_tokens(
         db,
         user,
         request,
-        SessionFamily(family_id, family_expires_at),
+        SessionFamily(owner.family_id, family_expires_at),
         session_id=successor_id,
     )
     logger.info("auth.token_refreshed")
@@ -238,15 +220,8 @@ async def _tolerate_reuse(
 ) -> datetime | None:
     """Give a new pair to a rotated token presented again within the interval.
 
-    Only while the token's successor is unused, so only the most recently
-    rotated token of its family qualifies, and only once: the successor is
-    revoked as `superseded`, and presenting it, or this token again, is
-    reuse. Rotation-based theft detection (RFC 9700 section 4.14.2) is off
-    for this one step: a thief who presents the stolen previous token first
-    gets the pair, and the real client's next refresh with the superseded
-    successor revokes the family. An audit row and a metric record every
-    tolerated reuse. The caller holds the user lock; its
-    `create_session_tokens` commits the revocation with the new session.
+    Once, and only while its successor is unused; audited and counted. See
+    `documentation/authentication.md#reuse-interval`.
 
     Returns:
         The family's end for the new pair, or None if the reuse is not
@@ -280,10 +255,9 @@ async def _tolerate_reuse(
 async def _revoke_reused_family(
     db: AsyncSession, sess: Session, request: Request | None
 ) -> NoReturn:
-    """Handle a rotated refresh token presented again: revoke its family.
+    """Revoke the family of a replaced refresh token presented again.
 
-    A rotated token in use is a theft signal (RFC 9700 section 4.14.2), on
-    refresh and on logout alike.
+    A theft signal (RFC 9700 section 4.14.2), on refresh and on logout alike.
 
     Raises:
         InvalidRefreshTokenError: Always.
@@ -317,12 +291,10 @@ async def logout_session(
     raw_token: str,
     request: Request | None = None,
 ) -> None:
-    """Revoke the session of a refresh token (logout).
+    """Revoke the session of a refresh token (logout), under the user lock.
 
-    Only an active session is revoked, under the user lock, so the reason
-    of a revoked one survives. Logging out a session that is revoked
-    already is a no-op, except for a rotated token: that is reuse, handled
-    like a refresh with it.
+    A session revoked already is a no-op, except a replaced one: that is
+    reuse, handled like a refresh with it.
 
     Raises:
         SessionNotFoundError: No session has this token.

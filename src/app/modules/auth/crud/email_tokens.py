@@ -21,9 +21,8 @@ async def create_email_token(db: AsyncSession, token: EmailToken) -> EmailToken:
 def _created_after_password_change() -> ColumnElement[bool]:
     """Email-token condition: created after the owner's last password change.
 
-    A token created before it (or at the same instant) is dead, also when
-    the change did not see it to invalidate it. A plain sub-select on
-    `users`: it takes no lock there, so the lock order is unchanged.
+    A plain sub-select on `users` that takes no lock; see
+    `documentation/authentication.md#pending-email-tokens`.
     """
     return not_(
         select(User.id)
@@ -58,9 +57,7 @@ async def get_email_token_state(
 ) -> EmailTokenState | None:
     """Return the state of the email token with this hash, or None.
 
-    Informational only: the redemption (`consume_email_token`) decides,
-    and this read names a refusal or saves a redemption's cost. A plain
-    `SELECT`: no lock, so the lock order is unchanged.
+    Informational only and lock-free: `consume_email_token` decides.
     """
     result = await db.execute(
         select(
@@ -87,14 +84,10 @@ async def get_email_token_state(
 async def lock_open_email_token(
     db: AsyncSession, token_id: uuid.UUID
 ) -> EmailToken | None:
-    """Lock and return an email token if it is still open.
+    """Lock and return an email token if it is still open, else None.
 
-    Open means not used, not invalidated, not expired and created after
-    the owner's last password change. The row lock
-    (`FOR NO KEY UPDATE`, held until the transaction ends) makes a
-    redemption or an invalidation of this token wait, so it sees the hash
-    the caller sets; a token that a committed change closed meanwhile is
-    not returned. `email_tokens` is first in the lock order.
+    The row lock makes a redemption or invalidation wait for the caller's
+    new hash; see `documentation/authentication.md#serialisation`.
     """
     result = await db.execute(
         select(EmailToken)
@@ -132,20 +125,32 @@ async def invalidate_email_token(db: AsyncSession, token_id: uuid.UUID) -> None:
     )
 
 
+class RedeemedEmailToken(NamedTuple):
+    """An email token redeemed by `consume_email_token`."""
+
+    token_id: uuid.UUID
+    user_id: uuid.UUID
+    purpose: EmailTokenPurpose
+    new_email: str | None
+
+
 async def consume_email_token(
     db: AsyncSession, token_hash: str, *purposes: EmailTokenPurpose
-) -> tuple[uuid.UUID, uuid.UUID, EmailTokenPurpose, str | None] | None:
-    """Atomically redeem a single-use email token of one of `purposes`.
+) -> RedeemedEmailToken | None:
+    """Redeem a single-use email token of one of `purposes` atomically.
 
-    `UPDATE ... SET used_at = now() WHERE <still valid> RETURNING`: of
-    several concurrent redemptions exactly one gets a row. Returns
-    `(token_id, user_id, purpose, new_email)` or None if the token is
-    unknown, used, invalidated, expired, of another purpose, or created
-    before the owner's last password change. Such a token is refused, not
-    marked: the condition cannot become true again.
+    Of several concurrent redemptions exactly one gets the token. The caller
+    commits the redemption together with its effect.
 
-    The caller commits it together with the effect of the token, so a
-    failure before that rolls the redemption back.
+    Args:
+        db: The caller's session.
+        token_hash: Hash of the presented token.
+        purposes: The purposes the endpoint accepts.
+
+    Returns:
+        The redeemed token, or None if it is unknown, used, invalidated,
+        expired, of another purpose, or created before the owner's last
+        password change.
     """
     result = await db.execute(
         update(EmailToken)
@@ -165,7 +170,7 @@ async def consume_email_token(
     row = result.first()
     if row is None:
         return None
-    return row[0], row[1], row[2], row[3]
+    return RedeemedEmailToken(row[0], row[1], row[2], row[3])
 
 
 async def set_email_token_previous_email(
@@ -209,9 +214,7 @@ async def invalidate_tokens_for_user_purpose(
 async def invalidate_open_email_tokens(db: AsyncSession, user_id: uuid.UUID) -> None:
     """Soft-invalidate every open email token of the user, of any purpose.
 
-    Ends a pending verification, email change and password reset at once.
-    `email_tokens` comes first in the lock order, so call this before the
-    user lock.
+    `email_tokens` comes first in the lock order: call it before the user lock.
     """
     await db.execute(
         update(EmailToken)
@@ -224,29 +227,19 @@ async def invalidate_open_email_tokens(db: AsyncSession, user_id: uuid.UUID) -> 
     )
 
 
-# PostgreSQL's GREATEST ignores NULL arguments, so these are the latest of
-# the row's timestamps: when it (or its family) ended, or a later
-# revocation, use or invalidation. The first argument is NOT NULL, so the
-# value is never NULL. The extra `... < cutoff` on the first argument is
-# implied by it, but lets the planner use that column's index, oldest rows
-# first.
-
-
 async def delete_closed_email_tokens(
     db: AsyncSession, retention: timedelta, limit: int
 ) -> int:
-    """Delete up to `limit` email tokens closed longer than `retention` ago.
+    """Delete up to `limit` email tokens closed over `retention` ago.
 
-    Closed means expired, and also last changed (used or invalidated)
-    before the cutoff. Every token expires within a day of its request, so
-    this removes used, invalidated and never redeemed tokens alike, together
-    with their `new_email` and `previous_email`. Rows locked by another
-    transaction are skipped (`SKIP LOCKED`).
+    Skips locked rows; see `documentation/authentication.md#cleanup`.
 
     Returns:
         The number of deleted tokens.
     """
     cutoff = func.now() - retention
+    # GREATEST ignores NULL; the extra condition on its first, NOT NULL
+    # argument lets the planner use that column's index.
     batch = (
         select(EmailToken.id)
         .where(

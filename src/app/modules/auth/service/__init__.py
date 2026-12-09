@@ -1,12 +1,6 @@
-"""Business logic of the auth module.
+"""Business logic of the auth module; one file per flow, re-exported here.
 
-Registration, login with lockout, refresh-token sessions, password reset and
-change, email verification, the email change and the admin panel actions
-(one audited transaction per user or session). Orchestrates crud, password
-hashing, token creation, audit logging and the email tasks. Failures are
-raised as the module's `AppError` subclasses (`app.modules.auth.errors`).
-
-One file per flow; this package only re-exports their public names.
+Failures are raised as the module's `AppError` subclasses (`auth.errors`).
 """
 
 from app.modules.auth.service.admin_actions import (

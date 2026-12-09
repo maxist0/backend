@@ -7,14 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth import crud
 
-# Rows per delete statement of the cleanup, each batch its own transaction:
-# short row locks and a bounded amount of WAL per commit, also when a large
-# backlog is cleaned up the first time.
+# Rows per delete statement, one transaction each; see
+# `documentation/authentication.md#cleanup`.
 CLEANUP_BATCH_SIZE = 1_000
-# Batches per table and run (100,000 rows). Each batch takes milliseconds,
-# so a run stays far below the broker's 600 s redelivery idle time, after
-# which another worker would start the same run; a larger backlog is
-# finished by the following nights.
+# Batches per table and run: far below the broker's redelivery idle time.
 CLEANUP_MAX_BATCHES = 100
 
 
@@ -36,15 +32,8 @@ async def cleanup_ended_auth_records(
 ) -> CleanupResult:
     """Delete ended sessions and closed email tokens older than `retention`.
 
-    A session counts as ended when its family has ended
-    (`crud.delete_ended_sessions`), so a rotated token stays detectable
-    while its family can still be refreshed. Sessions first, then email
-    tokens, each in batches of `batch_size` rows
-    with one transaction per batch, until a batch comes back short or
-    `max_batches` batches ran; the next run continues. No user row is
-    locked, and rows locked by others are skipped, so the cleanup never
-    waits on a request; a skipped row goes in the next run. The audit log
-    is not touched.
+    Sessions first, then email tokens, in batches with one transaction each.
+    See `documentation/authentication.md#cleanup`.
 
     Args:
         db: The task's session; committed after every batch.

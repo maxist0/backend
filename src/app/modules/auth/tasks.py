@@ -1,13 +1,6 @@
 """Background tasks of the auth module: the emails and the nightly cleanup.
 
-The token task sends the verification, password-reset and email-change
-mails; the notice tasks tell a user that the account was locked by failed
-logins, or the old address that an email change was requested or
-completed. Each is enqueued with one row id only (an email token's id, or
-the user's id for the lock notice). Addresses, usernames and token values
-are read and created in the worker, so none of them is stored in Redis.
-
-The cleanup task deletes ended sessions and closed email tokens once a day.
+Each mail task gets one row id only; see `documentation/authentication.md#emails`.
 """
 
 import uuid
@@ -37,10 +30,8 @@ logger = get_logger(__name__)
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
-# Daily at 03:00 UTC, whatever the host's time zone: taskiq's scheduler
-# matches cron fields against `datetime.now(tz=timezone.utc)` and shifts
-# that only by a `cron_offset`, which this schedule does not set (taskiq
-# 0.13, cli/scheduler/run.py, `run` and `is_cron_task_now`).
+# UTC on every host: taskiq matches cron against `datetime.now(tz=UTC)` and
+# shifts it only by `cron_offset` (taskiq 0.13, cli/scheduler/run.py).
 CLEANUP_CRON = "0 3 * * *"
 
 
@@ -72,8 +63,7 @@ EMAIL_CHANGE_COMPLETED_SUBJECT = "Your email address was changed"
 def token_link(settings: Settings, purpose: EmailTokenPurpose, token: str) -> str:
     """Build the absolute frontend link that carries an email token.
 
-    Verification and email-change links open the same page: it redeems both
-    token types with `POST /auth/email/verify`.
+    Verification and email-change links open the same page.
 
     Args:
         settings: Settings with `FRONTEND_URL` and the frontend paths.
@@ -92,11 +82,7 @@ def token_link(settings: Settings, purpose: EmailTokenPurpose, token: str) -> st
 
 
 def lock_end_text(locked_until: datetime, now: datetime) -> str:
-    """Format the end of a lock for the mail: `14:35 UTC`.
-
-    The minute is rounded up, so the stated time is never before the lock
-    ends. The date (`on 2026-11-18`, ISO 8601) is added when the lock ends
-    on another UTC day than `now`.
+    """Format the end of a lock for the mail, rounded up to the minute.
 
     Args:
         locked_until: End of the lock, timezone-aware.
@@ -141,8 +127,7 @@ async def _send(
             template_dir=TEMPLATE_DIR,
         )
     except Exception as exc:  # noqa: BLE001 - every failure leaves as MailDeliveryError
-        # Only the exception type, in the log and in what taskiq logs: SMTP
-        # errors can echo the recipient address.
+        # Only the type: SMTP errors can echo the recipient address.
         log.error("email.send_failed", error_type=type(exc).__name__)
         raise mail_delivery_error(exc) from None
     if sent:
@@ -156,13 +141,7 @@ async def _send(
 async def send_token_email_task(
     token_id: str, db: TaskDbSession = TaskiqDepends()
 ) -> None:
-    """Mail a fresh link for one open email token.
-
-    Idempotent and retry-safe: each run gives the token a new value and
-    mails it, so only the latest mail's link works. A run that finds the
-    token no longer open (expired, redeemed or cancelled) sends nothing.
-    Without a mail configuration nothing is sent and the token is not
-    touched.
+    """Mail a fresh link for one open email token; idempotent.
 
     Args:
         token_id: The email token's id as a string.
@@ -198,12 +177,6 @@ async def send_account_locked_notice_task(
     user_id: str, db: TaskDbSession = TaskiqDepends()
 ) -> None:
     """Tell a user that failed logins locked the account, and until when.
-
-    Sends nothing when the timed lock has ended or became an admin lock
-    meanwhile, when the account is inactive, or when a lock notice went out
-    in the last 24 hours (`service.prepare_account_locked_notice`). A sent
-    notice is recorded in the audit log. A redelivery can send the notice
-    twice; it carries no token, so a duplicate is harmless.
 
     Args:
         user_id: The locked user's id as a string.
@@ -278,11 +251,6 @@ async def send_email_change_requested_notice_task(
 ) -> None:
     """Tell the account's address that an email change was requested.
 
-    The recipient is the address the account had when the change was
-    requested: the current one, or, if this change was confirmed before the
-    task runs, the address it replaced. Sends nothing for an inactive
-    account. A duplicate from a redelivery is harmless (no token).
-
     Args:
         token_id: The email-change token's id as a string.
         db: The task's database session.
@@ -299,10 +267,6 @@ async def send_email_change_completed_notice_task(
     token_id: str, db: TaskDbSession = TaskiqDepends()
 ) -> None:
     """Tell the old address that the account's email address was changed.
-
-    The recipient is the token's `previous_email`, stored when the change
-    was confirmed. Sends nothing for an inactive account. A duplicate from
-    a redelivery is harmless (no token).
 
     Args:
         token_id: The redeemed email-change token's id as a string.
@@ -323,11 +287,7 @@ async def send_email_change_completed_notice_task(
 async def cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
     """Delete ended sessions and closed email tokens past the retention.
 
-    Runs daily at 03:00 UTC with `AUTH_CLEANUP_RETENTION_DAYS`; see
-    `service.cleanup_ended_auth_records`. Idempotent: a second run, in
-    parallel or later, finds only what the first left. A run stops after
-    `service.CLEANUP_MAX_BATCHES` batches per table (`capped=True` in the
-    log); the next night continues. The audit log is not touched.
+    Idempotent; see `documentation/authentication.md#cleanup`.
 
     Args:
         db: The task's database session.

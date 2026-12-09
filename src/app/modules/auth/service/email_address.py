@@ -45,15 +45,10 @@ async def verify_email(
     raw_token: str,
     request: Request | None = None,
 ) -> None:
-    """Redeem a verification or email-change token.
+    """Redeem a verification or email-change token; commits with its effect.
 
-    A verification token marks the address verified. An email-change token
-    replaces the address with the confirmed new one, which this step also
-    verifies. The redemption commits together with its effect.
-
-    A token of an inactive or admin-locked account is refused like an
-    invalid one and closed, so lifting the block later does not revive a
-    link that may be in the wrong hands; the user requests a new one.
+    A token of an inactive or admin-locked account is refused and closed; see
+    `documentation/authentication.md#pending-email-tokens`.
 
     Raises:
         TokenInvalidError: The token is unknown, a reset token, or no longer
@@ -68,9 +63,8 @@ async def verify_email(
         refuse_email_token(
             await crud.get_email_token_state(db, token_hash), *_VERIFY_PURPOSES
         )
-    token_id, user_id, purpose, new_email = consumed
-    # Parallel requests can leave a second open token of this purpose; it
-    # ends with this redemption (email_tokens first in the lock order).
+    user_id, purpose = consumed.user_id, consumed.purpose
+    # Parallel requests can leave a second open token of this purpose.
     await crud.invalidate_tokens_for_user_purpose(db, user_id, purpose)
 
     user = await users_crud.get_user_by_id(db, user_id)
@@ -78,9 +72,7 @@ async def verify_email(
         await db.rollback()
         raise TokenInvalidError()
     if not user.is_active or user.is_admin_locked():
-        # Closed, not redeemed: a redeemed token would answer a retry as used
-        # and so tell that the account is blocked. Closed for good, so lifting
-        # the block does not revive a link that may be in the wrong hands.
+        # Closed, not redeemed: `token_used` on a retry would reveal the block.
         await db.rollback()
         await crud.invalidate_tokens_for_user_purpose(db, user_id, purpose)
         await db.commit()
@@ -90,10 +82,12 @@ async def verify_email(
         raise TokenInvalidError()
 
     if purpose is EmailTokenPurpose.CHANGE_EMAIL:
-        if not new_email:
+        if not consumed.new_email:
             await db.rollback()
             raise TokenInvalidError()
-        await _apply_email_change(db, user, token_id, new_email, request)
+        await _apply_email_change(
+            db, user, consumed.token_id, consumed.new_email, request
+        )
         return
 
     user.is_email_verified = True
@@ -112,12 +106,8 @@ async def _apply_email_change(
 ) -> None:
     """Switch `user` to the confirmed `new_email`; commits the redemption.
 
-    Uniqueness is checked again because the address may have been taken
-    since the change was requested; the unique constraint decides a race.
-    Reset links mailed to the old address stop working in the same commit.
-    If the old address was verified, the token keeps it (`previous_email`)
-    for the notice to it, enqueued after the commit; an address nobody
-    confirmed gets no mail. A conflict rolls everything back.
+    The unique constraint decides a race for the address; a conflict rolls
+    everything back. See `documentation/authentication.md#emails`.
     """
     existing = await users_crud.get_user_by_email(db, new_email)
     if existing is not None and existing.id != user.id:
@@ -194,11 +184,8 @@ async def request_email_change(
 ) -> None:
     """Start an email change: mail a confirmation link to the new address.
 
-    The account keeps its current address until the link is redeemed
-    (`verify_email`); that address gets a notice that a change was
-    requested. A new request invalidates the previous link. The
-    password is checked first, so only the account holder learns whether an
-    address is registered.
+    The password is checked first, so only the account holder learns whether
+    an address is registered.
 
     Raises:
         WrongPasswordError: `current_password` is wrong, the user has no
@@ -212,8 +199,8 @@ async def request_email_change(
     seen = await confirm_password(db, user_id, current_password, request)
     if new_email == user.email:
         raise EmailUnchangedError()
-    # Per recipient, from all accounts together, against mail bombing; before
-    # the lookup, so a 429 does not tell whether the address is registered.
+    # Per recipient against mail bombing; before the lookup, so a 429 does
+    # not tell whether the address is registered.
     await hit("auth.email_change.new_email", "3/hour", key=new_email)
     if await users_crud.get_user_by_email(db, new_email) is not None:
         raise EmailTakenError()
@@ -225,11 +212,8 @@ async def request_email_change(
         EMAIL_TOKEN_LIFETIME,
         new_email=new_email,
     )
-    # A reset or change committed since the confirmation ends this request:
-    # it may have invalidated the open tokens before this one existed. The
-    # user lock (after email_tokens in the lock order) waits for a reset in
-    # flight; a reset that takes it later stamps a `password_changed_at`
-    # after this token's `created_at`, which the redemption refuses.
+    # A reset or change since the confirmation ends this request; see
+    # `documentation/authentication.md#pending-email-tokens`.
     current = await crud.lock_and_get_user(db, user_id)
     if current is None or current.password_changed_at != seen:
         await db.rollback()
