@@ -124,3 +124,44 @@ def test_modules_import_the_core_only_through_its_facade() -> None:
     ]
 
     assert violations == []
+
+
+def _layer_packages() -> list[tuple[str, Path]]:
+    """`service`/`crud` packages of all modules, as (dotted name, directory)."""
+    return [
+        (f"{MODULES_PACKAGE}.{name}.{layer}", MODULES_DIR / name / layer)
+        for name in _module_packages()
+        for layer in ("service", "crud")
+        if (MODULES_DIR / name / layer / "__init__.py").is_file()
+    ]
+
+
+def test_layer_package_files_import_siblings_not_their_package() -> None:
+    """Files in a split `service`/`crud` import from a sibling, never the facade.
+
+    The package `__init__.py` imports every file; a file that imports it back
+    depends on the import order and can see a half-initialised package.
+    """
+    violations = [
+        f"{path.relative_to(MODULES_DIR)}:{line}: {name}"
+        for package, directory in _layer_packages()
+        for path in sorted(directory.glob("*.py"))
+        if path.name != "__init__.py"
+        for line, name in _imported_modules(path)
+        if name == package
+    ]
+
+    assert violations == []
+
+
+def test_shared_layer_files_import_no_siblings() -> None:
+    """`_shared.py` sits at the bottom of its package, so it cannot form a cycle."""
+    violations = [
+        f"{path.relative_to(MODULES_DIR)}:{line}: {name}"
+        for package, directory in _layer_packages()
+        if (path := directory / "_shared.py").is_file()
+        for line, name in _imported_modules(path)
+        if name.startswith(f"{package}.")
+    ]
+
+    assert violations == []

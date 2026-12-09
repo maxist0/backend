@@ -40,7 +40,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
 from app.core import hash_password, verify_password
-from app.modules.auth import service
+from app.modules.auth.service import login as login_service
+from app.modules.auth.service import password as password_service
 from app.modules.auth.tasks import send_token_email_task
 from app.modules.users import User
 from app.modules.users.dependencies import get_optional_user
@@ -140,7 +141,7 @@ class TestResetEndsEverySession:
         register_ok(client, username="alice")
         login_tokens(client, "alice")
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(service, "hash_password", _fail)
+        monkeypatch.setattr(password_service, "hash_password", _fail)
 
         assert reset_password(client, token).status_code == 500
 
@@ -164,7 +165,7 @@ class TestResetEndsEverySession:
     ) -> None:
         register_ok(client, username="alice")
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(service, "hash_password", gate.wrap(hash_password))
+        monkeypatch.setattr(password_service, "hash_password", gate.wrap(hash_password))
 
         pending = gate.background(reset_password, client, token)
         assert gate.reached.wait(30)
@@ -194,7 +195,9 @@ class TestLoginRacingAPasswordChange:
         register_ok(client, username="alice")
         access = login_tokens(client, "alice").access
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(service, "verify_password", gate.wrap(verify_password))
+        monkeypatch.setattr(
+            login_service, "verify_password", gate.wrap(verify_password)
+        )
         caplog.set_level(logging.INFO)
 
         pending = gate.background(login, client, username="alice")
@@ -253,7 +256,7 @@ class TestChangeRacingAReset:
         register_ok(client, username="alice")
         access = login_tokens(client, "alice").access
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(service, "hash_password", gate.wrap(hash_password))
+        monkeypatch.setattr(password_service, "hash_password", gate.wrap(hash_password))
 
         pending = gate.background(change_password, client, access, new="Intruder123!")
         assert gate.reached.wait(30)
@@ -388,7 +391,9 @@ class TestEmailTokensAfterAPasswordChange:
         register_ok(client, username="alice")
         access = login_tokens(client, "alice").access
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(service, "verify_password", gate.wrap(verify_password))
+        monkeypatch.setattr(
+            login_service, "verify_password", gate.wrap(verify_password)
+        )
 
         pending = gate.background(change_email, client, access, _NEW_EMAIL)
         assert gate.reached.wait(30)
@@ -523,7 +528,7 @@ class TestRehash:
         db.execute(
             "UPDATE password_credentials SET password_hash = :h", h=_outdated_hash()
         )
-        monkeypatch.setattr(service, "hash_password", gate.wrap(hash_password))
+        monkeypatch.setattr(login_service, "hash_password", gate.wrap(hash_password))
 
         pending = gate.background(login, client, username="alice")
         assert gate.reached.wait(30)
@@ -580,7 +585,7 @@ class TestLockRace:
             )
             return valid
 
-        monkeypatch.setattr(service, "verify_password", _locked_while_verifying)
+        monkeypatch.setattr(login_service, "verify_password", _locked_while_verifying)
 
         r = change_password(client, access, new=NEW_PASSWORD)
 
@@ -632,7 +637,7 @@ class TestLocksAreReleasedBeforeArgon2:
         )
         found: list[str] = []
         monkeypatch.setattr(
-            service,
+            login_service,
             "verify_password",
             self._spy(
                 db,
@@ -655,7 +660,7 @@ class TestLocksAreReleasedBeforeArgon2:
         )
         found: list[str] = []
         monkeypatch.setattr(
-            service,
+            login_service,
             "hash_password",
             self._spy(
                 db,
@@ -676,7 +681,7 @@ class TestLocksAreReleasedBeforeArgon2:
         access = login_tokens(client, "alice").access
         found: list[str] = []
         monkeypatch.setattr(
-            service,
+            password_service,
             "hash_password",
             self._spy(
                 db,
@@ -701,7 +706,7 @@ class TestLocksAreReleasedBeforeArgon2:
         token = request_reset(client, captured_emails)
         found: list[str] = []
         monkeypatch.setattr(
-            service,
+            password_service,
             "hash_password",
             self._spy(
                 db,

@@ -56,4 +56,4 @@ Chosen option: "keyset pagination on one UUID column", because UUIDv7 primary ke
 
 ## More Information
 
-Code: `src/app/core/pagination.py`. How a module uses it: [modules.md](../modules.md#listing-with-pagination). Tests: `tests/unit/core/test_pagination.py`, `tests/integration/core/test_pagination.py`. Checked on 2026-12-08 against FastAPI 0.163.1 (a `RequestValidationError` raised in a dependency is rendered like FastAPI's own, with `loc` `("query", "cursor")`), Pydantic 2.14.3 (PEP 695 generic `Page[T]`, schema name `Page_<Item>_`) and SQLAlchemy 2.1.8 (`Select[M]`).
+Code: `src/app/core/pagination.py`. How a module uses it: [module-features.md](../module-features.md#listing-with-pagination). Tests: `tests/unit/core/test_pagination.py`, `tests/integration/core/test_pagination.py`. Checked on 2026-12-08 against FastAPI 0.163.1 (a `RequestValidationError` raised in a dependency is rendered like FastAPI's own, with `loc` `("query", "cursor")`), Pydantic 2.14.3 (PEP 695 generic `Page[T]`, schema name `Page_<Item>_`) and SQLAlchemy 2.1.8 (`Select[M]`).

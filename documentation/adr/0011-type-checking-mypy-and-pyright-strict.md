@@ -10,7 +10,7 @@ Resolves open decision D6.
 
 ## Context and Problem Statement
 
-Open decision D6 asked which type checker the backend uses. The review plan (`documentation/review-2026-11/README.md`) recorded the answer "D6 = mypy strict als Gate + ty advisory" on 2026-11-16 and recommended no pyright as a third gate.
+Open decision D6 asked which type checker the backend uses. The 2026-11 review plan (in the git history as of commit `0b20a46`, `documentation/review-2026-11/README.md`) recorded the answer "D6 = mypy strict als Gate + ty advisory" on 2026-11-16 and recommended no pyright as a third gate.
 
 The style pass then enabled mypy strict for `src` and `tests` (S3.1, commit `ff48984`). On 2026-11-18 the owner added pyright as a second strict gate (S3.2, commit `6d01f6d`). The reason: the owner's VS Code runs Pylance, which is pyright, in strict mode, and it reported findings that mypy did not. A change that passed `uv run mypy` could therefore still show errors in the editor.
 

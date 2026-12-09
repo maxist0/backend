@@ -46,6 +46,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import verify_password
 from app.core.config import get_settings
 from app.modules.auth import service
+from app.modules.auth.service import login as login_service
+from app.modules.auth.service import sessions as session_service
 from app.modules.users import User, crud
 from tests.helpers import (
     MAXIMUM_LOGIN_ATTEMPTS,
@@ -105,7 +107,7 @@ def rotation_gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RotationGate]:
             assert released, "rotation gate was never released"
         return await original(db, user, request, family, session_id)
 
-    monkeypatch.setattr(service, "create_session_tokens", gated)
+    monkeypatch.setattr(session_service, "create_session_tokens", gated)
     yield gate
     gate.release.set()  # never leave a request hanging if the test aborted
 
@@ -357,7 +359,7 @@ def verify_spy(monkeypatch: pytest.MonkeyPatch, db: Db) -> _LoginBurstSpy:
         return await verify_password(password, password_hash)
 
     monkeypatch.setattr(crud, "get_user_by_username", lookup)
-    monkeypatch.setattr(service, "verify_password", spy)
+    monkeypatch.setattr(login_service, "verify_password", spy)
     return state
 
 
@@ -405,6 +407,8 @@ class TestLoginBurst:
             )
             client.cookies.clear()
 
+            # The locking guess is evaluated, so the spy must have seen it.
+            assert verify_spy.wrong >= 1, (round_no, "the verify spy was not reached")
             assert verify_spy.wrong <= allowed_evaluations, (
                 round_no,
                 (
@@ -629,7 +633,7 @@ class TestAccountDisabledRefresh:
     ) -> None:
         """The denied refresh commits the revocation, audit row or not.
 
-        `_audit` is stubbed, so no audit insert is part of the commit.
+        `audit` is stubbed, so no audit insert is part of the commit.
         """
         register_ok(client, username="alice")
         t0 = login_tokens(client, "alice")
@@ -638,13 +642,14 @@ class TestAccountDisabledRefresh:
         async def _no_audit(*_args: object, **_kwargs: object) -> None:
             return None
 
-        monkeypatch.setattr("app.modules.auth.service._audit", _no_audit)
+        monkeypatch.setattr(session_service, "audit", _no_audit)
 
         r = _refresh_raw(client, t0.refresh)[0]
         client.cookies.clear()
 
         assert r.status_code == 401
         assert db.scalar("SELECT count(*) FROM sessions WHERE NOT is_revoked") == 0
+        assert audit_count(db, "session_revoked", "alice") == 0
 
     @pytest.mark.usefixtures("captured_emails")
     @pytest.mark.parametrize("disable_sql", _DISABLE.values(), ids=_DISABLE.keys())

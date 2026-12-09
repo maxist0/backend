@@ -111,4 +111,4 @@ A security review of the first implementation found the points below; the owner 
 
 ## More Information
 
-Code: `src/app/core/rate_limiting.py`, `src/app/core/cache.py` (`rate_limit_store`), the body limit in `src/app/core/middleware.py`. How a module uses it: [modules.md](../modules.md#rate-limiting-a-route). Sources: OWASP API Security Top 10 2023 (API2, API4), OWASP Authentication Cheat Sheet, NIST SP 800-63B-4 section 3.2.2, RFC 6585, RFC 9110, RFC 9457, RFC 8981. Checked on 2026-11-23 against the installed cashews 7.6.0 (`backends/redis/backend.py`, `_INCR_SLICE`), redis-py 8.1.0 and Starlette 1.10.0.
+Code: `src/app/core/rate_limiting.py`, `src/app/core/cache.py` (`rate_limit_store`), the body limit in `src/app/core/middleware.py`. How a module uses it: [module-features.md](../module-features.md#rate-limiting-a-route). Sources: OWASP API Security Top 10 2023 (API2, API4), OWASP Authentication Cheat Sheet, NIST SP 800-63B-4 section 3.2.2, RFC 6585, RFC 9110, RFC 9457, RFC 8981. Checked on 2026-11-23 against the installed cashews 7.6.0 (`backends/redis/backend.py`, `_INCR_SLICE`), redis-py 8.1.0 and Starlette 1.10.0.

@@ -76,9 +76,28 @@ src/app/modules/<name>/
   templates/        email templates (never named `base.html`; that is the core layout)
 ```
 
+`service.py` and `crud.py` may each become a package of the same name when the file grows past about 500 lines ([ADR 0018](documentation/adr/0018-service-and-crud-packages.md)); `auth` does this:
+
+```
+src/app/modules/<name>/
+  service/
+    __init__.py     re-exports the public names and lists them in `__all__`; no logic
+    _shared.py      helpers used by several flows; imports no sibling
+    login.py        one file per use case or flow (`registration.py`, `sessions.py`, ...)
+  crud/
+    __init__.py     re-exports every query function
+    sessions.py     one file per table or topic (`email_tokens.py`, `audit.py`, ...)
+```
+
+- Split the service by use case and crud by table. Keep a module either a file or a package, never both, and keep the package flat (no subfolders).
+- Callers outside the package keep `from app.modules.<name> import service` and call `service.<name>(...)`; a service file calls crud as `crud.<name>(...)` through the package.
+- A file inside the package imports from its sibling files (`from app.modules.<name>.service._shared import audit`), never from its own package `__init__`. Helpers used by several files drop the leading underscore; helpers used by one file keep it.
+- A test that monkeypatches a name patches the file that uses it (`app.modules.auth.service.login.verify_password`); patching the package only reaches callers outside it.
+- `tests/unit/core/test_module_layout.py` and `tests/unit/core/test_import_direction.py` enforce these rules.
+
 ## Adding a module
 
-Step by step with a complete example: [documentation/modules.md](documentation/modules.md). The rules:
+Step by step with a complete example: [documentation/modules.md](documentation/modules.md); pagination, rate limits and idempotent routes: [documentation/module-features.md](documentation/module-features.md). The rules:
 
 - `__init__.py` defines `module = Module(name=..., router=..., models=..., tasks=..., admin_views=...)`. `Module` is a frozen dataclass; `models`, `tasks` and `admin_views` are optional. The router carries its own `prefix` and `tags`.
 - Register it in `MODULES` in `src/app/modules/__init__.py`, after the modules it depends on. There is no auto-discovery. `create_app()` mounts every module router under `settings.API_PREFIX` (default `/api/v1`); the worker imports `module.tasks`, Alembic imports `module.models`, the admin registers `module.admin_views`.
@@ -90,8 +109,8 @@ Step by step with a complete example: [documentation/modules.md](documentation/m
 - Layering inside a module: `router → service → crud → models`. Routers never query the DB; services never build HTTP responses; crud contains no business rules. Create only the files the module needs.
 - The service owns the transaction (unit of work). crud never calls `commit()` or `rollback()`; it may `flush()` to get generated values or to raise an `IntegrityError` where the service maps it. The service ends each use case with one `await db.commit()` and enqueues tasks after it. A second commit inside a use case needs a comment saying why: writes that a following error would roll back (failed-login counters, audit rows), a row lock that must not last over Argon2 or an enqueue, batches. `get_db` never commits. A service behind a route marked `Idempotent` never ends the request's transaction with `rollback()` on its success path, because the rollback discards the request's key row: end a read transaction (before Argon2, for example) with `commit()`. A rollback right before raising an error is fine. `tests/unit/core/test_crud_transactions.py` enforces the crud rule for every module.
 - Routers are thin: validate via Pydantic, call one service function, return a typed response. Every route declares `response_model` (or a return annotation), `status_code`, `summary` and the error `responses` it can produce.
-- A list route takes `page: Pagination`, its crud function calls `paginate(...)` with the caller's filters in the statement, and it returns `Page[XResponse]` (all from `app.core`; [modules.md](documentation/modules.md#listing-with-pagination)). No offset paging, no unbounded lists.
-- Every route that creates something or has a side effect carries `Idempotent` from `app.modules.users` as the **last** entry of `dependencies`, after at least one rate limit: `dependencies=[rate_limit(...), Idempotent]` ([ADR 0014](documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md), [modules.md](documentation/modules.md#making-a-route-idempotent)). The marker checks only the account state of the bearer token's user, and a replay skips everything after it: every authorisation check that must also hold for a retry (role, permission, membership) is a route-level dependency listed before `Idempotent`. Only for routes whose answer depends on nothing but user, method, path, query and body (another credential such as an API-key header or a cookie would land in the shared route scope). A route whose answer must not reveal state commits at the same point on every success path. Never on a route whose response carries credentials (tokens, `Set-Cookie`), never on GET, and not on routes idempotent by nature (logout). The core adds the header and the idempotency errors to the route's OpenAPI; do not list them. `tests/unit/core/test_idempotency.py` checks the order for every module.
+- A list route takes `page: Pagination`, its crud function calls `paginate(...)` with the caller's filters in the statement, and it returns `Page[XResponse]` (all from `app.core`; [module-features.md](documentation/module-features.md#listing-with-pagination)). No offset paging, no unbounded lists.
+- Every route that creates something or has a side effect carries `Idempotent` from `app.modules.users` as the **last** entry of `dependencies`, after at least one rate limit: `dependencies=[rate_limit(...), Idempotent]` ([ADR 0014](documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md), [module-features.md](documentation/module-features.md#making-a-route-idempotent)). The marker checks only the account state of the bearer token's user, and a replay skips everything after it: every authorisation check that must also hold for a retry (role, permission, membership) is a route-level dependency listed before `Idempotent`. Only for routes whose answer depends on nothing but user, method, path, query and body (another credential such as an API-key header or a cookie would land in the shared route scope). A route whose answer must not reveal state commits at the same point on every success path. Never on a route whose response carries credentials (tokens, `Set-Cookie`), never on GET, and not on routes idempotent by nature (logout). The core adds the header and the idempotency errors to the route's OpenAPI; do not list them. `tests/unit/core/test_idempotency.py` checks the order for every module.
 - Dependencies use `Annotated`: `db: DbSession`, `user: CurrentUser`. Never instantiate `AsyncSession` yourself. Use `Depends(..., scope="function")` only when cleanup must happen before the response is sent.
 - Lifespan is the only startup/shutdown mechanism. No `on_event`, no work at import time.
 - No shared base classes for crud/service; keep modules explicit and standalone.
@@ -143,7 +162,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 - Auth-protected routes use `CurrentUser` (or `OptionalUser`); do not re-implement token parsing. Do not change `src/app/modules/auth/`, `src/app/modules/users/` or `src/app/core/security.py` internals unless the task is about auth.
 - Error messages must not reveal whether an account exists (see [Known issues](README.md#known-issues) for the accepted gaps).
 - Validate and bound every input (`max_length`, ranges, enums). Reject unknown fields.
-- Routes that send mail, check a secret or create accounts get a rate limit: `rate_limit(...)` on the route or `hit(...)` in the service before the lookup or the hash ([ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md), [modules.md](documentation/modules.md#rate-limiting-a-route)). A 429 must not tell more than the normal answer would, so count submitted identifiers before any lookup.
+- Routes that send mail, check a secret or create accounts get a rate limit: `rate_limit(...)` on the route or `hit(...)` in the service before the lookup or the hash ([ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md), [module-features.md](documentation/module-features.md#rate-limiting-a-route)). A 429 must not tell more than the normal answer would, so count submitted identifiers before any lookup.
 - CORS, cookies and headers are configured centrally (`create_app()` and `src/app/core/middleware.py`); do not set them per route. The client IP comes only from the ASGI scope; uvicorn's proxy headers are enabled with trusted `FORWARDED_ALLOW_IPS`.
 - Do not log request bodies, query strings, `Authorization`, cookies, emails or usernames. User context in logs is `user_id` only.
 - Log unexpected exceptions with `log_unexpected_error(logger, event, exc)` or `error_type=type(exc).__name__`, never `error=str(e)`: database error text can contain user data.

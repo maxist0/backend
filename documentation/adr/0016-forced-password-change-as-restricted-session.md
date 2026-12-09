@@ -61,4 +61,4 @@ Chosen option: "move the flag to `users`", because `CurrentUser` already loads t
 
 ## More Information
 
-Code: `src/app/modules/users/dependencies.py` (`get_current_user`, `CurrentUserAllowPasswordChange`, `idempotency_scope`, `IdempotentAllowPasswordChange`), `src/app/modules/users/errors.py`, `admin_force_password_change` in `src/app/modules/auth/service.py`. Closes known issue 16.
+Code: `src/app/modules/users/dependencies.py` (`get_current_user`, `CurrentUserAllowPasswordChange`, `idempotency_scope`, `IdempotentAllowPasswordChange`), `src/app/modules/users/errors.py`, `admin_force_password_change` in `src/app/modules/auth/service/admin_actions.py`. Closes known issue 16.

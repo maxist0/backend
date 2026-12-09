@@ -92,4 +92,4 @@ Chosen option: "PostgreSQL in the request's own transaction". The row and the bu
 
 ## More Information
 
-Code: `src/app/core/idempotency.py`, the recorder hook in `src/app/core/middleware.py`, `Idempotent` in `src/app/modules/users/dependencies.py`, migration `a575b88f3e52`. How a module uses it: [modules.md](../modules.md#making-a-route-idempotent). Contract: [api.md](../api.md#idempotency-keys). Checked on 2026-11-23 against FastAPI 0.163.1 (`routing.py` `request_response`, `dependencies/utils.py` `solve_dependencies`), Starlette 1.10.0, SQLAlchemy 2.1.8, psycopg 3.3.9 and PostgreSQL 18.7.
+Code: `src/app/core/idempotency.py`, the recorder hook in `src/app/core/middleware.py`, `Idempotent` in `src/app/modules/users/dependencies.py`, migration `a575b88f3e52`. How a module uses it: [module-features.md](../module-features.md#making-a-route-idempotent). Contract: [api.md](../api.md#idempotency-keys). Checked on 2026-11-23 against FastAPI 0.163.1 (`routing.py` `request_response`, `dependencies/utils.py` `solve_dependencies`), Starlette 1.10.0, SQLAlchemy 2.1.8, psycopg 3.3.9 and PostgreSQL 18.7.

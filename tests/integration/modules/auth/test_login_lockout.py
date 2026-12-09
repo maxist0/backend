@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from app.core.security import login_admission_limiter
-from app.modules.auth import service
+from app.modules.auth.service import login as login_service
 from tests.helpers import (
     MAXIMUM_LOGIN_ATTEMPTS,
     Db,
@@ -135,7 +135,7 @@ class TestUniformLoginRefusal:
             def _locked(*_args: object) -> bool:
                 return True
 
-            monkeypatch.setattr(service, "lock_is_active", _locked)
+            monkeypatch.setattr(login_service, "lock_is_active", _locked)
         calls: list[tuple[str, float]] = []
 
         async def wait() -> None:
@@ -145,9 +145,9 @@ class TestUniformLoginRefusal:
             calls.append(("argon2", 0))
             return False
 
-        monkeypatch.setattr(service, "wait_like_password_verify", wait)
-        monkeypatch.setattr(service, "verify_password", argon2)
-        monkeypatch.setattr(service, "equalize_password_timing", argon2)
+        monkeypatch.setattr(login_service, "wait_like_password_verify", wait)
+        monkeypatch.setattr(login_service, "verify_password", argon2)
+        monkeypatch.setattr(login_service, "equalize_password_timing", argon2)
 
         r = login(client, username="alice")
 

@@ -1,4 +1,4 @@
-"""Every module uses only the fixed file vocabulary (ADR 0008)."""
+"""Every module uses only the fixed file vocabulary (ADR 0008, ADR 0018)."""
 
 from pathlib import Path
 
@@ -19,6 +19,8 @@ ALLOWED_FILES = {
     "admin.py",
 }
 ALLOWED_DIRS = {"templates"}
+# Layers that may grow into a package of flat files behind an `__init__.py`.
+SPLITTABLE = {"service", "crud"}
 # The core's email layout; a module template with this name would shadow it.
 CORE_LAYOUT = "base.html"
 
@@ -42,10 +44,43 @@ def test_modules_use_only_the_file_vocabulary() -> None:
         for entry in module.iterdir()
         if not _ignored(entry)
         and not (entry.is_file() and entry.name in ALLOWED_FILES)
-        and not (entry.is_dir() and entry.name in ALLOWED_DIRS)
+        and not (entry.is_dir() and entry.name in ALLOWED_DIRS | SPLITTABLE)
     ]
 
     assert unexpected == []
+
+
+def test_a_layer_is_a_file_or_a_package_but_not_both() -> None:
+    both = [
+        f"{module.name}/{layer}"
+        for module in _module_dirs()
+        for layer in sorted(SPLITTABLE)
+        if (module / f"{layer}.py").exists() and (module / layer).exists()
+    ]
+
+    assert both == []
+
+
+def test_layer_packages_are_flat_python_packages() -> None:
+    packages = [
+        module / layer
+        for module in _module_dirs()
+        for layer in sorted(SPLITTABLE)
+        if (module / layer).is_dir()
+    ]
+
+    problems = [
+        f"{package.parent.name}/{package.name}: no __init__.py"
+        for package in packages
+        if not (package / "__init__.py").is_file()
+    ] + [
+        f"{package.parent.name}/{package.name}/{entry.name}"
+        for package in packages
+        for entry in package.iterdir()
+        if not _ignored(entry) and not (entry.is_file() and entry.suffix == ".py")
+    ]
+
+    assert problems == []
 
 
 def test_module_templates_are_flat_and_do_not_shadow_the_core_layout() -> None:

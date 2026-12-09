@@ -2,7 +2,7 @@
 
 A module boilerplate for REST APIs on **FastAPI**, **PostgreSQL**, **Redis** and **Python 3.14**. A stable **core** ships user accounts, authentication and sessions, background jobs, caching, structured logging, metrics and a Docker Swarm deployment. It contains **no business features**: you build an app by adding modules and you do not edit the core.
 
-> **Status (2026-11-22):** the 2026-11 cleanup is finished (core and modules, RFC 9457 errors under `/api/v1`, reliable background jobs, strict ruff, mypy and pyright, documentation). Still open: the frontend migration to the new API contract, the update of the Swarm files under `deployment/` (the deploy round), and the security and reliability items in the [Roadmap](#roadmap) and [Known issues](#known-issues). Treat `main` as a boilerplate under review, not as a release. The review and the cleanup plan are in [documentation/review-2026-11/](documentation/review-2026-11/README.md).
+> **Status (2026-11-22):** the 2026-11 cleanup is finished (core and modules, RFC 9457 errors under `/api/v1`, reliable background jobs, strict ruff, mypy and pyright, documentation). Still open: the frontend migration to the new API contract, the update of the Swarm files under `deployment/` (the deploy round), and the security and reliability items in the [Roadmap](#roadmap) and [Known issues](#known-issues). Treat `main` as a boilerplate under review, not as a release.
 
 Conventions for contributors and coding agents are in [AGENTS.md](AGENTS.md). Read it before you change code.
 
@@ -156,10 +156,10 @@ backend/
 │   ├── unit/                  # no Docker: core/, modules/<name>/
 │   └── integration/           # Testcontainers: core/, contract/, modules/<name>/, admin/
 ├── deployment/docker/         # Swarm stack, monitoring, network (git-ignored, see Deployment)
-└── documentation/             # topic pages, ADRs, review-2026-11/
+└── documentation/             # topic pages and ADRs
 ```
 
-A module uses only these file names, and only those it needs: `__init__.py`, `router.py`, `schemas.py`, `service.py`, `crud.py`, `models.py`, `dependencies.py`, `errors.py`, `tasks.py`, `admin.py` and a `templates/` folder. A unit test enforces this. The rules are in [AGENTS.md → Module layout](AGENTS.md#module-layout).
+A module uses only these file names, and only those it needs: `__init__.py`, `router.py`, `schemas.py`, `service.py`, `crud.py`, `models.py`, `dependencies.py`, `errors.py`, `tasks.py`, `admin.py` and a `templates/` folder. `service` and `crud` may also be packages, split by use case or table ([ADR 0018](documentation/adr/0018-service-and-crud-packages.md)). A unit test enforces this. The rules are in [AGENTS.md → Module layout](AGENTS.md#module-layout).
 
 ## How it fits together
 
@@ -370,6 +370,7 @@ Export `JWT_SECRET_KEY` in the shell that runs `docker stack deploy`; `docker st
 | Page | What it covers |
 |---|---|
 | [modules.md](documentation/modules.md) | How-to: add a module, with a complete example |
+| [module-features.md](documentation/module-features.md) | How-to: pagination, rate limits, idempotent routes and other features a module route can use |
 | [general-structure.md](documentation/general-structure.md) | Architecture: composition roots, lifespan, request lifecycle, topology |
 | [api.md](documentation/api.md) | Reference: routes, error format, status codes, response conventions |
 | [authentication.md](documentation/authentication.md) | Authentication design, endpoints, locks, sessions, security posture |
@@ -379,11 +380,10 @@ Export `JWT_SECRET_KEY` in the shell that runs `docker stack deploy`; `docker st
 | [development.md](documentation/development.md), [testing.md](documentation/testing.md) | Daily work and tests |
 | [environment.md](documentation/environment.md), [docker.md](documentation/docker.md) | Environments, secrets, staging, container commands |
 | [adr/](documentation/adr/README.md) | Architecture decision records |
-| [review-2026-11/](documentation/review-2026-11/README.md) | The 2026-11 review and the cleanup plan (German) |
 
 ## Roadmap
 
-This is the original implementation plan. The re-prioritised plan from the November 2026 review (phases 0 to 6) is in [documentation/review-2026-11/README.md](documentation/review-2026-11/README.md); where the two orderings differ, the review plan wins. Phases here are ordered by risk reduction per effort. Acceptance criteria are in italics.
+This Roadmap, [Known issues](#known-issues) and [Open decisions](#open-decisions) are the whole backlog. The findings of the November 2026 security and quality review that are still open are listed here; the review documents themselves are in the git history (the review plan as of commit `0b20a46`). Phases are ordered by risk reduction per effort. Acceptance criteria are in italics.
 
 ### Phase 0: Repository and tooling hygiene
 
@@ -417,6 +417,7 @@ This is the original implementation plan. The re-prioritised plan from the Novem
 - [ ] Protect `/metrics` (network policy or bearer token). Done: the `active_refresh_tokens` gauge and its `KEYS` scan are removed.
 - [ ] Request limits. Done: `MAX_REQUEST_BODY_BYTES` (413, in the request middleware), `strict_content_type` kept on. Open: a per-request timeout (proxy, deploy round).
 - [x] Pydantic request models with `extra="forbid"`; separate create, update and response schemas (OWASP API3).
+- [ ] Login CSRF: `POST /auth/*` has no `Origin` or `Sec-Fetch-Site` check (the Fetch Metadata guard in `src/app/core/admin.py` covers the admin panel only). The login takes a form-encoded body, which a cross-site form can send without a CORS preflight, and the refresh cookie is `SameSite=Strict`. Decide on a check for the cookie-setting routes; the impact has not been tested in a browser.
 - [ ] `SECURITY.md` with disclosure process and supported versions.
 - [ ] Email links to the frontend routes (frontend [task 2](../frontend/documentation/backend-contract.md#backend-task-2-email-links-to-the-frontend-routes)). Done: absolute URLs from `FRONTEND_URL` to the two paths from the settings, URL-encoded token. Open: `/en/user/…` once the user's locale is stored, and `/user/einladung?token=` with the invitation flow (task 1).
 - [ ] `POST /auth/password/forgot` (frontend [task 3](../frontend/documentation/backend-contract.md#backend-task-3-distinct-error-codes-and-a-consistent-forgot-password-answer)). Done: the answer is always 202, also when enqueueing fails and for an inactive or admin-locked account. Open: equal response times for known and unknown addresses (known issue 23, mitigated by the rate limits).
@@ -443,7 +444,7 @@ This is the original implementation plan. The re-prioritised plan from the Novem
 - [ ] Tracing: FastAPI native OpenTelemetry (`FastAPI(telemetry=...)`, 0.142+; currently switched off in `create_app()`) plus SQLAlchemy, psycopg, redis and httpx instrumentation; OTLP to Alloy and Tempo; W3C `traceparent`; `trace_id` and `span_id` in log records.
 - [ ] Logs: hash or drop client IPs per policy (IPs are still logged); `opentelemetry-instrumentation-logging`. Done: no emails, usernames or query strings in `http.access`.
 - [ ] Metrics: align with OTel HTTP semantic conventions (`http.server.request.duration`, `http.route`); add cache hit/miss, task queue depth and DB pool usage.
-- [ ] Graceful shutdown: `--timeout-graceful-shutdown`, readiness flips to 503 on SIGTERM, Swarm `stop_grace_period`.
+- [ ] Graceful shutdown: `--timeout-graceful-shutdown`, readiness flips to 503 on SIGTERM, Swarm `stop_grace_period`. The review doubted the 503 flip is possible, because uvicorn closes its listener before the lifespan shutdown runs; this has not been verified.
 - [x] Settings as an explicit dependency (`get_settings()` cached, `SettingsDep`); importing a module reads no settings and opens no connection.
 - [x] `fastapi run` / `fastapi dev` through `[tool.fastapi] entrypoint`; `run.py` is the launcher.
 - [ ] Alerting rules in Prometheus (error rate, p95 latency, pool exhaustion, brute force) and a provisioned API dashboard.
@@ -465,14 +466,16 @@ This is the original implementation plan. The re-prioritised plan from the Novem
 - [ ] CI pipeline (platform to be decided, D5): `uv lock --check`, ruff, mypy, pyright, pytest with the coverage gate, `uv audit`, gitleaks, semgrep, Docker build, Trivy and Grype, SBOM (CycloneDX) attached to the image, SLSA provenance.
 - [ ] Dependabot or Renovate for `uv.lock`, Docker base images and CI actions (pin actions by SHA).
 - [ ] Conventional Commits enforced; automated changelog and semantic version tags.
-- [ ] Mutation testing (mutmut) on `auth/service.py` nightly; Schemathesis against the OpenAPI schema.
+- [ ] Mutation testing (mutmut) on `auth/service/` nightly; Schemathesis against the OpenAPI schema.
 
 ### Phase 6: Deployment hardening
 
-- [ ] Dockerfile: `COPY --from=ghcr.io/astral-sh/uv:<pinned>`, cache mounts, `UV_COMPILE_BYTECODE=1`, digest-pinned `python:3.14-slim`, `tini` or exec-form start, read-only root file system with `tmpfs`, healthcheck without external dependencies.
+- [ ] Dockerfile: `COPY --from=ghcr.io/astral-sh/uv:<pinned>`, cache mounts, `UV_COMPILE_BYTECODE=1`, digest-pinned `python:3.14-slim`, `tini` or exec-form start, read-only root file system with `tmpfs`, healthcheck without external dependencies. The image uses `psycopg[binary]` (`pyproject.toml`); the psycopg docs call the locally built `psycopg[c]` "the preferred way" for a production site (checked 2026-12-09), which needs build tools in the builder stage.
 - [ ] Rate-limit infrastructure (security review 2026-11-23): a separate Redis instance for the rate-limit counters, so neither eviction nor a full cache resets them (the broker's Redis stays `noeviction`); alerts on Redis `used_memory` and on `rate_limit_fail_open_total`; Traefik's `ipStrategy.ipv6Subnet` for its own per-address limit; a pinned Redis image (the stack uses the unpinned `redis:7-alpine`; according to the review the May 2026 server CVEs are fixed in 7.4.9, and `compose.dev.yaml` pins 7.4.12).
 - [ ] Swarm stack: Docker secrets for all credentials, `migrate` with a restart policy that retries a failed run a few times (`condition: on-failure` with a `max_attempts`; a migration gives up after a 5 s lock wait, and each revision commits on its own, so a retry continues where it stopped), Traefik with TLS, HTTP to HTTPS redirect, rate-limit middleware, no public `/docs`, `/openapi.json`, `/metrics`, `/admin`, `/health/ready`; resource limits reviewed; `stop_grace_period`; Postgres 18.
-- [ ] Monitoring stack: pinned image tags, Grafana admin password from a secret, cAdvisor without `privileged` where possible, Prometheus scraping Swarm service DNS instead of `host.docker.internal`.
+- [ ] Swarm stack, credentials and images (checked in `deployment/docker/api/docker-compose.yml` on 2026-12-09): `DB_PASSWORD:-postgres` and `REDIS_PASSWORD:-redispw` have public fallbacks, so use `:?` as for `JWT_SECRET_KEY`; `Settings` reads no `secrets_dir` or `*_FILE` values, so Docker secrets need a loader first; with `ADMIN_ENABLED=true` the stack needs `ADMIN_*` with `:?`; the `api` service still sets `DEBUG` and `REDIS_URL`, which `Settings` no longer has (`extra="ignore"` hides them); `api:latest` and the `taskiq-dashboard:latest` image are unpinned. Decide whether `deployment/` is tracked in git: it is ignored, so none of these fixes is versioned.
+- [ ] Swarm stack, routing and network: Traefik is v2.11 with `/var/run/docker.sock` mounted read-only, so move to Traefik v3 behind a Docker socket proxy; the routers use the plain-HTTP entrypoint `web`; the `/taskiq` dashboard is routed publicly; the worker's metrics port 9000 is published; the `internal` overlay is neither `internal: true` (decide: it blocks outbound SMTP) nor `encrypted`; GZip and HSTS belong in Traefik middlewares; `/metrics` and `/health/ready` must not be public (known issue 19).
+- [ ] Monitoring stack: pinned image tags, Grafana admin password from a secret, cAdvisor without `privileged` where possible, Prometheus scraping Swarm service DNS instead of `host.docker.internal`; the `api` job's `metrics_path: '/metrics/'` in `prometheus.yml` must become `/metrics` (the app serves the exact path).
 - [ ] Kubernetes manifests or a Helm chart as an optional second target (probes, PDB, HPA).
 
 ### Phase 7: Documentation and compliance
@@ -480,12 +483,13 @@ This is the original implementation plan. The re-prioritised plan from the Novem
 - [x] `documentation/*.md` match the code (2026-11 cleanup, step S3).
 - [ ] `CHANGELOG.md`, `CODEOWNERS`, `CONTRIBUTING.md`, `LICENSE` (D8).
 - [ ] Compliance appendix: EU Cyber Resilience Act (SBOM, vulnerability handling, 24 h and 72 h reporting duties active since 2026-09-11), NIS2 supply-chain clauses, ISO 27001:2022 controls A.8.15, 8.16, 8.25, 8.28, 8.29, GDPR log retention policy.
+- [ ] Audit log retention and personal data: `auth.cleanup` never touches `auth_audit_log`, whose rows hold the client IP address and the user agent and are kept without end; there is no account deletion flow. Decide the retention (the review proposed 365 days, configurable) and whether to store client IPs in full or truncated, then add the cleanup and the erasure path (see known issue 37 for the idempotency rows).
 - [ ] Record of processing activities (GDPR Art. 30): list `idempotency_keys` as a processing of personal data (stored `UserResponse` bodies of registrations and profile changes, user ids as scope; retention `IDEMPOTENCY_RETENTION_HOURS`, 24 h, deleted within the next hour) and state there how long database backups keep these rows ([database.md](documentation/database.md#schema-idempotency_keys-core)).
 - [ ] Load test baseline (k6) and documented SLOs.
 
 ## Known issues
 
-The numbers are stable: other documents and ADRs refer to them. Closed issues stay in the list. The authoritative backlog, including findings that are not listed here, is [documentation/review-2026-11/README.md](documentation/review-2026-11/README.md). The Roadmap phase or round of each open issue is in brackets.
+The numbers are stable: other documents and ADRs refer to them. Closed issues stay in the list. The Roadmap phase or round of each open issue is in brackets.
 
 **Closed**
 
@@ -529,6 +533,11 @@ The numbers are stable: other documents and ADRs refer to them. Closed issues st
 35. **Accepted (owner decision 2026-11-23):** a request with an `Idempotency-Key` that commits early (a password confirmation, for example) and then runs longer than 60 s before its response is stored is answered 409 `idempotency_outcome_unknown` to a retry, although it may still finish. No built-in route runs that long; there is no app-level request timeout yet (Roadmap Phase 1, request limits). [D9]
 36. A route that serves signed-in and anonymous callers alike (`OptionalUser`) scopes an idempotency key by user when the request carries a valid access token and by route when it does not. A retry whose token expired in between therefore runs again. No built-in route is affected: the marked routes either require a token or are called without one. [D9]
 37. Stored idempotent responses can hold personal data (the `UserResponse` of a registration or a profile change) and are deleted only by the hourly `maintenance.idempotency_cleanup`; while no scheduler runs, they stay longer than `IDEMPOTENCY_RETENTION_HOURS`, like the sessions and email tokens of `auth.cleanup`. An account deletion flow (not built yet) must delete the user's rows (`scope = 'user:<id>'`). [D9, Phase 7]
+38. A login holds one pooled database connection while it waits for the admission limiter (`PASSWORD_HASH_CONCURRENCY`) and during the Argon2 verify: the username lookup starts the transaction, and `authenticate_user` commits only after a failure or a cleared lock. A burst of logins from many addresses can therefore use up the pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`, per process) and make other requests wait for `DB_POOL_TIMEOUT`. The rate limits and the admission limiter bound the burst, but do not remove the cause. [Phase 4]
+39. `PATCH /users/me` cannot clear `display_name`: an omitted field and an explicit `null` both keep the current value (`update_profile` ignores `None`). Telling them apart needs `model_fields_set` and is a contract change. [Phase 2]
+40. **Accepted for now:** `UserResponse` carries placeholder values (`roles=["test"]`, `permissions=["posts:create", "posts:read"]`, a fixed `preferences` object and an empty `profile_picture_url`), and the three `/auth/2fa/*` routes answer 501. They stay until the authorisation model is decided (D3); do not build on them.
+41. **Accepted in the 2026-11 cleanup:** the admin user list keeps sqladmin's export on, which writes the list columns (username, email address, display name) of every user. Only a signed-in admin can use it. [D2]
+42. An email address with non-ASCII characters in the local part or the domain passes validation (`EmailStr` uses `email-validator` with SMTPUTF8 allowed, checked with pydantic on 2026-12-09). Whether the SMTP server and `fastapi-mail` deliver to such an address is untested. [Phase 1]
 
 ## Open decisions
 
@@ -537,8 +546,8 @@ Decisions deliberately deferred. A decision that is taken gets an ADR, and its r
 | # | Topic | Options | Current lean |
 |---|---|---|---|
 | D1 | Error response format | keep the `success/data/error/metadata` envelope, or RFC 9457 `application/problem+json` | **Decided 2026-11-16:** RFC 9457 for errors, plain typed responses for success, API under `/api/v1`. See [ADR 0002](documentation/adr/0002-rfc9457-errors-plain-responses-api-v1.md) (implemented) |
-| D2 | Admin panel | keep `sqladmin` and harden it, or remove it from the boilerplate | keep, off by default outside `dev` |
-| D3 | Authorization model | generic RBAC/permissions tables in the boilerplate, or leave `roles`/`permissions` placeholders | add RBAC as its own phase |
+| D2 | Admin panel | keep `sqladmin` and harden it, or remove it from the boilerplate | keep, off by default outside `dev`; the review added: never route it publicly, give admins their own accounts through RBAC (D3) instead of one shared login, and remove the panel if that is too much work |
+| D3 | Authorization model | generic RBAC/permissions tables in the boilerplate, or leave `roles`/`permissions` placeholders | add RBAC as its own phase; the review sketched four tables, a `require_permissions` dependency that denies by default, and no permissions in the JWT without a permission version |
 | D4 | Rate limiting placement | in-app (`limits` + Redis) plus Traefik, or gateway only | **Decided 2026-11-23:** in the app, a core helper on cashews' Redis primitives (no `limits`), fail-open, keys as HMACs; Traefik's coarse per-address limit in the deploy round. See [ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md) (implemented) |
 | D5 | CI platform | GitHub Actions, GitLab CI, other | undecided |
 | D6 | Type checker | mypy strict as the gate with `ty` advisory, or pyright | **Decided 2026-11-22:** mypy strict and pyright strict are both gates, `ty` is informational. See [ADR 0011](documentation/adr/0011-type-checking-mypy-and-pyright-strict.md) |

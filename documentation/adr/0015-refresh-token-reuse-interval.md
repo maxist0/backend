@@ -63,4 +63,4 @@ Chosen option: "a reuse interval, once", because it covers the lost answer and k
 
 ## More Information
 
-Code: `refresh_session`, `_tolerate_reuse` in `src/app/modules/auth/service.py`; `rotate_session`, `supersede_successor` in `src/app/modules/auth/crud.py`; migration `9aa625ed85af`. Sources: RFC 9700 section 4.14.2 (checked 2026-12-07); Auth0, "Configure Refresh Token Rotation" (rotation overlap period, checked 2026-12-07).
+Code: `refresh_session`, `_tolerate_reuse` in `src/app/modules/auth/service/sessions.py`; `rotate_session`, `supersede_successor` in `src/app/modules/auth/crud/sessions.py`; migration `9aa625ed85af`. Sources: RFC 9700 section 4.14.2 (checked 2026-12-07); Auth0, "Configure Refresh Token Rotation" (rotation overlap period, checked 2026-12-07).
