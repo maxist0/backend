@@ -39,6 +39,8 @@ from app.core import Base, Module
 from app.core.config import Settings, get_settings
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+# The application roles, created like in the dev container (database.md#roles).
+ROLES_SQL = BACKEND_DIR / "dev" / "postgres-init" / "10-roles.sql"
 
 # Same pins as compose.dev.yaml (tests/unit/core/test_dev_compose_parity.py
 # fails when they drift): same major as production.

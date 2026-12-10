@@ -26,6 +26,7 @@ from app.core.config import Settings
 from app.core.logging import get_logger
 
 __all__ = [
+    "MIGRATION_LOCK_KEY",
     "NAMING_CONVENTION",
     "Base",
     "CreatedAt",
@@ -44,6 +45,11 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
+
+# The session-level advisory lock that Alembic holds while it migrates, so
+# two `migrate` runs never overlap (alembic/env.py). Any fixed bigint works;
+# this one spells "migrate" in ASCII.
+MIGRATION_LOCK_KEY = 0x6D69_6772_6174_65
 
 
 def utcnow() -> datetime:

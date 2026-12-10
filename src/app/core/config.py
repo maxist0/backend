@@ -150,8 +150,9 @@ class Settings(BaseSettings):
     # Required, never defaulted: no silent fallback to dev.
     ENVIRONMENT: Environment
 
-    # Database (psycopg 3; postgresql:// and postgres:// are normalised)
-    DATABASE_URL: str = "postgresql+psycopg://postgres:postgres@localhost:5432/api"
+    # Database (psycopg 3; postgresql:// and postgres:// are normalised). The
+    # application role `app_rw`: no DDL; Alembic uses MIGRATION_DATABASE_URL.
+    DATABASE_URL: str = "postgresql+psycopg://app_rw:app_rw@localhost:5432/api"
     # Seconds to establish one connection (psycopg's own default is 130).
     # libpq treats values below 2 as 2.
     DB_CONNECT_TIMEOUT: int = Field(default=10, ge=2)
@@ -505,41 +506,59 @@ def environment_from_os() -> Environment:
         ) from None
 
 
+# Alembic connects as the schema owner; the application as a role without DDL
+# rights (documentation/database.md#roles). Without the first, the second.
+_MIGRATION_URL_NAMES = ("MIGRATION_DATABASE_URL", "DATABASE_URL")
+
+
+def _variable(name: str, *, secrets_dir: Path, local_env_file: Path) -> tuple[str, str]:
+    """One variable from the environment, `.env.local` (dev) or a Docker secret."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value, "environment"
+    is_dev = os.environ.get(_ENVIRONMENT_VARIABLE, "").strip() == Environment.DEV.value
+    if is_dev and local_env_file.is_file():
+        value = (dotenv_values(local_env_file).get(name) or "").strip()
+        if value:
+            return value, local_env_file.name
+    secret = secrets_dir / name
+    if secret.is_file():
+        return secret.read_text(encoding="utf-8").strip(), "secret"
+    return "", ""
+
+
 def migration_database_url(
     *, secrets_dir: Path = SECRETS_DIR, local_env_file: Path = LOCAL_ENV_FILE
 ) -> tuple[str, str]:
-    """Resolve `DATABASE_URL` for Alembic without building `Settings`.
+    """Resolve the URL Alembic migrates with, without building `Settings`.
 
-    The order is the one of the settings: the environment variable, then
-    `.env.local` (with `ENVIRONMENT=dev` only), then the Docker secret.
+    `MIGRATION_DATABASE_URL` (the schema owner) wins over `DATABASE_URL`.
+    Each comes from the environment variable, then `.env.local` (with
+    `ENVIRONMENT=dev` only), then the Docker secret, the order of the settings.
 
     Args:
         secrets_dir: Directory of the Docker secrets.
         local_env_file: The dev-only dotenv file.
 
     Returns:
-        The normalised URL and its source: `environment`, the file name of
-        `.env.local`, or `secret`.
+        The normalised URL and where it came from, for example
+        `MIGRATION_DATABASE_URL from .env.local`.
 
     Raises:
-        ConfigurationError: No source sets `DATABASE_URL`.
+        ConfigurationError: Neither variable is set.
         ValueError: The URL names another driver than psycopg.
     """
-    name = "DATABASE_URL"
-    url, source = os.environ.get(name, "").strip(), "environment"
-    is_dev = os.environ.get(_ENVIRONMENT_VARIABLE, "").strip() == Environment.DEV.value
-    if not url and is_dev and local_env_file.is_file():
-        url = (dotenv_values(local_env_file).get(name) or "").strip()
-        source = local_env_file.name
-    if not url and (secrets_dir / name).is_file():
-        url = (secrets_dir / name).read_text(encoding="utf-8").strip()
-        source = "secret"
-    if not url:
-        raise ConfigurationError(
-            f"{name} is not set. Export it, provide it as a Docker secret in "
-            f"{secrets_dir}, or set ENVIRONMENT=dev to read it from .env.local."
+    for name in _MIGRATION_URL_NAMES:
+        url, source = _variable(
+            name, secrets_dir=secrets_dir, local_env_file=local_env_file
         )
-    return normalize_database_url(url), source
+        if url:
+            return normalize_database_url(url), f"{name} from {source}"
+    raise ConfigurationError(
+        "MIGRATION_DATABASE_URL and DATABASE_URL are not set. Export one, "
+        f"provide it as a Docker secret in {secrets_dir}, or set ENVIRONMENT=dev "
+        "to read it from .env.local."
+    )
 
 
 class _DevSettings(Settings):

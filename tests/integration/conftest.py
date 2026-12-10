@@ -35,6 +35,7 @@ from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.engine import make_url
 from taskiq import InMemoryBroker
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
@@ -47,6 +48,7 @@ from tests.helpers import (
     BACKEND_DIR,
     POSTGRES_IMAGE,
     REDIS_IMAGE,
+    ROLES_SQL,
     CapturedEmails,
     CapturingMailer,
     Db,
@@ -56,7 +58,7 @@ from tests.helpers import (
 
 @pytest.fixture(scope="session")
 def postgres_container() -> Iterator[PostgresContainer]:
-    """The session's PostgreSQL container."""
+    """The session's PostgreSQL container, with the application roles."""
     # driver="psycopg": the URL is postgresql+psycopg://, the app's only driver
     # (Settings refuse the testcontainers default +psycopg2).
     # Fixed names make the containers easy to find in `docker ps`; a second
@@ -64,7 +66,29 @@ def postgres_container() -> Iterator[PostgresContainer]:
     with PostgresContainer(POSTGRES_IMAGE, driver="psycopg").with_name(
         "testing-postgres"
     ) as container:
+        # The script the dev container runs on its first start, as the
+        # container's superuser.
+        # Through the driver without parameters, like psql: psycopg would read
+        # the script's `%I` (format()) as a placeholder otherwise.
+        superuser = create_engine(container.get_connection_url())
+        connection = superuser.raw_connection()
+        try:
+            connection.cursor().execute(ROLES_SQL.read_text(encoding="utf-8"))
+            # Tests only: the `db` helper (as the owner) watches the app's
+            # backends wait for locks in pg_stat_activity, whose wait columns
+            # are hidden from other roles without this monitoring role.
+            connection.cursor().execute("GRANT pg_read_all_stats TO app_owner")
+            connection.commit()
+        finally:
+            connection.close()
+            superuser.dispose()
         yield container
+
+
+def role_url(container: PostgresContainer, role: str) -> str:
+    """The container's database URL for one of the application roles."""
+    url = make_url(container.get_connection_url()).set(username=role, password=role)
+    return url.render_as_string(hide_password=False)
 
 
 @pytest.fixture(scope="session")
@@ -86,7 +110,9 @@ def test_environment(
     """
     redis_port = redis_container.get_exposed_port(6379)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("DATABASE_URL", postgres_container.get_connection_url())
+        # Like a deployment: the app without DDL rights, Alembic as the owner.
+        mp.setenv("DATABASE_URL", role_url(postgres_container, "app_rw"))
+        mp.setenv("MIGRATION_DATABASE_URL", role_url(postgres_container, "app_owner"))
         mp.setenv("CACHE_HOST", "localhost")
         mp.setenv("CACHE_PORT", str(redis_port))
         mp.setenv("CACHE_DB", "0")
@@ -101,12 +127,38 @@ def test_environment(
 
 @pytest.fixture(scope="session")
 def sync_engine(test_environment: Settings) -> Iterator[Engine]:
-    """One sync psycopg 3 engine for fixtures and assertions.
+    """One sync psycopg 3 engine for fixtures and assertions, as the owner.
 
-    It never shares connections with the app's async engine, which lives on
-    the TestClient's event loop.
+    The owner may truncate every table (`clean_db`) and change any row a test
+    prepares; the app's role may not. It never shares connections with the
+    app's async engine, which lives on the TestClient's event loop.
     """
-    engine = create_engine(test_environment.DATABASE_URL, pool_pre_ping=True)
+    owner = make_url(test_environment.DATABASE_URL).set(
+        username="app_owner", password="app_owner"
+    )
+    engine = create_engine(owner, pool_pre_ping=True)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def superuser_engine(postgres_container: PostgresContainer) -> Iterator[Engine]:
+    """The container's superuser, for what no application role may do."""
+    engine = create_engine(
+        postgres_container.get_connection_url(), isolation_level="AUTOCOMMIT"
+    )
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def rw_engine(test_environment: Settings) -> Iterator[Engine]:
+    """A sync engine as the application role, for tests of its privileges."""
+    engine = create_engine(test_environment.DATABASE_URL)
     try:
         yield engine
     finally:
@@ -126,7 +178,7 @@ def migrated_db(sync_engine: Engine) -> str:
     # `upgrade` needs only the script location from the ini.
     cfg = Config()
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    # alembic/env.py reads DATABASE_URL from the environment.
+    # alembic/env.py reads MIGRATION_DATABASE_URL from the environment.
     command.upgrade(cfg, "head")
 
     # Like a process start: code tested outside a lifespan logs through the

@@ -17,6 +17,28 @@ The versions are in `uv.lock`.
 
 `DATABASE_URL` and the pool settings are in [README → Configuration](../README.md#configuration). `postgresql://` and `postgres://` are rewritten to `postgresql+psycopg://`; any other driver stops startup with a message that names the scheme, never the URL.
 
+### Roles
+
+The application never connects as the schema owner. Three login roles separate the rights:
+
+| Role | Used by | Rights |
+|---|---|---|
+| `app_owner` | Alembic (`MIGRATION_DATABASE_URL`) | owns the database, the schema `public` and every table; runs the DDL |
+| `app_rw` | API, worker, later the relay and the CLI (`DATABASE_URL`) | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on every table, `USAGE` on sequences; only `SELECT` on `alembic_version`; no `TRUNCATE`, no DDL. `statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s |
+| `app_ro` | read-only tools | `SELECT` on every table; `default_transaction_read_only`, `statement_timeout` 60 s |
+
+Roles belong to the cluster, not to one database, so Alembic does not create them:
+
+- `dev/postgres-init/10-roles.sql` creates them, makes `app_owner` the owner of the database and of `public`, and sets the timeouts. It runs as a superuser and can run again.
+- The dev container runs it on its first start. A volume from before the roles needs `docker compose -f compose.dev.yaml down -v` once.
+- A native install runs it by hand: `psql -U postgres -d api -f dev/postgres-init/10-roles.sql`. Tables that the old superuser setup created still belong to `postgres`, so drop and recreate the database first ([Inspecting the dev database](#inspecting-the-dev-database)).
+- The integration tests run it in their container.
+- A deployment creates the roles with its own passwords ([Roadmap I1](roadmap.md#i1-infrastructure-repository-and-provisioning)).
+
+The revision `grant_app_roles` grants on the existing tables and sets the owner's default privileges, so a table of a later revision needs no `GRANT` of its own. A revision that must deny `app_rw` something (the audit table, M0.4) revokes it explicitly.
+
+The timeouts are the app-side bound of a request: a stuck query or a transaction left open cannot hold a pooled connection, and the row locks it holds, for longer. A batch task that needs more sets `SET LOCAL statement_timeout` in its own transaction.
+
 Pool values are **per process**. Every API process and every taskiq worker process opens its own pool of `DB_POOL_SIZE` plus up to `DB_MAX_OVERFLOW` connections, so PostgreSQL's `max_connections` must cover all of them. Up to `(API processes + worker processes) × (DB_POOL_SIZE + DB_MAX_OVERFLOW)` connections can be open at once.
 
 ## Engine and sessions
@@ -195,6 +217,7 @@ The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-k
 | `a575b88f3e52` | add `idempotency_keys` (a new table; no lock on existing tables) |
 | `668c82d91fef` | move `password_credentials.must_change` to `users.password_change_required` (constant default, no table rewrite; data copied both ways; ACCESS EXCLUSIVE on `users` and `password_credentials` until the revision commits) |
 | `9aa625ed85af` | add `sessions.replaced_by_id` (nullable) and the audit event `refresh_reuse_tolerated` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade turns `superseded` back into `rotated` |
+| `4e1f5d3a3e49` | grant `app_rw` and `app_ro` access to the existing tables and, as default privileges, to every later one ([Roles](#roles)); needs the roles |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 
@@ -204,10 +227,11 @@ docker compose -f compose.dev.yaml up -d --wait
 ENVIRONMENT=dev uv run alembic upgrade head
 ```
 
-Against a natively installed PostgreSQL (for example the Windows service `postgresql-x64-18`) there is no volume to delete: drop and recreate the database instead. This deletes all its data. Adjust the database name to your `DATABASE_URL`:
+Against a natively installed PostgreSQL (for example the Windows service `postgresql-x64-18`) there is no volume to delete: drop and recreate the database instead, then create the [roles](#roles). This deletes all its data. Adjust the database name to your `DATABASE_URL`, and take `DATABASE_URL` and `MIGRATION_DATABASE_URL` for `.env.local` from the `.env` template:
 
 ```bash
 psql -U postgres -h localhost -d postgres -c "DROP DATABASE api WITH (FORCE);" -c "CREATE DATABASE api;"
+psql -U postgres -h localhost -d api -f dev/postgres-init/10-roles.sql
 ENVIRONMENT=dev uv run alembic upgrade head
 ```
 
@@ -215,7 +239,7 @@ From now on applied migrations are never edited (see [Migrations](#migrations)).
 
 ## Migrations
 
-Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table of every registered module. It reads `DATABASE_URL` and builds no application settings, so a migration job needs no application secrets. The URL comes from the environment variable, then, with `ENVIRONMENT=dev` only, from `.env.local`, then from the Docker secret `/run/secrets/DATABASE_URL` (`migration_database_url` in `app.core.config`). Without `ENVIRONMENT=dev` the file is never read.
+Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table of every registered module. It connects with `MIGRATION_DATABASE_URL`, the schema owner `app_owner` ([Roles](#roles)), or with `DATABASE_URL` when that is not set, and builds no application settings, so a migration job needs no application secrets. Each variable comes from the environment, then, with `ENVIRONMENT=dev` only, from `.env.local`, then from the Docker secret in `/run/secrets` (`migration_database_url` in `app.core.config`). Without `ENVIRONMENT=dev` the file is never read. The log line `Using ... (MIGRATION_DATABASE_URL from .env.local)` names the variable and its source.
 
 | Task | Command |
 |---|---|
@@ -225,7 +249,7 @@ Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table o
 | Show the current revision | `uv run alembic current` |
 | Compare models and database | `uv run alembic check` |
 
-Each command needs `DATABASE_URL` in the environment, as a Docker secret, or `ENVIRONMENT=dev` and a `.env.local` that defines it.
+Each command needs `MIGRATION_DATABASE_URL` (or `DATABASE_URL`) in the environment, as a Docker secret, or `ENVIRONMENT=dev` and a `.env.local` that defines it. As `app_rw` a migration fails with "permission denied": the application role has no DDL rights.
 
 - File names follow `alembic.ini`: `YYYYMMDD_HHMM_<revision>_<slug>.py`, timestamps in UTC.
 - After writing a revision, the post-write hooks in `alembic.ini` run ruff `--fix` and `ruff format` on it. Read the file anyway: autogenerate is a draft.
@@ -234,7 +258,8 @@ Each command needs `DATABASE_URL` in the environment, as a Docker secret, or `EN
 - Constraint names come from the naming convention. Autogenerate writes them with `op.f(...)`; keep them spelled out, so replaying a revision never depends on the convention. Write a `value_enum` column as `sa.String(length=64)` plus an explicit `sa.CheckConstraint(..., name=op.f("ck_<table>_<name>"))`, as the baseline does.
 - `uv run pytest tests/integration/core/test_migrations.py` runs every revision up, down to base and up again in a throwaway database, then `alembic check`, and compares the enum CHECK constraints with the models.
 - Each revision runs in its own transaction (`transaction_per_migration` in `env.py`), so its locks end when it commits, not at the end of the whole run. The migration connection sets `lock_timeout` to 5 s, and a revision that changes existing tables starts with `SET LOCAL lock_timeout = '5s'`: a migration that waits behind a long request gives up instead of making every request queue behind it. The run then stops at the last committed revision; run it again. Take the locks of a revision in the application's order (`users` before `sessions` before `password_credentials`), with `LOCK TABLE` first where a revision touches several tables.
-- Apply migrations to your local database only. The Swarm stack has a one-shot `migrate` service that runs `alembic upgrade head`; the application never migrates at startup. Because of the lock timeout that service needs a restart policy that retries a failed run (deploy round).
+- A run holds the session-level advisory lock `MIGRATION_LOCK_KEY` (`app.core.database`) from start to end, on its own direct connection (never through PgBouncer, which does not keep session locks). A second run started in parallel waits up to 10 minutes for it, then finds nothing left to do. `lock_timeout` also bounds an advisory-lock wait, so `env.py` raises it to 10 minutes for that one statement (`tests/integration/core/test_migrations.py` proves both).
+- Apply migrations to your local database only. The Swarm stack has a one-shot `migrate` service that runs `alembic upgrade head`; the application never migrates at startup. Because of the lock timeout that service needs a restart policy that retries a failed run (deploy round); the migration lock makes a retry safe.
 
 ## Inspecting the dev database
 

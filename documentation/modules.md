@@ -620,7 +620,7 @@ Start the local database, apply the existing migrations, let Alembic compare the
 
 ```bash
 docker compose -f compose.dev.yaml up -d --wait
-export DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/api   # PowerShell: $env:DATABASE_URL = "..."
+export MIGRATION_DATABASE_URL=postgresql+psycopg://app_owner:app_owner@localhost:5432/api   # PowerShell: $env:MIGRATION_DATABASE_URL = "..."
 uv run alembic upgrade head
 uv run alembic revision --autogenerate -m "add_notes"
 uv run alembic upgrade head
@@ -629,7 +629,7 @@ uv run alembic upgrade head
 uv run alembic check
 ```
 
-`ENVIRONMENT=dev` in place of the `export` reads `DATABASE_URL` from `.env.local` ([README → Quick start](../README.md#quick-start)). Apply migrations to your local database only. The post-write hooks in `alembic.ini` run ruff `--fix` and `ruff format` on the new file, so it already follows the house style. Read it anyway: autogenerate misses some changes (renamed columns, data migrations, server defaults you want, the values of a `value_enum` CHECK constraint) and its output is a draft. The constraint names come from the naming convention and are written out with `op.f(...)`. The revision id and the date differ on your machine. The result for the example:
+`ENVIRONMENT=dev` in place of the `export` reads `MIGRATION_DATABASE_URL` from `.env.local` ([README → Quick start](../README.md#quick-start)). The new table needs no `GRANT`: the owner's default privileges give `app_rw` access ([database.md → Roles](database.md#roles)). Apply migrations to your local database only. The post-write hooks in `alembic.ini` run ruff `--fix` and `ruff format` on the new file, so it already follows the house style. Read it anyway: autogenerate misses some changes (renamed columns, data migrations, server defaults you want, the values of a `value_enum` CHECK constraint) and its output is a draft. The constraint names come from the naming convention and are written out with `op.f(...)`. The revision id and the date differ on your machine. The result for the example:
 
 `alembic/versions/20261122_1923_a79585c2bce8_add_notes.py`:
 

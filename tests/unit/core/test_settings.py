@@ -180,6 +180,11 @@ class TestMigrationDatabaseUrl:
     _FROM_FILE = "postgresql://file:pw@db/api"
     _FROM_SECRET = "postgresql://secret:pw@db/api"
 
+    @pytest.fixture(autouse=True)
+    def _no_owner_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The integration harness may have set it for the session."""
+        monkeypatch.delenv("MIGRATION_DATABASE_URL", raising=False)
+
     @pytest.fixture
     def env_local(self, tmp_path: Path) -> Path:
         path = tmp_path / ".env.local"
@@ -205,7 +210,10 @@ class TestMigrationDatabaseUrl:
             secrets_dir=secrets_dir, local_env_file=env_local
         )
 
-        assert (url, source) == ("postgresql+psycopg://env:pw@db/api", "environment")
+        assert (url, source) == (
+            "postgresql+psycopg://env:pw@db/api",
+            "DATABASE_URL from environment",
+        )
 
     def test_env_local_comes_next_in_dev(
         self, monkeypatch: pytest.MonkeyPatch, env_local: Path, secrets_dir: Path
@@ -217,7 +225,10 @@ class TestMigrationDatabaseUrl:
             secrets_dir=secrets_dir, local_env_file=env_local
         )
 
-        assert (url, source) == ("postgresql+psycopg://file:pw@db/api", ".env.local")
+        assert (url, source) == (
+            "postgresql+psycopg://file:pw@db/api",
+            "DATABASE_URL from .env.local",
+        )
 
     def test_env_local_is_ignored_outside_dev(
         self, monkeypatch: pytest.MonkeyPatch, env_local: Path, secrets_dir: Path
@@ -229,14 +240,36 @@ class TestMigrationDatabaseUrl:
             secrets_dir=secrets_dir, local_env_file=env_local
         )
 
-        assert (url, source) == ("postgresql+psycopg://secret:pw@db/api", "secret")
+        assert (url, source) == (
+            "postgresql+psycopg://secret:pw@db/api",
+            "DATABASE_URL from secret",
+        )
+
+    def test_the_owner_url_wins_from_any_source(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, secrets_dir: Path
+    ) -> None:
+        """The app's own URL in the environment does not beat the owner's file."""
+        (secrets_dir / "MIGRATION_DATABASE_URL").write_text(
+            "postgresql://owner:pw@db/api", encoding="utf-8"
+        )
+        monkeypatch.setenv("ENVIRONMENT", "prod")
+        monkeypatch.setenv("DATABASE_URL", self._FROM_ENV)
+
+        url, source = migration_database_url(
+            secrets_dir=secrets_dir, local_env_file=tmp_path / ".env.local"
+        )
+
+        assert (url, source) == (
+            "postgresql+psycopg://owner:pw@db/api",
+            "MIGRATION_DATABASE_URL from secret",
+        )
 
     def test_nothing_set_is_refused_without_the_url(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         monkeypatch.delenv("DATABASE_URL")
 
-        with pytest.raises(ConfigurationError, match="DATABASE_URL is not set"):
+        with pytest.raises(ConfigurationError, match="DATABASE_URL are not set"):
             migration_database_url(
                 secrets_dir=tmp_path / "missing",
                 local_env_file=tmp_path / ".env.local",

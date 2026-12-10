@@ -27,7 +27,7 @@ A **module boilerplate** on FastAPI: async SQLAlchemy 2 on PostgreSQL 18, Redis 
 ```bash
 uv python install 3.14 && uv sync          # install (creates .venv with dev group)
 docker compose -f compose.dev.yaml up -d --wait   # local Postgres and Redis
-uv run alembic upgrade head                 # migrate local DB (reads .env.local with ENVIRONMENT=dev, else DATABASE_URL)
+uv run alembic upgrade head                 # migrate local DB as the owner (MIGRATION_DATABASE_URL; .env.local with ENVIRONMENT=dev)
 uv run python run.py dev                    # API on :8000 + taskiq worker + scheduler, reads .env.local
 uv run ruff check src tests run.py alembic   # lint (ruff pinned in the lint group)
 uv run ruff format src tests run.py alembic  # format; explicit paths, ruff would also format Markdown code blocks
@@ -177,6 +177,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 - Avoid lazy loads in async code: use `selectinload`/`joinedload` or `await session.refresh(obj, [...])`.
 - `expire_on_commit=False` is set; still re-read objects you need after a commit if another transaction may have changed them.
 - Model change → autogenerate → read the generated file, fix types and names, add indexes → `uv run alembic upgrade head` locally only. Downgrade must work. Prefer expand/contract for data migrations.
+- The application connects as `app_rw` (no DDL, no `TRUNCATE`, statement and idle-transaction timeouts); Alembic connects as the owner `app_owner` ([database.md → Roles](documentation/database.md#roles)). A new table needs no `GRANT`: default privileges cover it. A table the application must not change or delete rows of gets an explicit `REVOKE` in its revision. Never give the application the owner's URL.
 - Each revision commits on its own (`transaction_per_migration` in `alembic/env.py`), and a lock wait gives up after 5 s (`lock_timeout` on the migration connection; a revision that changes existing tables also starts with `SET LOCAL lock_timeout = '5s'`). Take a revision's locks in the application's lock order. Validate a new CHECK on an existing table separately (`NOT VALID`, then `VALIDATE CONSTRAINT` in `autocommit_block()`), as revision `9aa625ed85af` does ([database.md](documentation/database.md#migrations)).
 - New tables use the core mixins: `UUIDPrimaryKey` (UUIDv7 generated in Python), `Timestamps` (`created_at`/`updated_at`, `timestamptz`, server default `now()`) or `CreatedAt` for rows that never change. Explicit indexes for every FK and filter column. See [database.md → Model conventions](documentation/database.md#model-conventions) and [ADR 0012](documentation/adr/0012-schema-conventions-uuidv7-value-enums-usernames.md).
 - Enum columns use `value_enum(MyEnum)` from `app.core`: a VARCHAR that stores the values (`login_success`) with a CHECK constraint. Never a native PostgreSQL enum. A changed value needs a migration that replaces the CHECK constraint; autogenerate does not see it.

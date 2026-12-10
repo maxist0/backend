@@ -231,18 +231,18 @@ Where this section deviates from the first draft, the item says so.
 
 ### M0.2 Database roles, migration safety and timeouts
 
-- [ ] Three login roles:
+- [x] Three login roles:
   - `app_owner` owns the database and the schema `public` and runs the migrations;
   - `app_rw` is what the API, the worker, the relay and the CLI use;
   - `app_ro` is for read-only tools.
 
   Roles belong to the cluster, so a script creates them, not Alembic: `dev/postgres-init/` for `compose.dev.yaml` (a dev reset with `down -v` is needed once), the same SQL in the test harness, and Ansible in production (I1).
-- [ ] A migration sets `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner`, so that new tables need no manual grant, and grants on the existing tables.
-- [ ] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events` (M0.4).
-- [ ] `ALTER ROLE app_rw SET statement_timeout`, `idle_in_transaction_session_timeout`. This is the app-side request bound of M0.8; an asyncio timeout middleware would cancel transactions half-way.
-- [ ] Alembic reads `MIGRATION_DATABASE_URL` (as `app_owner`) and falls back to `DATABASE_URL`. The app keeps `DATABASE_URL` (as `app_rw`).
-- [ ] Alembic takes a session-level `pg_advisory_lock` on its own direct connection (not through pgBouncer) before it migrates, so two `migrate` runs never overlap. The lock is taken with a longer `lock_timeout` than the 5 s that the revisions keep. The per-revision transactions stay.
-- [ ] The test harness creates the same roles: it migrates as the owner, and the app under test runs as `app_rw`, so a missing grant fails a test.
+- [x] A migration (`4e1f5d3a3e49`) sets the owner's default privileges, so that new tables need no manual grant, and grants on the existing tables.
+- [ ] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events` (M0.4; `TRUNCATE` and DDL are already denied on every table).
+- [x] `ALTER ROLE app_rw SET statement_timeout`, `idle_in_transaction_session_timeout`. This is the app-side request bound of M0.8; an asyncio timeout middleware would cancel transactions half-way.
+- [x] Alembic reads `MIGRATION_DATABASE_URL` (as `app_owner`) and falls back to `DATABASE_URL`. The app keeps `DATABASE_URL` (as `app_rw`).
+- [x] Alembic takes a session-level `pg_advisory_lock` on its own direct connection (not through pgBouncer) before it migrates, so two `migrate` runs never overlap. The lock is taken with a longer `lock_timeout` than the 5 s that the revisions keep. The per-revision transactions stay.
+- [x] The test harness creates the same roles: it migrates as the owner, and the app under test runs as `app_rw`, so a missing grant fails a test.
 - *A second migrate run started in parallel waits and then finds nothing to do. The API cannot change or delete an audit row (integration test with the `app_rw` role).*
 
 ### M0.3 Transactional outbox and inbox
@@ -337,7 +337,7 @@ The audit table today is `auth_audit_log` in `auth`, kept without end, with the 
   - a graceful shutdown timeout below Swarm's `stop_grace_period`, from `Settings`.
 
   Deviation: no readiness flip to 503 during shutdown. uvicorn closes its listener before the lifespan shutdown runs, so the flip has no window. Traefik's retry and the stop grace period cover it (I2, I3).
-- [ ] A request timeout: Traefik `respondingTimeouts` (I2); the app-side bound is the role's `statement_timeout` (M0.2).
+- [x] A request timeout: Traefik `respondingTimeouts` (I2); the app-side bound is the role's `statement_timeout` (M0.2).
 - *A cross-site form post to `/auth/login` gets 403.*
 
 ### M0.9 CLI skeleton

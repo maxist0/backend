@@ -27,7 +27,7 @@ Priority, highest first:
 
 `.env` is a tracked reference of every variable. Each active line holds the `Settings` default; secrets, settings that are unset by default, `ENVIRONMENT` and `APP_VERSION` are commented out. It is **not read** by the application. Copied to `.env.local` unedited it changes nothing (`tests/unit/core/test_env_template.py`), so `cp .env .env.local` is a working start; then change the values you need.
 
-`get_settings()` builds the settings once per process (cached). Unknown variables are ignored. Validation errors never echo input values, because they can be secrets. Alembic does not build `Settings`: it reads `DATABASE_URL` only, from the same three sources in the same order ([database.md](database.md#migrations)).
+`get_settings()` builds the settings once per process (cached). Unknown variables are ignored. Validation errors never echo input values, because they can be secrets. Alembic does not build `Settings`: it reads `MIGRATION_DATABASE_URL`, else `DATABASE_URL`, each from the same three sources in the same order ([database.md](database.md#migrations)).
 
 ## Startup guard
 
@@ -48,7 +48,7 @@ The error names the variables, not their values. Independent of the environment,
 |---|---|---|
 | JWT signing key | `JWT_SECRET_KEY` | 256 bits of randomness. The algorithm is HS256, pinned in code. Changing it invalidates every access token already issued. Keys derived from it (fixed labels, domain-separated) also key the HMACs that stand for addresses, usernames and email addresses in the rate-limit keys, and the fingerprints of idempotency keys: a change starts every rate-limit window afresh, and a retry across the change with an `Idempotency-Key` gets 422 `idempotency_key_reused` |
 | Admin password and session key | `ADMIN_PASSWORD`, `ADMIN_SECRET_KEY` | only checked when the admin panel is enabled |
-| Database | `DATABASE_URL` (contains the password) | the password is masked in logs |
+| Database | `DATABASE_URL` (the application role `app_rw`), `MIGRATION_DATABASE_URL` (the schema owner, for the migrate job only); both contain the password | the password is masked in logs; give the owner's URL to the migrate job only ([database.md → Roles](database.md#roles)) |
 | Redis | `CACHE_PASSWORD`, and the passwords inside `TASKIQ_BROKER_URL` and `TASKIQ_RESULT_BACKEND_URL` | |
 | SMTP | `MAIL_PASSWORD` | without the full mail configuration, mail tasks send nothing |
 

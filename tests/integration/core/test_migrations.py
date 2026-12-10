@@ -12,6 +12,7 @@ tests assert on.
 
 import os
 import re
+import threading
 import uuid
 from collections.abc import Iterator
 
@@ -19,10 +20,11 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, Enum, create_engine, make_url, text
+from sqlalchemy.exc import OperationalError
 
 import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers every module's tables on Base.metadata
 from app.core import Base
-from app.core.database import NAMING_CONVENTION
+from app.core.database import MIGRATION_LOCK_KEY, NAMING_CONVENTION
 from tests.helpers import BACKEND_DIR
 
 # A value in PostgreSQL's rendering of `col IN (...)` on a varchar column.
@@ -38,22 +40,25 @@ def _alembic_config() -> Config:
 
 @pytest.fixture
 def scratch_db(
-    sync_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    superuser_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Engine]:
-    """An empty database; `DATABASE_URL` points at it for Alembic."""
+    """An empty database owned by `app_owner`; Alembic migrates it as the owner.
+
+    The engine connects as the owner too. The application roles exist
+    cluster-wide, so the grant revision finds them.
+    """
     name = f"migration_{uuid.uuid4().hex[:12]}"
-    admin = sync_engine.execution_options(isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(os.environ["DATABASE_URL"]).set(database=name)
+    with superuser_engine.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{name}" OWNER app_owner'))
+    url = make_url(os.environ["MIGRATION_DATABASE_URL"]).set(database=name)
     rendered = url.render_as_string(hide_password=False)
-    monkeypatch.setenv("DATABASE_URL", rendered)
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", rendered)
     engine = create_engine(rendered)
     try:
         yield engine
     finally:
         engine.dispose()
-        with admin.connect() as conn:
+        with superuser_engine.connect() as conn:
             conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
 
 
@@ -263,3 +268,46 @@ def test_each_revision_commits_and_a_lock_wait_gives_up(scratch_db: Engine) -> N
     with scratch_db.connect() as conn:
         current = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
     assert current == "668c82d91fef"
+
+
+def test_a_second_run_waits_for_the_first(sync_engine: Engine) -> None:
+    """While one run holds the migration lock, another does not start.
+
+    The shared test database is at head, so the waiting run finds nothing to
+    do once the lock is free.
+    """
+    failures: list[BaseException] = []
+
+    def migrate() -> None:
+        try:
+            command.upgrade(_alembic_config(), "head")
+        except BaseException as exc:  # noqa: BLE001 - reported to the test thread
+            failures.append(exc)
+
+    with sync_engine.connect() as first_run:
+        first_run.execute(
+            text("SELECT pg_advisory_lock(:key)"), {"key": MIGRATION_LOCK_KEY}
+        )
+        second_run = threading.Thread(target=migrate)
+        second_run.start()
+        second_run.join(timeout=2)
+        still_waiting = second_run.is_alive()
+        first_run.execute(
+            text("SELECT pg_advisory_unlock(:key)"), {"key": MIGRATION_LOCK_KEY}
+        )
+        first_run.commit()
+    second_run.join(timeout=30)
+
+    assert still_waiting
+    assert not second_run.is_alive()
+    assert failures == []
+
+
+def test_lock_timeout_also_bounds_an_advisory_lock_wait(sync_engine: Engine) -> None:
+    """Why alembic/env.py raises `lock_timeout` while it waits for the run lock."""
+    with sync_engine.connect() as holder, sync_engine.connect() as waiter:
+        holder.execute(text("SELECT pg_advisory_lock(:key)"), {"key": 4242})
+        waiter.execute(text("SET lock_timeout = '100ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            waiter.execute(text("SELECT pg_advisory_lock(:key)"), {"key": 4242})
+        holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": 4242})

@@ -5,8 +5,11 @@
 #   docker compose -f compose.dev.yaml down -v    # stop and delete data
 #
 # The credentials are the public, non-secret dev defaults that the `.env`
-# template documents:
-#   DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/api
+# template documents. On the first start (empty volume) the image runs
+# dev/postgres-init/10-roles.sql, which creates the application roles:
+#   DATABASE_URL=postgresql+psycopg://app_rw:app_rw@localhost:5432/api
+#   MIGRATION_DATABASE_URL=postgresql+psycopg://app_owner:app_owner@localhost:5432/api
+# A volume from before the roles needs `down -v` once.
 #   CACHE_HOST=localhost, CACHE_PORT=6379 (no password)
 #   TASKIQ_BROKER_URL=redis://localhost:6379/1
 #   TASKIQ_RESULT_BACKEND_URL=redis://localhost:6379/2
@@ -40,6 +43,7 @@ services:
       # .../data as for <= 17) so a later major upgrade (pg_upgrade --link)
       # sees old and new data directories on one volume.
       - postgres_data:/var/lib/postgresql
+      - ./dev/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       # Over TCP: during first-run initialisation the entrypoint starts a
       # temporary server on the Unix socket only (listen_addresses=''), so a
