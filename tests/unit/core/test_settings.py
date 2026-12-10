@@ -1,5 +1,6 @@
-"""`get_settings()`: explicit ENVIRONMENT, .env.local in dev only, caching."""
+"""`get_settings()`: ENVIRONMENT, .env.local in dev only, Docker secrets, caching."""
 
+import warnings
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from app.core.config import (
     Environment,
     Settings,
     get_settings,
+    migration_database_url,
 )
 from tests.helpers import SettingsFactory
 
@@ -115,6 +117,129 @@ class TestEnvLocal:
         fresh_settings.chdir(tmp_path)
 
         assert get_settings().APP_NAME == "api"
+
+
+class TestDockerSecrets:
+    """Files in the secrets directory are a source below the environment."""
+
+    _KEY = "s" * 48
+
+    def _use_secrets_dir(
+        self, monkeypatch: pytest.MonkeyPatch, directory: Path, **values: str
+    ) -> None:
+        for name, value in values.items():
+            # Docker writes the value as given; a trailing newline is common.
+            (directory / name).write_text(f"{value}\n", encoding="utf-8")
+        monkeypatch.setattr("app.core.config.SECRETS_DIR", directory)
+
+    def test_a_secret_file_sets_the_variable(
+        self, fresh_settings: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._use_secrets_dir(fresh_settings, tmp_path, JWT_SECRET_KEY=self._KEY)
+        fresh_settings.delenv("JWT_SECRET_KEY", raising=False)
+
+        assert get_settings().JWT_SECRET_KEY.get_secret_value() == self._KEY
+
+    def test_environment_variables_win_over_secret_files(
+        self, fresh_settings: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._use_secrets_dir(fresh_settings, tmp_path, APP_NAME="from-secret")
+        fresh_settings.setenv("APP_NAME", "from-process")
+
+        assert get_settings().APP_NAME == "from-process"
+
+    def test_env_local_wins_over_secret_files(
+        self, fresh_settings: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        secrets = tmp_path / "secrets"
+        secrets.mkdir()
+        self._use_secrets_dir(fresh_settings, secrets, APP_NAME="from-secret")
+        (tmp_path / ".env.local").write_text(
+            "APP_NAME=from-env-local\n", encoding="utf-8"
+        )
+        fresh_settings.chdir(tmp_path)
+        fresh_settings.setenv("ENVIRONMENT", "dev")
+
+        assert get_settings().APP_NAME == "from-env-local"
+
+    def test_a_missing_secrets_dir_is_skipped_without_a_warning(
+        self, fresh_settings: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        fresh_settings.setattr("app.core.config.SECRETS_DIR", tmp_path / "missing")
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert get_settings().APP_NAME == "api"
+
+
+class TestMigrationDatabaseUrl:
+    """`migration_database_url`: environment, then .env.local (dev), then secret."""
+
+    _FROM_ENV = "postgresql://env:pw@db/api"
+    _FROM_FILE = "postgresql://file:pw@db/api"
+    _FROM_SECRET = "postgresql://secret:pw@db/api"
+
+    @pytest.fixture
+    def env_local(self, tmp_path: Path) -> Path:
+        path = tmp_path / ".env.local"
+        path.write_text(f"DATABASE_URL={self._FROM_FILE}\n", encoding="utf-8")
+        return path
+
+    @pytest.fixture
+    def secrets_dir(self, tmp_path: Path) -> Path:
+        directory = tmp_path / "secrets"
+        directory.mkdir()
+        (directory / "DATABASE_URL").write_text(
+            f"{self._FROM_SECRET}\n", encoding="utf-8"
+        )
+        return directory
+
+    def test_the_environment_wins(
+        self, monkeypatch: pytest.MonkeyPatch, env_local: Path, secrets_dir: Path
+    ) -> None:
+        monkeypatch.setenv("ENVIRONMENT", "dev")
+        monkeypatch.setenv("DATABASE_URL", self._FROM_ENV)
+
+        url, source = migration_database_url(
+            secrets_dir=secrets_dir, local_env_file=env_local
+        )
+
+        assert (url, source) == ("postgresql+psycopg://env:pw@db/api", "environment")
+
+    def test_env_local_comes_next_in_dev(
+        self, monkeypatch: pytest.MonkeyPatch, env_local: Path, secrets_dir: Path
+    ) -> None:
+        monkeypatch.setenv("ENVIRONMENT", "dev")
+        monkeypatch.delenv("DATABASE_URL")
+
+        url, source = migration_database_url(
+            secrets_dir=secrets_dir, local_env_file=env_local
+        )
+
+        assert (url, source) == ("postgresql+psycopg://file:pw@db/api", ".env.local")
+
+    def test_env_local_is_ignored_outside_dev(
+        self, monkeypatch: pytest.MonkeyPatch, env_local: Path, secrets_dir: Path
+    ) -> None:
+        monkeypatch.setenv("ENVIRONMENT", "prod")
+        monkeypatch.delenv("DATABASE_URL")
+
+        url, source = migration_database_url(
+            secrets_dir=secrets_dir, local_env_file=env_local
+        )
+
+        assert (url, source) == ("postgresql+psycopg://secret:pw@db/api", "secret")
+
+    def test_nothing_set_is_refused_without_the_url(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.delenv("DATABASE_URL")
+
+        with pytest.raises(ConfigurationError, match="DATABASE_URL is not set"):
+            migration_database_url(
+                secrets_dir=tmp_path / "missing",
+                local_env_file=tmp_path / ".env.local",
+            )
 
 
 class TestCorsOrigins:

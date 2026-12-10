@@ -22,11 +22,12 @@ Priority, highest first:
 
 1. Environment variables, including those injected by Docker, Swarm or CI.
 2. `.env.local`, only with `ENVIRONMENT=dev`. The file is git-ignored and relative to the working directory (`backend/`). A missing file is skipped.
-3. The defaults in `Settings`.
+3. Docker secrets: one file per variable in `/run/secrets`, named like the variable (`/run/secrets/JWT_SECRET_KEY`). Surrounding whitespace is stripped. The directory is read only when it exists. A Kubernetes secret mounted as a volume at `/run/secrets` works the same way.
+4. The defaults in `Settings`.
 
 `.env` is a tracked reference of every variable. Each active line holds the `Settings` default; secrets, settings that are unset by default, `ENVIRONMENT` and `APP_VERSION` are commented out. It is **not read** by the application. Copied to `.env.local` unedited it changes nothing (`tests/unit/core/test_env_template.py`), so `cp .env .env.local` is a working start; then change the values you need.
 
-`get_settings()` builds the settings once per process (cached). Unknown variables are ignored. Validation errors never echo input values, because they can be secrets. Alembic does not build `Settings`: it reads `DATABASE_URL` only ([database.md](database.md#migrations)).
+`get_settings()` builds the settings once per process (cached). Unknown variables are ignored. Validation errors never echo input values, because they can be secrets. Alembic does not build `Settings`: it reads `DATABASE_URL` only, from the same three sources in the same order ([database.md](database.md#migrations)).
 
 ## Startup guard
 
@@ -52,7 +53,7 @@ The error names the variables, not their values. Independent of the environment,
 
 - Generate a key with `python -c "import secrets; print(secrets.token_urlsafe(48))"` (the command from the `.env` template).
 - Secrets never enter git: `.env.local` is ignored, and `.env` holds none.
-- Inject secrets as environment variables at runtime. `docker stack deploy` does not read `.env`: export `JWT_SECRET_KEY` (and `DB_PASSWORD` and `REDIS_PASSWORD`, whose compose fallbacks are development values) in the shell that deploys; the stack file fails the deploy when `JWT_SECRET_KEY` is missing. Docker secrets for all credentials are [Roadmap M0.7](roadmap.md#m07-settings-from-docker-secrets) and [I3](roadmap.md#i3-application-stack).
+- In a deployment, give every credential as a Docker secret: the application and Alembic read `/run/secrets/<VARIABLE>` ([priority](#where-configuration-comes-from)). An environment variable of the same name would override the secret, so the stack file must not set one. The stack file still passes `JWT_SECRET_KEY`, `DB_PASSWORD` and `REDIS_PASSWORD` as environment variables, exported in the shell that deploys (`docker stack deploy` does not read `.env`); moving them to secrets is [Roadmap I3](roadmap.md#i3-application-stack).
 - Never print secrets: use `SecretStr` for a new secret and add it to the startup guard and the README table ([AGENTS.md](../AGENTS.md#security-rules)).
 
 ## Per environment

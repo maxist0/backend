@@ -1,10 +1,10 @@
 """Alembic environment for async migrations.
 
-The database URL comes from `DATABASE_URL` only. With `ENVIRONMENT=dev` a
-missing variable is filled from `.env.local` (`override=False`: injected
-variables always win). No fallback to dev: without `ENVIRONMENT=dev` the
-file is never read. The application settings are not built here, so a
-migration job needs no application secrets.
+The database URL comes from `DATABASE_URL` only: the environment variable,
+then `.env.local` (with `ENVIRONMENT=dev` only), then the Docker secret
+`/run/secrets/DATABASE_URL` (`migration_database_url` in app.core.config).
+The application settings are not built here, so a migration job needs no
+application secrets.
 
 Run autogenerate:
     ENVIRONMENT=dev alembic revision --autogenerate -m "description"
@@ -28,12 +28,10 @@ Downgrade one step:
 
 import asyncio
 import logging
-import os
 import sys
 from logging.config import fileConfig
 
 from alembic import context
-from dotenv import load_dotenv
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -43,7 +41,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 # must never see an empty metadata). It reads no settings.
 import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers every module's tables on Base.metadata
 from app.core import Base
-from app.core.config import LOCAL_ENV_FILE, Environment, normalize_database_url
+from app.core.config import ConfigurationError, migration_database_url
 
 
 class MigrationConfigError(RuntimeError):
@@ -62,29 +60,11 @@ logger = logging.getLogger("alembic.env")
 
 
 def _database_url() -> tuple[str, str]:
-    """Resolve the migration URL and name where it came from.
-
-    Returns:
-        The normalised URL and its source: `environment` or the file name
-        of `.env.local`.
-    """
-    injected = bool(os.environ.get("DATABASE_URL", "").strip())
-    environment = os.environ.get("ENVIRONMENT", "").strip()
-    if environment == Environment.DEV.value and LOCAL_ENV_FILE.exists():
-        load_dotenv(LOCAL_ENV_FILE, override=False)
-
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise MigrationConfigError(
-            "DATABASE_URL is not set. Export it, or set ENVIRONMENT=dev to "
-            "read it from .env.local."
-        )
+    """Resolve the migration URL and name where it came from."""
     try:
-        return normalize_database_url(url), (
-            "environment" if injected else LOCAL_ENV_FILE.name
-        )
-    except ValueError as exc:
-        # The message names the scheme only, never the URL.
+        return migration_database_url()
+    except (ConfigurationError, ValueError) as exc:
+        # The messages name the variable or the scheme only, never the URL.
         raise MigrationConfigError(str(exc)) from None
 
 

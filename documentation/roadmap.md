@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-10):** plan only. Nothing in M0 to M3 or in track I is built yet. The readability refactor of the core and the built-in modules (README status line) finishes before M0 starts.
+**Status (2026-12-10):** the readability refactor of the core and the built-in modules is done. M0 is sharpened and in progress; nothing in M1 to M3 or in track I is built yet.
 
 ## Contents
 
@@ -191,7 +191,7 @@ AGENTS.md rules that change when the items land: "Roles and permissions (D3) ...
 
 | Milestone | Goal | Items | Needs |
 |---|---|---|---|
-| M0 Foundation | the primitives every module builds on | M0.1–M0.8 | readability refactor done |
+| M0 Foundation | the primitives every module builds on | M0.1–M0.9 | readability refactor done |
 | M1 Identity and organizations | who may do what, where | M1.1–M1.5 | M0 |
 | M2 Operations | run and support the product | M2.1–M2.6 | M1 |
 | M3 Features | storage, support, news, AI | M3.1–M3.4 | M2 (storage needs only M1) |
@@ -200,75 +200,150 @@ AGENTS.md rules that change when the items land: "Roles and permissions (D3) ...
 
 ## 4. M0: Foundation
 
+Sharpened on 2026-12-10, before the work started. The order of work is M0.7, M0.8, M0.2, M0.1, M0.3, M0.4, M0.6, M0.5, then M0.9 alongside the items that need it. Owner decisions of that day:
+
+- The full scope stays: every contract field, the runtime log levels and the runtime settings belong to M0.
+- The outbox is built with topics, an inbox and `LISTEN`.
+- The audit chain is formed by a sealer, not by a lock in the request.
+- Client IPs are kept in full for 90 days.
+- `/health/startup` stays, because the app will also run on Kubernetes later.
+
+Where this section deviates from the first draft, the item says so.
+
 ### M0.1 Module contract v2 and registry
 
 - [ ] ADRs 0019 and 0020.
-- [ ] `Module` v2, `AdminContribution`, `AdminNavItem`, `AdminJob`, `Permission`, `Flag`, `NotificationType`, `UserDataHooks` in `app.core`; `Module.admin_views` moves to `AdminContribution.views`.
-- [ ] A registry built once in `create_app()` and in the worker: the union of permissions, flags, audit event types and notification types, with a startup error on duplicates.
-- [ ] `users` and `auth` move to the new fields.
+- [ ] The core package `app.core.contract` replaces `core/module.py` and defines the following types, all frozen and slotted:
+  - `Module` with the fields of [1.4](#14-module-contract-v2), plus `runtime_settings`, `topics` and `subscriptions` (M0.3);
+  - `AdminContribution`, `AdminNavItem`, `AdminJob`;
+  - `Permission`, `Flag`, `RuntimeSetting`, `NotificationType`, `UserDataHooks`, `Subscription`.
+- [ ] `build_registry(MODULES)` returns a `Registry`:
+  - the union of every declaration;
+  - the map from task name to module (task names carry no module prefix today: `auth` registers `email.*`);
+  - a kill-switch flag `module.<name>.enabled` for every module except `users` and `auth`.
+
+  A duplicate name of a module, permission, flag, setting, audit event type, topic or notification type stops the startup with `RegistryError`. So does a subscription to an undeclared topic. Audit event types are stored with the module prefix (`auth.login_success`).
+- [ ] `create_app()` keeps the registry in `app.state.registry`. The worker, the relay (M0.3) and the CLI (M0.9) build the same registry. `create_admin` reads the sqladmin views from it.
+- [ ] Module admin routers are mounted under `/api/v1/admin/<module>` behind the core dependency `admin_access`. Until M2.6 that dependency always answers 404, so no admin route is reachable without the admin session.
+- [ ] `auth` moves `admin_views` to `admin=AdminContribution(views=...)`, and gets `audit_events` (M0.4) and `topics`/`subscriptions` (M0.3).
 - [ ] [modules.md](modules.md) shows a module with an admin contribution.
 - *Adding a module with permissions, flags and an admin page changes only its own package, `MODULES` and the OpenAPI snapshot. A test proves that duplicate permission names stop the startup.*
 
-### M0.2 Database roles and migration safety
+### M0.2 Database roles, migration safety and timeouts
 
-- [ ] Three roles: `app_owner` owns the schema and runs migrations, `app_rw` is what the API and the worker use, `app_ro` for read-only tools. Default privileges so that new tables need no manual grant.
-- [ ] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on the audit table (M0.4).
-- [ ] Alembic takes a session-level `pg_advisory_lock` on a direct connection (not through pgBouncer) before it migrates, so two `migrate` runs never overlap. The existing `lock_timeout` and the per-revision transactions stay.
-- [ ] The test harness creates the same roles, so a missing grant fails a test.
+- [ ] Three login roles:
+  - `app_owner` owns the database and the schema `public` and runs the migrations;
+  - `app_rw` is what the API, the worker, the relay and the CLI use;
+  - `app_ro` is for read-only tools.
+
+  Roles belong to the cluster, so a script creates them, not Alembic: `dev/postgres-init/` for `compose.dev.yaml` (a dev reset with `down -v` is needed once), the same SQL in the test harness, and Ansible in production (I1).
+- [ ] A migration sets `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner`, so that new tables need no manual grant, and grants on the existing tables.
+- [ ] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events` (M0.4).
+- [ ] `ALTER ROLE app_rw SET statement_timeout`, `idle_in_transaction_session_timeout`. This is the app-side request bound of M0.8; an asyncio timeout middleware would cancel transactions half-way.
+- [ ] Alembic reads `MIGRATION_DATABASE_URL` (as `app_owner`) and falls back to `DATABASE_URL`. The app keeps `DATABASE_URL` (as `app_rw`).
+- [ ] Alembic takes a session-level `pg_advisory_lock` on its own direct connection (not through pgBouncer) before it migrates, so two `migrate` runs never overlap. The lock is taken with a longer `lock_timeout` than the 5 s that the revisions keep. The per-revision transactions stay.
+- [ ] The test harness creates the same roles: it migrates as the owner, and the app under test runs as `app_rw`, so a missing grant fails a test.
 - *A second migrate run started in parallel waits and then finds nothing to do. The API cannot change or delete an audit row (integration test with the `app_rw` role).*
 
 ### M0.3 Transactional outbox and inbox
 
-The API enqueues tasks after the commit today. A crash between commit and enqueue loses the task; an enqueue that fails after the commit is logged only.
+The API enqueues tasks after the commit today. A crash between commit and enqueue loses the task, and an enqueue that fails after the commit is only logged (`auth.email_enqueue_failed`).
 
-- [ ] Core table `outbox` (id, topic, payload of ids only, created_at, published_at). `publish(db, topic, payload)` writes it in the caller's transaction.
-- [ ] A relay (one process, `FOR UPDATE SKIP LOCKED`, woken by `LISTEN` on a direct connection, because pgBouncer's transaction mode does not support `LISTEN`; writers may `NOTIFY` through pgBouncer; with a polling fallback) sends due rows to taskiq and marks them published. Published rows are deleted after a retention.
-- [ ] Core table `inbox` (consumer, message id, processed_at). A task handler marked as a consumer records the message id in its own transaction; a second delivery finds it and does nothing.
-- [ ] Every enqueue in `users` and `auth` moves to `publish`. Subscriptions between modules use topics, so a module can react to another without importing it.
-- [ ] Metrics: outbox lag (oldest unpublished row), relay errors.
-- *Killing the API between commit and enqueue loses no task. Delivering the same message twice runs the handler once (integration test).*
+- [ ] ADR 0024.
+- [ ] Core table `outbox` (id, topic, payload of ids only, created_at, published_at). `publish(db, topic, **ids)` writes it in the caller's transaction, before the commit, and sends `NOTIFY outbox`. The notification arrives on commit and also works through pgBouncer.
+- [ ] Modules declare the topics they publish (`Module.topics`) and their subscriptions (`Subscription(topic, task)`). A module reacts to another module's topic without importing it.
+- [ ] The relay is its own process, `python -m app.relay`, one replica, started by `run.py dev`. It works like this:
+  - It holds a direct connection with `LISTEN outbox` (pgBouncer's transaction mode does not support `LISTEN`) and polls as a fallback.
+  - It takes due rows with `FOR UPDATE SKIP LOCKED` and sends each to every subscribed task, with the message id as a label.
+  - It then marks the rows published. A failure rolls the batch back, and the rows are sent again.
+- [ ] Core table `inbox` (consumer, message id, processed_at). A subscribed task calls `claim_delivery(db, context)` in its own transaction. On a second delivery it gets `False` and does nothing.
+- [ ] A cleanup job deletes published outbox rows and old inbox rows after a retention.
+- [ ] Every enqueue in `users` and `auth` moves to `publish`. The four mail tasks of `auth` become subscribers.
+- [ ] Metrics from the relay's own metrics port: the age of the oldest unpublished row, and relay errors.
+- *Killing the API between commit and relay loses no task. Delivering the same message twice runs the handler once (integration test).*
 
 ### M0.4 Tamper-evident audit trail
 
-The audit table today is `auth_audit_log` in `auth`, kept without end, with the client IP and user agent in plain text.
+The audit table today is `auth_audit_log` in `auth`, kept without end, with the client IP, the user agent and free text (including the admin user name) in plain text.
 
 - [ ] ADR 0025.
-- [ ] Core table `audit_events`: id, occurred_at, chain (a period such as the day), seq, actor pseudonym, actor type (user, admin, system, api key), organization, module, event type, target type and pseudonym, request id, details (JSON without personal data), prev_hash, hash. `auth_audit_log` migrates into it.
-- [ ] Rows are written only through a `SECURITY DEFINER` function that takes an advisory lock per chain, reads the previous hash and stores `hash = SHA-256(prev_hash ‖ canonical row)`. One chain per day keeps the lock contention to one day's writers and lets the retention delete whole days.
-- [ ] Personal data sits in a separate table `audit_subjects` (pseudonym → user id, IP, user agent). The account deletion empties that row; the chain stays intact because it hashes only the pseudonym.
-- [ ] Daily checkpoint: the head hash of each closed chain goes to the offsite backup target with object lock (D15) and into the logs. Garage cannot hold it: it implements neither Object Lock nor versioning (S3 compatibility page, checked 2026-12-10). `python -m app.cli audit verify` recomputes the chains and compares the checkpoints.
-- [ ] Retention 365 days, configurable; a job deletes closed chains older than that. Decide whether IPs are stored in full or truncated (README Phase 7).
+- [ ] Core tables:
+
+  | Table | Contents |
+  |---|---|
+  | `audit_events` | id, occurred_at, actor type (user, admin, system, api key), actor pseudonym, organization, module, event type, target type and reference, request id, details (JSON without personal data); the chain fields chain, seq, prev_hash, hash and sealed_at are empty until sealed |
+  | `audit_subjects` | pseudonym (a random UUID, not a hash of the user id) → user id |
+  | `audit_event_pii` | event id → full IP and user agent |
+  | `audit_checkpoints` | chain → last seq and head hash |
+- [ ] Requests only insert. There is no lock in the request, so writers never wait for each other.
+- [ ] A sealer in the relay process calls the `SECURITY DEFINER` function `audit_seal()` every few seconds. It chains the oldest unsealed rows in sealing order: `hash = SHA-256(prev_hash ‖ canonical row)`, with the canonical row built as `jsonb` text in SQL. One chain per UTC sealing day lets the retention delete whole days.
+
+  Deviation: the first draft took an advisory lock per chain inside the request's transaction, which would have serialised every transaction that writes an audit row. The cost of the sealer is a window of a few seconds in which a row is not yet chained. `app_rw` cannot change rows in that window either.
+- [ ] The account deletion deletes the subject row and the PII rows. The chain stays intact because it hashes only the pseudonym.
+- [ ] Daily checkpoint: the head hash of each closed chain goes into `audit_checkpoints` and the logs. The offsite copy with object lock follows D15. Garage cannot hold it: it implements neither Object Lock nor versioning (S3 compatibility page, checked 2026-12-10).
+- [ ] `python -m app.cli audit verify` recomputes the chains in SQL (`audit_verify()`) and compares them with the checkpoints.
+- [ ] Retention, both configurable:
+  - events: 365 days, deleting closed chains only (`audit_prune()`);
+  - IP and user agent: 90 days, owner decision 2026-12-10.
+- [ ] `auth_audit_log` is dropped without migrating its data (development data only). The `auth` helper `audit(...)` keeps its signature and writes through the core.
+- [ ] The 24-hour throttle of the account-locked mail read `account_locked_notice_sent` rows. It moves to the column `users.lock_notice_sent_at`.
 - *Changing any row or deleting one in the middle makes `audit verify` fail and name the chain. The account deletion leaves every chain valid.*
 
 ### M0.5 Logging per module at runtime
 
-- [ ] Every module logs through `get_logger()` with the logger name `app.modules.<name>`; the core through `app.core.<area>`.
-- [ ] `set_log_level(target, level, ttl)` stores the override in the state Redis and broadcasts it by pub/sub; every API and worker process applies it and reverts it when the TTL ends (maximum 1 hour). A process that starts during an override reads it on startup.
+- [ ] Logger names are already hierarchical (`get_logger(__name__)` gives `app.modules.auth.service.login`), so a level on `app.modules.<name>` covers the whole module. The core logs as `app.core.<area>`.
+- [ ] `set_log_level(target, level, ttl)` works like this:
+  - It stores the override as a Redis key with that TTL, at most 1 hour. Until I3 splits Redis, the key is on the cache instance.
+  - It announces the change on the control channel (M0.6).
+  - Every API, worker and relay process applies the override and reverts it when the TTL ends.
+  - A process that starts during an override reads it on startup.
+  - `taskiq` never goes below INFO.
+- [ ] `python -m app.cli log-level list|set|clear`. The admin page follows in M2.6.
 - [ ] Every change is an audit event. DEBUG output follows the same rules as INFO: no personal data, no secrets.
 - *Setting `storage` to DEBUG for 10 minutes changes the level in all processes within a second and reverts it on time (integration test with two processes).*
 
 ### M0.6 Runtime settings, feature flags and kill switches
 
-- [ ] Core tables `runtime_settings` and `flags`; values are typed by their declaration in `Module.flags`. PostgreSQL is the source of truth, each process keeps a cache and drops it on a pub/sub message.
-- [ ] `flag_enabled(name, *, user=None, org=None)` with global, per-organization and per-user overrides and a percentage rollout keyed by user id.
-- [ ] A kill switch `module.<name>.enabled` for every module: when off, its routes answer 503 `module_disabled` and its tasks finish without work. The core adds the check; modules write nothing for it.
+- [ ] Core tables:
+  - `runtime_flags`: global value and percentage rollout;
+  - `runtime_flag_overrides`: per organization or user. `org_id` has no foreign key until M1.2;
+  - `runtime_settings`.
+
+  Values are typed by their declaration in `Module.flags` and `Module.runtime_settings`.
+- [ ] PostgreSQL is the source of truth. Each process keeps a snapshot and reloads it when the control channel (Redis pub/sub) announces a change, and every 30 seconds in case a message is lost.
+- [ ] `flag_enabled(name, *, user_id=None, org_id=None)` checks in this order: user override, organization override, percentage rollout (keyed by user id), global value, default. `runtime_setting(name)` returns the typed value.
+- [ ] A kill switch `module.<name>.enabled` for every module except `users` and `auth`:
+  - When it is off, the module's routes answer 503 `module_disabled`.
+  - Its tasks finish without work.
+  - The core adds the check; modules write nothing for it.
+- [ ] `python -m app.cli flag ...` and `setting ...`. Every change is an audit event. The admin pages follow in M2.2.
 - [ ] Flags marked `public` are readable by the frontend (M2.2).
 - *Switching a module off takes effect in every process within a second, and switching it on again restores it without a restart.*
 
 ### M0.7 Settings from Docker secrets
 
-- [ ] `Settings` reads `*_FILE` variables or a `secrets_dir`, so every credential can come from a Docker secret. Today `Settings` reads neither (README Phase 6).
-- [ ] New secrets get a startup-guard entry: ALTCHA HMAC key, Garage keys, AI provider keys, IMAP password, Web Push VAPID key.
+- [x] `Settings` reads Docker secrets through pydantic-settings' `secrets_dir` (`/run/secrets`, used when it exists). Today `Settings` reads neither secrets nor `*_FILE` variables (README Phase 6). Environment variables still win.
+- [x] Alembic reads `DATABASE_URL` from `/run/secrets` as well (`MIGRATION_DATABASE_URL` follows with M0.2).
+- [ ] Deviation: the startup-guard entries for the ALTCHA HMAC key, the Garage keys, the AI provider keys, the IMAP password and the Web Push VAPID key come with the items that add those settings (M1.3, M2.4, M3.x).
 - *The stack file contains no credential in plain text.*
 
 ### M0.8 HTTP hardening carried over
 
-- [ ] `Content-Security-Policy: frame-ancestors 'none'` on API responses, except the sqladmin frame. HSTS is set by Traefik (I2).
-- [ ] CORS methods and headers from `Settings` instead of `*`.
-- [ ] A Fetch Metadata or `Origin` check on the cookie-setting `POST /auth/*` routes (login CSRF, README Phase 1).
-- [ ] Health: `GET /health/startup`, readiness answers 503 during shutdown, a graceful shutdown timeout below Swarm's `stop_grace_period`; verify whether uvicorn allows the 503 flip at all.
-- [ ] A request timeout (Traefik `respondingTimeouts` in I2, plus an app-side bound for long handlers).
+- [ ] `Content-Security-Policy: frame-ancestors 'none'` on every response, plus `default-src 'none'` under `API_PREFIX`. The sqladmin frame gets its exception in M2.6. HSTS is set by Traefik (I2).
+- [ ] CORS methods and headers as a fixed list in the core instead of `*`. They do not differ per environment.
+- [ ] A Fetch Metadata and `Origin` check on the cookie-setting routes `POST /auth/login`, `/refresh`, `/logout` and `/logout-all` (login CSRF, README Phase 1). It takes the decision logic of the admin panel's `FetchMetadataGuard`.
+- [ ] Health:
+  - `GET /health/startup` answers 503 until the database schema is at the Alembic head;
+  - a graceful shutdown timeout below Swarm's `stop_grace_period`, from `Settings`.
+
+  Deviation: no readiness flip to 503 during shutdown. uvicorn closes its listener before the lifespan shutdown runs, so the flip has no window. Traefik's retry and the stop grace period cover it (I2, I3).
+- [ ] A request timeout: Traefik `respondingTimeouts` (I2); the app-side bound is the role's `statement_timeout` (M0.2).
 - *A cross-site form post to `/auth/login` gets 403.*
+
+### M0.9 CLI skeleton
+
+- [ ] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
+- [ ] Commands: `audit verify`, `log-level`, `flag` and `setting`. M1.5 adds `superadmin` and `seed`.
 
 ## 5. M1: Identity and organizations
 
@@ -313,10 +388,9 @@ The audit table today is `auth_audit_log` in `auth`, kept without end, with the 
 
 ### M1.5 CLI
 
-- [ ] `python -m app.cli` on the standard library's `argparse` (no new dependency until the commands outgrow it).
+- [ ] `python -m app.cli` exists since M0.9 (`argparse`, no new dependency until the commands outgrow it); M1.5 adds the commands below.
 - [ ] `superadmin set <email>`: grants the `superadmin` role; refuses an unverified account.
 - [ ] `seed`: idempotent; built-in roles, default flags, legal document drafts, mail templates; `seed --demo` adds demo users and organizations and refuses to run in `prod`.
-- [ ] `audit verify` (M0.4).
 - *Running `seed` twice changes nothing the second time.*
 
 ## 6. M2: Operations

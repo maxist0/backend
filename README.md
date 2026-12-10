@@ -2,7 +2,7 @@
 
 A module boilerplate for REST APIs on **FastAPI**, **PostgreSQL**, **Redis** and **Python 3.14**. A stable **core** ships user accounts, authentication and sessions, background jobs, caching, structured logging, metrics and a Docker Swarm deployment. It contains **no business features**: you build an app by adding modules and you do not edit the core.
 
-> **Status (2026-12-10):** the 2026-11 cleanup and the B2 contract work (refresh cookie, token claims, reuse interval, forced password change, rate limits, idempotency keys, pagination) are done, and a readability refactor of the core and the built-in modules is in progress. The plan from here (the default module set, the admin control plane, the single-server deployment) is in the [Roadmap](documentation/roadmap.md).
+> **Status (2026-12-10):** the 2026-11 cleanup and the B2 contract work (refresh cookie, token claims, reuse interval, forced password change, rate limits, idempotency keys, pagination) are done, and so is a readability refactor of the core and the built-in modules. M0 of the roadmap (foundation) is in progress. The plan from here (the default module set, the admin control plane, the single-server deployment) is in the [Roadmap](documentation/roadmap.md).
 
 Conventions for contributors and coding agents are in [AGENTS.md](AGENTS.md). Read it before you change code.
 

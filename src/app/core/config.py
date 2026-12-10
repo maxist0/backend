@@ -13,9 +13,15 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Annotated, Self
 
+from dotenv import dotenv_values
 from fastapi import Depends
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SecretsSettingsSource,
+    SettingsConfigDict,
+)
 
 # Public code defaults. They are fine for local development and the test suite,
 # but the startup guard (Settings._refuse_insecure_defaults) refuses them in
@@ -429,6 +435,25 @@ class Settings(BaseSettings):
             )
         return self
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,  # noqa: ARG003 - pydantic-settings passes it by name; replaced by the source below
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Add the Docker secrets in `SECRETS_DIR` below every other source.
+
+        Only an existing directory: pydantic-settings warns about a missing
+        one, and most hosts (dev, CI) have none.
+        """
+        sources = (init_settings, env_settings, dotenv_settings)
+        if not SECRETS_DIR.is_dir():
+            return sources
+        return (*sources, SecretsSettingsSource(settings_cls, secrets_dir=SECRETS_DIR))
+
     model_config = SettingsConfigDict(
         # No dotenv file by default: `.env` is only the tracked template (a copy
         # as .env.local keeps every default). get_settings() reads .env.local
@@ -444,6 +469,9 @@ class Settings(BaseSettings):
 # Read by get_settings() for ENVIRONMENT=dev only (relative to the working
 # directory, i.e. backend/ when started via run.py or uv run).
 LOCAL_ENV_FILE = Path(".env.local")
+# Where Docker (and a Kubernetes volume mount) places secrets: one file per
+# variable, named like it. Environment variables win over these files.
+SECRETS_DIR = Path("/run/secrets")
 _ENVIRONMENT_VARIABLE = "ENVIRONMENT"
 
 
@@ -466,6 +494,43 @@ def environment_from_os() -> Environment:
         raise ConfigurationError(
             f"ENVIRONMENT={raw!r} is not valid. Expected one of: {allowed}."
         ) from None
+
+
+def migration_database_url(
+    *, secrets_dir: Path = SECRETS_DIR, local_env_file: Path = LOCAL_ENV_FILE
+) -> tuple[str, str]:
+    """Resolve `DATABASE_URL` for Alembic without building `Settings`.
+
+    The order is the one of the settings: the environment variable, then
+    `.env.local` (with `ENVIRONMENT=dev` only), then the Docker secret.
+
+    Args:
+        secrets_dir: Directory of the Docker secrets.
+        local_env_file: The dev-only dotenv file.
+
+    Returns:
+        The normalised URL and its source: `environment`, the file name of
+        `.env.local`, or `secret`.
+
+    Raises:
+        ConfigurationError: No source sets `DATABASE_URL`.
+        ValueError: The URL names another driver than psycopg.
+    """
+    name = "DATABASE_URL"
+    url, source = os.environ.get(name, "").strip(), "environment"
+    is_dev = os.environ.get(_ENVIRONMENT_VARIABLE, "").strip() == Environment.DEV.value
+    if not url and is_dev and local_env_file.is_file():
+        url = (dotenv_values(local_env_file).get(name) or "").strip()
+        source = local_env_file.name
+    if not url and (secrets_dir / name).is_file():
+        url = (secrets_dir / name).read_text(encoding="utf-8").strip()
+        source = "secret"
+    if not url:
+        raise ConfigurationError(
+            f"{name} is not set. Export it, provide it as a Docker secret in "
+            f"{secrets_dir}, or set ENVIRONMENT=dev to read it from .env.local."
+        )
+    return normalize_database_url(url), source
 
 
 class _DevSettings(Settings):

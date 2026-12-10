@@ -215,7 +215,7 @@ From now on applied migrations are never edited (see [Migrations](#migrations)).
 
 ## Migrations
 
-Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table of every registered module. It reads `DATABASE_URL` and builds no application settings, so a migration job needs no application secrets. With `ENVIRONMENT=dev` a missing `DATABASE_URL` is filled from `.env.local`; injected variables always win. Without `ENVIRONMENT=dev` the file is never read.
+Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table of every registered module. It reads `DATABASE_URL` and builds no application settings, so a migration job needs no application secrets. The URL comes from the environment variable, then, with `ENVIRONMENT=dev` only, from `.env.local`, then from the Docker secret `/run/secrets/DATABASE_URL` (`migration_database_url` in `app.core.config`). Without `ENVIRONMENT=dev` the file is never read.
 
 | Task | Command |
 |---|---|
@@ -225,7 +225,7 @@ Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table o
 | Show the current revision | `uv run alembic current` |
 | Compare models and database | `uv run alembic check` |
 
-Each command needs `DATABASE_URL` in the environment, or `ENVIRONMENT=dev` and a `.env.local` that defines it.
+Each command needs `DATABASE_URL` in the environment, as a Docker secret, or `ENVIRONMENT=dev` and a `.env.local` that defines it.
 
 - File names follow `alembic.ini`: `YYYYMMDD_HHMM_<revision>_<slug>.py`, timestamps in UTC.
 - After writing a revision, the post-write hooks in `alembic.ini` run ruff `--fix` and `ruff format` on it. Read the file anyway: autogenerate is a draft.
