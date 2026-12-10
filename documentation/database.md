@@ -23,7 +23,7 @@ Pool values are **per process**. Every API process and every taskiq worker proce
 
 `src/app/core/database.py`:
 
-- `build_engine(settings)` creates the async engine: `pool_pre_ping=True` (stale connections are discarded), `hide_parameters=True` (bound values stay out of SQL error messages), `connect_timeout` from `DB_CONNECT_TIMEOUT`, no echo. It logs the URL with the password masked.
+- `build_engine(settings)` creates the async engine: `pool_pre_ping=True` (stale connections are discarded), `hide_parameters=True` (bound values stay out of SQL error messages), `connect_timeout` from `DB_CONNECT_TIMEOUT`, no echo. It logs the URL with the password masked. psycopg prepares a statement on the server once it ran `prepare_threshold` (default 5) times on one connection. That is fine against PostgreSQL directly; behind PgBouncer in transaction mode it needs PgBouncer 1.21 or later with `max_prepared_statements`, or `prepare_threshold=None`.
 - `create_session_factory()` returns an `async_sessionmaker` with `expire_on_commit=False` and `autoflush=False`. `create_app()` creates it unbound; the lifespan binds it to the engine after a `SELECT 1` check and unbinds it on shutdown.
 - `DbSession` is `Annotated[AsyncSession, Depends(get_db)]`. Use it in routes and dependencies; never create an `AsyncSession` yourself. `get_db` rolls the session back when the request raises.
 - `Base` is the declarative base of every model. Its metadata carries SQLAlchemy's naming convention, so every constraint gets a deterministic name: `pk_<table>`, `uq_<table>_<column>`, `fk_<table>_<column>_<referred table>`, `ck_<table>_<name>`, `ix_<column label>` for an unnamed index ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
@@ -171,7 +171,7 @@ The column stores the values of `AuditEventType`: `register`, `login_success`, `
 
 ## Schema: `idempotency_keys` (core)
 
-The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-keys-in-postgres-same-transaction.md), [api.md](api.md#idempotency-keys)). The model is `IdempotencyKey` in `src/app/core/idempotency.py`; importing `app.core` registers it, so Alembic sees it with the module tables. It has no foreign key: the core does not depend on a module's table.
+The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-keys-in-postgres-same-transaction.md), [api.md](api.md#idempotency-keys)). The model is `IdempotencyKey` in `src/app/core/idempotency/models.py`; importing `app.core` registers it, so Alembic sees it with the module tables. It has no foreign key: the core does not depend on a module's table.
 
 | Column | Type | Null | Notes |
 |---|---|---|---|

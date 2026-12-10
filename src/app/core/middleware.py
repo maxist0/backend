@@ -1,16 +1,6 @@
 """The request middleware: request id, access log, metrics, headers, body limit.
 
-One pure ASGI middleware. It runs in the request's own task, so the request
-id it binds is in every log line and problem response of the request. It
-also renders the 500 for an unhandled exception and the 413 for a body above
-the limit, so those responses get the same headers, metrics and access log
-as every other one. A dependency that needs the response a route sent (the
-idempotency guard) registers a `ResponseRecorder` under `RESPONSE_RECORDER`
-in the scope; the middleware hands it a copy of every response message.
-
-`create_app` adds it inside Starlette's `CORSMiddleware`: the 500 rendered
-here passes CORS on the way out and keeps the CORS headers. CORS preflights
-are answered by `CORSMiddleware` itself and do not reach this middleware.
+What it does and where it sits: documentation/general-structure.md#request-lifecycle.
 """
 
 import re

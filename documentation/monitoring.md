@@ -27,8 +27,8 @@ The metrics, health endpoints and the monitoring stack of the backend. Form: ref
 | `auth_refresh_token_reuse_tolerated_total` | counter | none; previous refresh tokens presented again within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS` that got a new pair | `src/app/modules/auth/service/sessions.py` |
 | `rate_limit_rejections_total` | counter | `policy` (fixed names such as `auth.login.ip`) | `src/app/core/rate_limiting.py` |
 | `rate_limit_fail_open_total` | counter | `policy`; requests let through unchecked because Redis was unreachable | `src/app/core/rate_limiting.py` |
-| `idempotency_requests_total` | counter | `outcome`: `stored` (ran, response stored), `not_stored` (ran or refused; nothing stored), `replayed`, `in_use` (409), `outcome_unknown` (409, a lost result), `reused` (422), `invalid` (400) | `src/app/core/idempotency.py` |
-| `idempotency_cleanup_capped_total` | counter | none; hourly cleanup runs that stopped at their cap (100 batches of 1000 rows) with expired keys left; counted in the worker | `src/app/core/idempotency.py` |
+| `idempotency_requests_total` | counter | `outcome`: `stored` (ran, response stored), `not_stored` (ran or refused; nothing stored), `replayed`, `in_use` (409), `outcome_unknown` (409, a lost result), `reused` (422), `invalid` (400) | `src/app/core/idempotency/guard.py` |
+| `idempotency_cleanup_capped_total` | counter | none; hourly cleanup runs that stopped at their cap (100 batches of 1000 rows) with expired keys left; counted in the worker | `src/app/core/idempotency/cleanup.py` |
 | `process_*`, `python_gc_*` | standard collectors | | `prometheus_client` |
 
 - `route` is the route template (`/api/v1/users/me`, `/api/v1/notes/{note_id}`) or `unmatched`, so arbitrary request paths cannot create label values.

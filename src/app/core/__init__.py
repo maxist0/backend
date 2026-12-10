@@ -1,8 +1,4 @@
-"""Public facade of the core.
-
-Modules import infrastructure from here, not from the submodules:
-
-    from app.core import DbSession, SettingsDep, get_logger, task
+"""Public facade of the core: modules import from here, never from the submodules.
 
 The core never imports from `app.modules`. Importing this package reads no
 settings and opens no connection.

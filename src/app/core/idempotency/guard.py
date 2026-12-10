@@ -1,23 +1,7 @@
-"""Idempotency keys: a retried request with the same key is answered, not repeated.
+"""The route guard of `Idempotency-Key`: claim the key, then store or replay.
 
-A route opts in with the `Idempotent` marker from `app.modules.users`, which
-is `idempotent(scope=...)` bound to the signed-in user. The contract follows
-draft-ietf-httpapi-idempotency-key-header; the design is ADR 0014. Without
-the header a request runs as usual.
-
-The guard inserts the key row `(scope, key, fingerprint)` in the request's
-own session before the route runs, so the row commits with the service's
-commit or not at all: a request never runs twice, not even after a crash. A
-parallel request with the same key waits on the unique index for at most
-500 ms and then gets 409. The request middleware hands every response
-message to a recorder; after the route the guard stores the response on the
-row and commits, which also commits the row of a route that wrote nothing.
-
-A response is stored only if the row was committed and the status is below
-500 and not 429 (`is_storable_status`). An error that rolled everything back
-leaves no row, so a retry runs again. A committed row that has had no
-response for `_IN_FLIGHT_SECONDS` belongs to a request whose outcome is
-unknown: a retry gets 409 and never runs it again.
+Contract: documentation/api.md#idempotency-keys. Flow and storage rules:
+documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md
 """
 
 import hashlib
@@ -27,50 +11,35 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, NoReturn
 
-from fastapi import Depends, FastAPI, Request, Response, params
-from fastapi.dependencies.models import Dependant
-from fastapi.routing import iter_route_contexts
+from fastapi import Depends, Request, Response, params
 from prometheus_client import Counter
-from sqlalchemy import (
-    CheckConstraint,
-    Index,
-    LargeBinary,
-    SmallInteger,
-    String,
-    UniqueConstraint,
-    delete,
-    func,
-    select,
-    text,
-    update,
-)
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
-from starlette.routing import BaseRoute
 from starlette.types import Message
-from taskiq import TaskiqDepends
 
-from app.core.config import Settings, get_settings
-from app.core.database import Base, CreatedAt, DbSession, UUIDPrimaryKey
+from app.core.config import get_settings
+from app.core.database import DbSession
 from app.core.errors import (
-    AppError,
-    BadRequest,
-    Conflict,
     RateLimitedError,
     log_unexpected_error,
-    problem_responses,
     render_handled_error,
     sqlstate,
 )
+from app.core.idempotency.errors import (
+    IdempotencyKeyInUseError,
+    IdempotencyKeyInvalidError,
+    IdempotencyKeyReusedError,
+    IdempotencyOutcomeUnknownError,
+    IdempotentReplayError,
+)
+from app.core.idempotency.models import IdempotencyKey
 from app.core.logging import get_logger
 from app.core.middleware import RESPONSE_RECORDER, route_template
 from app.core.security import derive_key
-from app.core.tasks import TaskDbSession, task
 
 logger = get_logger(__name__)
 
@@ -82,7 +51,6 @@ REPLAYED_HEADER = "Idempotent-Replayed"
 # characters: in a route scope all anonymous clients share the key space,
 # and a short key could be guessed (draft section 5). A UUID has 36.
 _KEY = re.compile(r"[A-Za-z0-9+/=_.:~-]{16,255}")
-_CODE = re.compile(r"`([a-z0-9_]+)`")
 _FINGERPRINT_LABEL = b"idempotency fingerprint key v1"
 
 # How long a request waits for a parallel one with the same key before it
@@ -103,9 +71,6 @@ _MAX_STORED_BODY = 64 * 1024
 # middleware's headers) or must never be repeated (`Set-Cookie`).
 _STORED_HEADERS = frozenset({b"content-type", b"location", b"www-authenticate"})
 
-CLEANUP_BATCH_SIZE = 1000
-CLEANUP_MAX_BATCHES = 100
-
 REQUESTS = Counter(
     "idempotency_requests_total",
     "Requests with an Idempotency-Key, by outcome.",
@@ -121,96 +86,10 @@ for _outcome in (
     "invalid",
 ):
     REQUESTS.labels(outcome=_outcome)
-# Counted in the worker. A capped run leaves rows for the next hour; runs that
-# keep hitting the cap mean keys arrive faster than the cleanup deletes them.
-CLEANUP_CAPPED = Counter(
-    "idempotency_cleanup_capped_total",
-    "Cleanup runs that stopped at the batch cap with expired keys left.",
-)
-
-
-class IdempotencyKey(UUIDPrimaryKey, CreatedAt, Base):
-    """A used idempotency key and, once known, the response to replay."""
-
-    __tablename__ = "idempotency_keys"
-    __table_args__ = (
-        UniqueConstraint("scope", "key"),
-        Index("ix_idempotency_keys_created_at", "created_at"),
-        CheckConstraint(
-            "response_status BETWEEN 100 AND 599", name="response_status_range"
-        ),
-        CheckConstraint(
-            "(response_status IS NULL) = (response_headers IS NULL) "
-            "AND (response_status IS NULL) = (response_body IS NULL)",
-            name="response_complete",
-        ),
-    )
-
-    # `user:<uuid>` or `route:<METHOD> <path template>`.
-    scope: Mapped[str] = mapped_column(String(300))
-    key: Mapped[str] = mapped_column(String(255))
-    # HMAC-SHA256 of the request; see `request_fingerprint`.
-    fingerprint: Mapped[bytes] = mapped_column(LargeBinary)
-    response_status: Mapped[int | None] = mapped_column(SmallInteger)
-    # `[[name, value], ...]` of the headers in `_STORED_HEADERS`.
-    response_headers: Mapped[list[list[str]] | None] = mapped_column(JSONB)
-    response_body: Mapped[bytes | None] = mapped_column(LargeBinary)
-
-
-class IdempotencyKeyInvalidError(BadRequest):
-    """400: the `Idempotency-Key` header is malformed or sent twice."""
-
-    code = "idempotency_key_invalid"
-    detail = (
-        "The Idempotency-Key header must be one value of 16 to 255 characters "
-        "(letters, digits and + / = _ . : ~ -), optionally in double quotes."
-    )
-
-
-class IdempotencyKeyInUseError(Conflict):
-    """409: a request with this key is still being processed."""
-
-    code = "idempotency_key_in_use"
-    detail = "A request with this Idempotency-Key is still being processed."
-
-    def __init__(self) -> None:
-        super().__init__(headers={"Retry-After": "1"})
-
-
-class IdempotencyOutcomeUnknownError(Conflict):
-    """409: a request with this key ran, but its response is not available."""
-
-    code = "idempotency_outcome_unknown"
-    detail = (
-        "A request with this Idempotency-Key was processed, but its result is "
-        "not available. Do not retry with this key; read the current state."
-    )
-
-
-class IdempotencyKeyReusedError(AppError):
-    """422: the key was used before for a different request."""
-
-    status = 422
-    code = "idempotency_key_reused"
-    detail = "This Idempotency-Key was used for a different request."
-
-
-class IdempotentReplayError(Exception):
-    """Carries a stored response to the handler that sends it.
-
-    Raised by the guard before the route runs; not an error of the request.
-    """
-
-    def __init__(self, response: Response) -> None:
-        super().__init__("replay")
-        self.response = response
 
 
 def parse_key(values: Sequence[str]) -> str | None:
-    """The key of an `Idempotency-Key` header, or None without the header.
-
-    Accepts the draft's Structured Field string (`"<key>"`) and a bare token
-    (`<key>`); both mean the same key. Keys compare exactly.
+    """The key of an `Idempotency-Key` header, bare or quoted; None without one.
 
     Args:
         values: Every value of the header in the request.
@@ -236,13 +115,22 @@ def request_fingerprint(
 ) -> bytes:
     """HMAC-SHA256 of a request, to tell a retry from another request.
 
-    Each part is length-prefixed, so no two different requests share an
-    input. The path is included because the same key on another object or
-    route is another request. The HMAC key is derived from `secret`
-    (`JWT_SECRET_KEY`) for this purpose only; without it a stored
-    fingerprint cannot be tested against guessed passwords.
+    Args:
+        secret: `JWT_SECRET_KEY`; the HMAC key is derived from it for this
+            purpose only.
+        method: The request method.
+        path: The request path; the same key on another object is another
+            request.
+        query: The raw query string.
+        body: The raw body.
+
+    Returns:
+        The 32-byte digest.
     """
+    # A derived key: without the secret, a stored fingerprint cannot be
+    # tested against guessed passwords.
     mac = hmac.new(derive_key(secret, _FINGERPRINT_LABEL), digestmod=hashlib.sha256)
+    # Length-prefixed, so no two different requests share an input.
     for part in (method.encode(), path.encode(errors="surrogateescape"), query, body):
         mac.update(len(part).to_bytes(8, "big"))
         mac.update(part)
@@ -278,12 +166,9 @@ class RecordedResponse:
 
 
 def is_storable_status(status: int) -> bool:
-    """Whether a response with `status` may be stored for replay.
-
-    Not a 5xx: the outcome is unknown, and a replay would claim a failure
-    that may not be one. Not a 429: a limit refuses before the work, so the
-    retry must run.
-    """
+    """Whether a response with `status` may be stored for replay."""
+    # A 5xx has an unknown outcome, and its replay would claim a failure that
+    # may not be one. A 429 refuses before the work, so the retry must run.
     return status < HTTPStatus.INTERNAL_SERVER_ERROR and (
         status != HTTPStatus.TOO_MANY_REQUESTS
     )
@@ -396,14 +281,11 @@ async def _store(
 async def _finish_after_error(
     db: AsyncSession, row_id: uuid.UUID, exc: Exception
 ) -> None:
-    """Store the error response if the row was committed before the error.
-
-    The rollback discards what the error left uncommitted, as `get_db`
-    would. The statements below then find the row only if an earlier
-    commit of the request (a refusal's counters, a password confirmation)
-    committed it: such a request must not run again.
-    """
+    """Store the error response if the row was committed before the error."""
     try:
+        # Discards what the error left uncommitted, as `get_db` would. The
+        # row is still found only if an earlier commit of the request (a
+        # refusal's counters, say) wrote it: that request must not run again.
         await db.rollback()
         if isinstance(exc, RateLimitedError):
             # Delete a committed row, so the retry runs again.
@@ -480,7 +362,7 @@ async def _finish_after_success(
 
 # The guard functions `idempotent` created; the OpenAPI step and the tests
 # find marked routes by them.
-_GUARDS: set[Callable[..., object]] = set()
+GUARDS: set[Callable[..., object]] = set()
 
 
 def idempotent(
@@ -488,16 +370,9 @@ def idempotent(
 ) -> params.Depends:
     """A route dependency that makes a route accept `Idempotency-Key`.
 
-    Modules use the bound marker `Idempotent` from `app.modules.users`,
-    listed after the route's rate limits:
-
-        @router.post("", dependencies=[rate_limit(...), Idempotent], ...)
-
-    The service is unchanged: it commits once, and the key row commits with
-    it. Because the guard commits after the route, a service of such a
-    route must not roll back the request's transaction on its success path
-    (end a read transaction with `commit()`) and must not leave writes
-    uncommitted on purpose.
+    Modules use the bound marker `Idempotent` from `app.modules.users`, last
+    in `dependencies` after the rate limits; the rules for the service behind
+    it are in documentation/module-features.md#making-a-route-idempotent.
 
     Args:
         scope: A FastAPI dependency returning the caller's scope id (the
@@ -545,182 +420,6 @@ def idempotent(
             raise
         await _finish_after_success(db, row_id, recorder)
 
-    _GUARDS.add(idempotency_guard)
+    GUARDS.add(idempotency_guard)
     dependency: params.Depends = Depends(idempotency_guard)
     return dependency
-
-
-def marks_idempotent(dependant: Dependant) -> bool:
-    """Whether a route's dependency tree contains an `idempotent` guard."""
-    if dependant.call in _GUARDS:
-        return True
-    return any(marks_idempotent(sub) for sub in dependant.dependencies)
-
-
-def _header_parameter(retention_hours: int) -> dict[str, Any]:
-    # Any: an OpenAPI parameter object is arbitrary JSON.
-    return {
-        "name": IDEMPOTENCY_KEY_HEADER,
-        "in": "header",
-        "required": False,
-        "schema": {"type": "string"},
-        "description": (
-            "Optional. A unique value per intended operation (a UUID), 16 to 255 "
-            "characters of letters, digits and `+ / = _ . : ~ -`, bare or as a "
-            "quoted string. A retry with the same key and the same request gets "
-            "the stored response with `Idempotent-Replayed: true` instead of "
-            f"running again. Keys are kept for {retention_hours} hours; use a new "
-            "key whenever the request changes."
-        ),
-    }
-
-
-def merge_error_responses(operation: dict[str, Any]) -> None:
-    """Add the idempotency problem codes to an OpenAPI operation's responses.
-
-    A status the route documents already gets the codes appended to its
-    description; a new status gets a `problem_responses` entry.
-
-    Args:
-        operation: The operation object, changed in place. Any: OpenAPI
-            JSON is arbitrary.
-    """
-    responses: dict[str, Any] = operation.setdefault("responses", {})
-    for error in (
-        IdempotencyKeyInvalidError,
-        IdempotencyKeyInUseError,
-        IdempotencyOutcomeUnknownError,
-        IdempotencyKeyReusedError,
-    ):
-        entry = responses.setdefault(
-            str(error.status), problem_responses(error)[error.status]
-        )
-        codes = _CODE.findall(entry.get("description", ""))
-        if error.code not in codes:
-            codes.append(error.code)
-        entry["description"] = f"{HTTPStatus(error.status).phrase}: " + ", ".join(
-            f"`{code}`" for code in codes
-        )
-    operation["responses"] = dict(sorted(responses.items()))
-
-
-def document_idempotent_routes(
-    schema: dict[str, Any], routes: Sequence[BaseRoute], *, retention_hours: int
-) -> None:
-    """Add the header and the idempotency errors to every marked operation.
-
-    Modules write only the marker; this keeps their OpenAPI complete.
-
-    Args:
-        schema: The generated OpenAPI document, changed in place.
-        routes: The app's routes.
-        retention_hours: `IDEMPOTENCY_RETENTION_HOURS`, stated in the
-            header's description.
-    """
-    paths: dict[str, Any] = schema.get("paths", {})
-    for context in iter_route_contexts(routes):
-        dependant: Dependant | None = getattr(context, "dependant", None)
-        path = context.path_format
-        if dependant is None or path is None or not marks_idempotent(dependant):
-            continue
-        for method in sorted(context.methods or ()):
-            operation = paths.get(path, {}).get(method.lower())
-            if operation is None:
-                continue
-            operation.setdefault("parameters", []).append(
-                _header_parameter(retention_hours)
-            )
-            merge_error_responses(operation)
-
-
-async def _replay(_request: Request, exc: IdempotentReplayError) -> Response:
-    return exc.response
-
-
-def register_idempotency(app: FastAPI, settings: Settings) -> None:
-    """Install the replay handler and the OpenAPI step on `app`.
-
-    Called by `create_app` after `register_error_handlers`.
-
-    Args:
-        app: The application.
-        settings: Its settings; the OpenAPI text states the retention.
-    """
-    app.exception_handler(IdempotentReplayError)(_replay)
-    generate_openapi = app.openapi
-
-    def openapi() -> dict[str, Any]:
-        first = app.openapi_schema is None
-        schema = generate_openapi()
-        if first:
-            document_idempotent_routes(
-                schema,
-                app.routes,
-                retention_hours=settings.IDEMPOTENCY_RETENTION_HOURS,
-            )
-        return schema
-
-    # Assigning `app.openapi` is FastAPI's documented extension point.
-    app.openapi = openapi  # type: ignore[method-assign]
-
-
-async def delete_expired_keys(
-    db: AsyncSession, retention: timedelta, *, batch_size: int, max_batches: int
-) -> tuple[int, bool]:
-    """Delete keys older than `retention`, one transaction per batch.
-
-    Rows locked by a request storing its response are skipped (`SKIP
-    LOCKED`) and go in the next run.
-
-    Returns:
-        The number of deleted rows, and whether the run hit `max_batches`.
-    """
-    total = 0
-    for _ in range(max_batches):
-        batch = (
-            select(IdempotencyKey.id)
-            .where(IdempotencyKey.created_at < func.now() - retention)
-            .order_by(IdempotencyKey.created_at)
-            .limit(batch_size)
-            .with_for_update(skip_locked=True)
-        )
-        result = await db.execute(
-            delete(IdempotencyKey)
-            .where(IdempotencyKey.id.in_(batch.scalar_subquery()))
-            .returning(IdempotencyKey.id)
-            .execution_options(synchronize_session=False)
-        )
-        deleted = len(result.all())
-        await db.commit()
-        total += deleted
-        if deleted < batch_size:
-            return total, False
-    return total, True
-
-
-@task(
-    task_name="maintenance.idempotency_cleanup",
-    retry_on_error=True,
-    schedule=[{"cron": "23 * * * *"}],
-)
-async def idempotency_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
-    """Delete idempotency keys past `IDEMPOTENCY_RETENTION_HOURS`, hourly.
-
-    At most `CLEANUP_MAX_BATCHES` batches of `CLEANUP_BATCH_SIZE` rows per
-    run, like `auth.cleanup`; the next run continues. A capped run logs at
-    warning level and counts `idempotency_cleanup_capped_total`. Idempotent:
-    a second run, in parallel or later, finds only what the first left.
-
-    Args:
-        db: The task's database session.
-    """
-    deleted, capped = await delete_expired_keys(
-        db,
-        timedelta(hours=get_settings().IDEMPOTENCY_RETENTION_HOURS),
-        batch_size=CLEANUP_BATCH_SIZE,
-        max_batches=CLEANUP_MAX_BATCHES,
-    )
-    if capped:
-        CLEANUP_CAPPED.inc()
-    log = logger.warning if capped else logger.info
-    log("idempotency.cleanup_done", deleted=deleted, capped=capped)

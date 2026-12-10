@@ -1,28 +1,7 @@
-"""Rate limits on Redis: `rate_limit` for routes, `hit` for services.
+"""Rate limits on Redis: `rate_limit` for routes, `hit` for services (API only).
 
-A policy has a fixed name (`auth.login.ip`), a limit (`"10/15 minutes"`)
-and a key: the identifier it counts, such as the client address, a user id
-or a normalised email address. Every request with the same key adds one
-entry to a sliding-window log in Redis (cashews `slice_incr`, one atomic Lua
-script); once the window holds more entries than the limit allows, the
-request is refused with `RateLimitedError` (429 with `Retry-After`). A
-refused request is recorded too, so a client that keeps sending stays
-refused until it pauses.
-
-Redis keys hold no identifier in clear text: the key is
-`rate_limit:<policy>:<digest>`, where the digest is an HMAC-SHA256 of the
-policy and the identifier. Its key is derived from `JWT_SECRET_KEY` with a
-fixed label, so whoever can read Redis cannot test guesses (all IPv4
-addresses, a list of email addresses) against the keys.
-
-When the store fails (any Redis error: unreachable, timeout, out of memory,
-read-only), a check lets the request through (fail-open), and the checks
-of the next few seconds skip the store, so an outage adds no latency to
-every request. `rate_limit_fail_open_total` counts each such request, and
-`rate_limit.fail_open` is logged at most once a minute per process.
-`RATE_LIMIT_ENABLED=false` turns every check off.
-
-Only the API process can check limits: the API lifespan sets up the store.
+Sliding-window logs keyed by an HMAC of the identifier, fail-open on a Redis
+error: ADR 0013 and documentation/module-features.md#rate-limiting-a-route.
 """
 
 import asyncio
@@ -69,6 +48,8 @@ _UNIT_SECONDS = {"second": 1, "minute": 60, "hour": 3_600, "day": 86_400}
 
 # Domain separation: the HMAC key for rate-limit identifiers is derived from
 # JWT_SECRET_KEY under this label (`derive_key`) and is used for nothing else.
+# Whoever reads Redis cannot test guesses (every IPv4 address, a list of
+# email addresses) against the keys without that secret.
 _KEY_LABEL = b"rate-limit identifier key v1"
 # 128 bits of the HMAC: collisions between identifiers stay negligible.
 _DIGEST_HEX_LENGTH = 32
@@ -128,9 +109,8 @@ def _checked_policy(name: str) -> str:
 def client_address(host: str) -> str:
     """Normalise a client address into the identifier a per-IP policy counts.
 
-    IPv4 addresses (also IPv4-mapped IPv6 ones) count one by one, IPv6
-    addresses per /64 network. A value that is not an IP address, such as
-    the host of a test client, is used as it is.
+    IPv4 addresses (also IPv4-mapped ones) count one by one, IPv6 addresses
+    per /64; anything else (a test client's host) is used as it is.
     """
     try:
         address = ipaddress.ip_address(host)
@@ -146,24 +126,18 @@ def client_address(host: str) -> str:
 
 
 def by_ip(request: Request) -> str:
-    """Rate-limit key of a route: the client's address.
-
-    Only the ASGI scope is read. uvicorn puts the forwarded client address
-    there for proxies listed in `FORWARDED_ALLOW_IPS`; the API never parses
-    `X-Forwarded-For` itself. Without a client address (a Unix socket
-    without a proxy) all such requests share one key, which limits them
-    together rather than not at all.
-    """
+    """Rate-limit key of a route: the client's address."""
+    # Only the ASGI scope: uvicorn puts the forwarded address there for the
+    # proxies in `FORWARDED_ALLOW_IPS`; `X-Forwarded-For` is never parsed
+    # here. Without an address (a Unix socket) all such requests share a key.
     return client_address(request.client.host if request.client else "")
 
 
 def by_ipv6_48(request: Request) -> str | None:
-    """Rate-limit key of a route: the client's IPv6 /48 network.
+    """Rate-limit key of a route: the client's IPv6 /48 network, None for IPv4.
 
-    For a coarser second policy next to `by_ip`: it bounds a client that
-    rotates through the /64s of its site. IPv4 clients (also IPv4-mapped
-    ones) return None and are not counted by it; their per-address policy
-    already limits them.
+    A coarser second policy next to `by_ip`, for a client that rotates
+    through the /64s of its site.
     """
     host = request.client.host if request.client else ""
     try:
@@ -184,13 +158,9 @@ def _redis_key(policy: str, identifier: str, secret: str) -> str:
 
 
 def _retry_after(ttl: int, window: int) -> int:
-    """Seconds until the policy's log is empty, never too early.
-
-    The log key expires one window after its newest entry, so its TTL is
-    when every entry has left the window. Redis rounds the TTL to the
-    nearest second, hence one more second; the wait is never longer than
-    the window. A negative TTL means the key is gone already.
-    """
+    """Seconds until the policy's log is empty, never too early."""
+    # The key expires one window after its newest entry. Redis rounds the TTL
+    # to the second, hence one more; a negative TTL means the key is gone.
     return min(max(ttl, 0) + 1, window)
 
 
@@ -287,14 +257,8 @@ def warn_if_disabled(settings: Settings) -> None:
 async def hit(policy: str, limit: str, *, key: str) -> None:
     """Count one request against a rate limit; refuse it above the limit.
 
-    For limits keyed by request data (an email address, a submitted
-    username, a session family) inside a service or dependency. Call it
-    before any work the limit protects, such as a database lookup or a
-    password hash. Routes keyed by the client or the user use `rate_limit`.
-
-    Only in the API process: the API lifespan sets up the store
-    (`setup_cache`). Elsewhere, in a worker task for example, it raises
-    cashews' `NotConfiguredError`.
+    For limits keyed by request data, called before the work they protect;
+    API process only. See documentation/module-features.md#rate-limiting-a-route.
 
     Args:
         policy: Fixed policy name, `<module>.<action>.<key kind>`, for
@@ -354,15 +318,9 @@ type RateLimitKey = Callable[..., str | None] | Callable[..., Awaitable[str | No
 def rate_limit(policy: str, limit: str, *, key: RateLimitKey) -> params.Depends:
     """A route dependency that counts each request against a rate limit.
 
-    Usage:
-        @router.post(
-            "",
-            dependencies=[rate_limit("notes.create.user", "30/minute", key=by_user)],
-            responses=problem_responses(RateLimitedError, ...),
-        )
-
-    The limit and the name are checked when the route is defined. The
-    route lists `RateLimitedError` in its `responses`.
+    The limit and the name are checked when the route is defined; the route
+    lists `RateLimitedError` in its `responses`. Usage:
+    documentation/module-features.md#rate-limiting-a-route.
 
     Args:
         policy: Fixed policy name, see `hit`.

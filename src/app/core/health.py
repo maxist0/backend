@@ -1,9 +1,6 @@
 """Liveness, readiness and the Prometheus endpoint (all without the API prefix).
 
-The metrics use prometheus_client's default registry, which also carries
-the process and garbage-collector collectors. One uvicorn process per
-container is assumed; several worker processes in one container would need
-prometheus_client's multiprocess mode.
+One process per container is assumed: documentation/monitoring.md#api-metrics.
 """
 
 import asyncio

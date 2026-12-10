@@ -4,6 +4,8 @@ Restricted sessions: `documentation/authentication.md#forced-password-change`.
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
+from enum import Enum, unique
 from typing import Annotated
 
 import structlog
@@ -61,6 +63,55 @@ oauth2_scheme = _PasswordBearer(auto_error=True)
 optional_oauth2_scheme = _PasswordBearer(auto_error=False)
 
 
+@unique
+class _Refusal(Enum):
+    """Why the account of a valid access token is refused; values are the details."""
+
+    USER_NOT_FOUND = "User not found"
+    DEACTIVATED = "Account is deactivated"
+    LOCKED = "Account is locked"
+    OUTDATED = "Invalid or expired access token"
+    PASSWORD_CHANGE_REQUIRED = PasswordChangeRequiredError.detail
+
+
+def _check_account(
+    user: User | None,
+    token_data: TokenData,
+    *,
+    allow_password_change: bool,
+    log_outdated: bool,
+) -> User | _Refusal:
+    """The user of an access token if its account may act, else the refusal.
+
+    The 401 reasons come before the 403 `PASSWORD_CHANGE_REQUIRED`, so an
+    outdated token is refreshed before the client sees the restriction.
+
+    Args:
+        user: The user the token names, or None if there is none.
+        token_data: The decoded token.
+        allow_password_change: Admit an account with a pending forced
+            password change.
+        log_outdated: Log `auth.access_token_outdated` for a token older
+            than the last password change.
+
+    Returns:
+        The user, or the first reason that refuses it.
+    """
+    if user is None:
+        return _Refusal.USER_NOT_FOUND
+    if not user.is_active:
+        return _Refusal.DEACTIVATED
+    if user.is_admin_locked():
+        return _Refusal.LOCKED
+    if user.password_changed_after(token_data.issued_at):
+        if log_outdated:
+            logger.info("auth.access_token_outdated", user_id=str(user.id))
+        return _Refusal.OUTDATED
+    if user.password_change_required and not allow_password_change:
+        return _Refusal.PASSWORD_CHANGE_REQUIRED
+    return user
+
+
 async def get_current_token_data(
     token: Annotated[str, Depends(oauth2_scheme)],
 ) -> TokenData:
@@ -82,18 +133,14 @@ async def get_current_user_allow_password_change(
             token predates the last password change.
     """
     user = await crud.get_user_by_id(db, uuid.UUID(token_data.user_id))
-    if user is None:
-        raise Unauthorized("User not found")
-    if not user.is_active:
-        raise Unauthorized("Account is deactivated")
-    if user.is_admin_locked():
-        raise Unauthorized("Account is locked")
-    if user.password_changed_after(token_data.issued_at):
-        logger.info("auth.access_token_outdated", user_id=str(user.id))
-        raise Unauthorized("Invalid or expired access token")
+    checked = _check_account(
+        user, token_data, allow_password_change=True, log_outdated=True
+    )
+    if isinstance(checked, _Refusal):
+        raise Unauthorized(checked.value)
     # user_id only: no usernames or emails in logs.
-    structlog.contextvars.bind_contextvars(user_id=str(user.id))
-    return user
+    structlog.contextvars.bind_contextvars(user_id=str(checked.id))
+    return checked
 
 
 async def get_current_user(
@@ -101,15 +148,39 @@ async def get_current_user(
 ) -> User:
     """Return the authenticated user, unless a password change is pending.
 
-    A refused token is a 401 before it is a 403.
-
     Raises:
         PasswordChangeRequiredError: An administrator forced a password
             change that has not happened yet.
     """
+    # The 401 checks ran in the dependency above; only the 403 is left.
     if user.password_change_required:
         raise PasswordChangeRequiredError()
     return user
+
+
+async def _user_of_token(
+    db: AsyncSession,
+    token: str,
+    *,
+    allow_password_change: bool,
+    log_outdated: bool,
+) -> User | None:
+    """Return the user of a valid access token, with the checks of `CurrentUser`."""
+    try:
+        token_data = decode_token(token)
+        if not token_data:
+            return None
+        user = await crud.get_user_by_id(db, uuid.UUID(token_data.user_id))
+    except Exception as e:  # noqa: BLE001 - an optional user never fails the request
+        logger.warning("auth.optional_auth_failed", error_type=type(e).__name__)
+        return None
+    checked = _check_account(
+        user,
+        token_data,
+        allow_password_change=allow_password_change,
+        log_outdated=log_outdated,
+    )
+    return None if isinstance(checked, _Refusal) else checked
 
 
 async def get_optional_user(
@@ -119,37 +190,9 @@ async def get_optional_user(
     """Return User if a valid token is present, None otherwise."""
     if not token:
         return None
-    return await _user_of_token(db, token, log_outdated=True)
-
-
-async def _user_of_token(
-    db: AsyncSession,
-    token: str,
-    *,
-    log_outdated: bool,
-    allow_password_change: bool = False,
-) -> User | None:
-    """Return the user of a valid access token, with the checks of `CurrentUser`.
-
-    A pending password change counts as no user unless `allow_password_change`.
-    """
-    try:
-        token_data = decode_token(token)
-        if not token_data:
-            return None
-        user = await crud.get_user_by_id(db, uuid.UUID(token_data.user_id))
-    except Exception as e:  # noqa: BLE001 - an optional user never fails the request
-        logger.warning("auth.optional_auth_failed", error_type=type(e).__name__)
-        return None
-    if user is None or not user.is_active or user.is_admin_locked():
-        return None
-    if user.password_changed_after(token_data.issued_at):
-        if log_outdated:
-            logger.info("auth.access_token_outdated", user_id=str(user.id))
-        return None
-    if user.password_change_required and not allow_password_change:
-        return None
-    return user
+    return await _user_of_token(
+        db, token, allow_password_change=False, log_outdated=True
+    )
 
 
 # The authenticated, active, not admin-locked user; 401 otherwise, and 403
@@ -190,36 +233,34 @@ def _bearer_token(request: Request) -> str | None:
     return token
 
 
-async def idempotency_scope(request: Request, db: DbSession) -> str | None:
-    """Idempotency scope of a request: the signed-in user's id, else None.
+def _idempotency_scope(
+    *, allow_password_change: bool
+) -> Callable[[Request, AsyncSession], Awaitable[str | None]]:
+    """Build an idempotency scope: the signed-in user's id, else None.
 
-    The checks of `OptionalUser`: a replay skips the route's `CurrentUser`.
-    See `documentation/authentication.md#forced-password-change`.
+    The checks of `OptionalUser`, because a replay skips the route's
+    `CurrentUser`; see `documentation/authentication.md#forced-password-change`.
     """
-    token = _bearer_token(request)
-    if token is None:
-        return None
-    # Not logged here: on a route that requires the user, `CurrentUser`
-    # refuses the same token and logs it once.
-    user = await _user_of_token(db, token, log_outdated=False)
-    return str(user.id) if user is not None else None
+
+    async def scope(request: Request, db: DbSession) -> str | None:
+        token = _bearer_token(request)
+        if token is None:
+            return None
+        # Not logged here: on a route that requires the user, `CurrentUser`
+        # refuses the same token and logs it once.
+        user = await _user_of_token(
+            db, token, allow_password_change=allow_password_change, log_outdated=False
+        )
+        return str(user.id) if user is not None else None
+
+    return scope
 
 
-async def password_change_idempotency_scope(
-    request: Request, db: DbSession
-) -> str | None:
-    """`idempotency_scope` that keeps a restricted session in its user scope.
-
-    For the password change, whose retry comes after the restriction ended.
-    """
-    token = _bearer_token(request)
-    if token is None:
-        return None
-    user = await _user_of_token(
-        db, token, log_outdated=False, allow_password_change=True
-    )
-    return str(user.id) if user is not None else None
-
+# Idempotency scope of a request: the signed-in user's id, else None.
+idempotency_scope = _idempotency_scope(allow_password_change=False)
+# The scope of the password change, whose retry comes after the restriction
+# ended: a restricted session keeps its user scope.
+password_change_idempotency_scope = _idempotency_scope(allow_password_change=True)
 
 # Marks a route as accepting `Idempotency-Key`: `dependencies=[..., Idempotent]`
 # after the route's rate limits. See `app.core.idempotency`.

@@ -1,15 +1,7 @@
-"""Keyset pagination for list routes: `Pagination`, `paginate`, `Page`.
+"""Keyset pagination for list routes: `Pagination`, `paginate`, `Page` (ADR 0017).
 
-A list route takes `page: Pagination` (query `limit` and `cursor`), its crud
-function runs `paginate(db, statement, key=Model.id, page=page)`, and the
-route returns `Page[XResponse]`. Pages run newest first along one unique,
-immutable UUID column, normally the UUIDv7 primary key, so rows inserted or
-deleted between two requests never shift a page: no duplicates, no gaps.
-
-The cursor is the last row's key, base64url-encoded without padding. It is
-opaque to clients and not signed: it only says where to continue, and the
-crud query applies the caller's own filters (ownership) on every page, so a
-forged cursor cannot reach rows the caller may not see.
+Usage: documentation/module-features.md#listing-with-pagination. The cursor is
+not signed: the caller's filters run on every page, so a forged one reaches nothing.
 """
 
 import base64

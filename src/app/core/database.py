@@ -1,20 +1,6 @@
 """Database engine, sessions, declarative `Base`, model mixins, `value_enum`.
 
-Nothing is created at import time. `create_app()` creates an unbound
-session factory (the admin panel needs it while the app is assembled); the
-lifespan builds the engine with `build_engine()`, checks it with
-`init_db()` and binds the factory to it. `get_db` reads the factory from
-`request.app.state`.
-
-Usage in routers:
-    from app.core import DbSession
-
-    async def my_endpoint(db: DbSession) -> ...
-
-Usage in models:
-    from app.core import Base, Timestamps, UUIDPrimaryKey, value_enum
-
-    class Note(UUIDPrimaryKey, Timestamps, Base): ...
+Nothing is created at import time: documentation/database.md#engine-and-sessions.
 """
 
 import asyncio
@@ -61,10 +47,7 @@ logger = get_logger(__name__)
 
 
 def utcnow() -> datetime:
-    """Return the current time as a timezone-aware UTC `datetime`.
-
-    Used for timestamp columns and comparisons with them.
-    """
+    """Return the current time as a timezone-aware UTC `datetime`."""
     return datetime.now(UTC)
 
 
@@ -91,11 +74,8 @@ class Base(DeclarativeBase):
 class UUIDPrimaryKey:
     """Mixin: a UUIDv7 primary key `id`, generated in Python.
 
-    UUIDv7 (RFC 9562) starts with a millisecond timestamp, so new rows land
-    at the right end of the primary key index instead of on random pages.
-    The id reveals when its row was created. A table whose ids must not
-    reveal that declares its own `id` with `default=uuid.uuid4` instead of
-    using this mixin.
+    The id reveals when its row was created; see
+    documentation/database.md#model-conventions.
     """
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -104,12 +84,7 @@ class UUIDPrimaryKey:
 
 
 class CreatedAt:
-    """Mixin: `created_at`, set by the database when the row is inserted.
-
-    The server default also covers rows written outside the ORM. The ORM
-    reads the value back with `INSERT ... RETURNING`, so it is loaded after
-    the flush.
-    """
+    """Mixin: `created_at`, set by the database and read back after the flush."""
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), sort_order=1
@@ -119,15 +94,15 @@ class CreatedAt:
 class Timestamps(CreatedAt):
     """Mixin: `created_at` and `updated_at`, for rows that change.
 
-    The ORM sets `updated_at` on every UPDATE it emits, from the application
-    clock: a database-side value would leave the attribute expired, and an
-    async session cannot load it implicitly. An `update()` statement that
-    names the column sets it itself (`updated_at=func.now()`).
+    An `update()` statement sets `updated_at=func.now()` itself; see
+    documentation/database.md#model-conventions.
     """
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
+        # The application clock: a database-side value would leave the
+        # attribute expired, and an async session cannot load it implicitly.
         onupdate=utcnow,
         sort_order=2,
     )
@@ -142,12 +117,8 @@ def value_enum(
 ) -> Enum:
     """Column type that stores a Python enum's values in a checked VARCHAR.
 
-    The column holds `member.value` (`"login_success"`, not
-    `"LOGIN_SUCCESS"`), and a CHECK constraint named
-    `ck_<table>_<name>` limits it to the current values. A PostgreSQL enum
-    type is not used: it cannot drop a value. Adding or removing a value
-    needs a migration that replaces the CHECK constraint; autogenerate does
-    not detect it.
+    A changed value needs a migration that autogenerate does not detect;
+    see documentation/database.md#model-conventions.
 
     Args:
         enum_class: The Python enum; its values must be strings.
@@ -177,14 +148,14 @@ class UnsupportedEventLoopError(RuntimeError):
 def ensure_supported_event_loop() -> None:
     """Fail fast when psycopg cannot run on the current event loop.
 
-    psycopg 3 does not support Windows' default `ProactorEventLoop`
-    (https://www.psycopg.org/psycopg3/docs/advanced/async.html). uvicorn uses
-    that loop on Windows for a single process; `run.py` selects a
-    `SelectorEventLoop` instead, `fastapi dev` (reload) and multi-worker
-    runs get one from uvicorn. The `taskiq worker` CLI always uses the
-    default loop; `python -m app.worker` selects a `SelectorEventLoop`.
     Must be called inside the running loop.
+
+    Raises:
+        UnsupportedEventLoopError: Windows' `ProactorEventLoop`; the message
+            names the launchers that select a `SelectorEventLoop`.
     """
+    # psycopg 3 does not support it:
+    # https://www.psycopg.org/psycopg3/docs/advanced/async.html
     if sys.platform == "win32":
         loop = asyncio.get_running_loop()
         if isinstance(loop, asyncio.ProactorEventLoop):
@@ -199,12 +170,7 @@ def ensure_supported_event_loop() -> None:
 def build_engine(settings: Settings) -> AsyncEngine:
     """Create the async SQLAlchemy engine from `settings` (no I/O yet).
 
-    Driver: psycopg 3 (`postgresql+psycopg`; SQLAlchemy picks the async
-    variant for `create_async_engine`). psycopg prepares a statement on the
-    server after it ran `prepare_threshold` (default 5) times on one
-    connection; that is fine against PostgreSQL directly. Behind a PgBouncer
-    in transaction mode it needs PgBouncer >= 1.21 with
-    `max_prepared_statements`, or `prepare_threshold=None`.
+    Behind PgBouncer see documentation/database.md#engine-and-sessions.
     """
     url = make_url(settings.DATABASE_URL)  # validate and parse the URL
     logger.info("db.engine_creating", url=url.render_as_string(hide_password=True))
@@ -239,8 +205,7 @@ def create_session_factory(
 def _redact_db_secrets(message: str, database_url: str) -> str:
     """Remove the database URL and password from an error message.
 
-    Driver errors (psycopg, socket errors) can echo DSN fragments;
-    the password must never reach logs or tracebacks.
+    Driver errors can echo DSN fragments; the password must never reach logs.
     """
     url = make_url(database_url)
     masked = message.replace(database_url, url.render_as_string(hide_password=True))

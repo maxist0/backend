@@ -1,14 +1,7 @@
-"""Transactional email via fastapi-mail.
+"""Transactional email via fastapi-mail, configured on the first send.
 
-The mail client is built lazily on the first send (in practice: in the taskiq
-worker) from `Settings`; nothing is configured at import time. When the
-`MAIL_*` settings are incomplete, `get_mailer` returns None and
-`send_templated_email` sends nothing and returns False.
-
-Templates are rendered here, not by fastapi-mail: fastapi-mail accepts a
-single `TEMPLATE_FOLDER`, while a module's templates live in the module and
-extend `base.html` from the core. The search path is the module's directory
-first, then `CORE_TEMPLATE_DIR`.
+Templates are rendered here: fastapi-mail takes one template folder, while a
+module's templates live in the module and extend the core's `base.html`.
 """
 
 from functools import lru_cache
@@ -42,11 +35,8 @@ _SMTP_TRANSIENT_REPLIES = range(400, 500)
 class MailDeliveryError(RuntimeError):
     """Sending a mail failed for good; carries only the type of the cause.
 
-    Mail tasks raise it `from None` instead of the original exception: SMTP
-    errors can echo the recipient address, and taskiq logs the exception of
-    a failed task with its message and traceback. Build it with
-    `mail_delivery_error`, which picks the retried subclass for transient
-    causes.
+    Raised `from None`: SMTP errors can echo the recipient, and taskiq logs a
+    failed task's exception. Build it with `mail_delivery_error`.
     """
 
     def __init__(self, cause: BaseException | str) -> None:
@@ -60,12 +50,7 @@ class TransientMailDeliveryError(MailDeliveryError, TransientTaskError):
 
 
 def _is_transient(cause: BaseException) -> bool:
-    """Tell whether a failed send may succeed when tried again.
-
-    Transient: network errors and timeouts, and SMTP replies in the 4xx
-    range. A 5xx reply (unknown mailbox, bad credentials) and every other
-    exception (template errors, programming errors) are permanent.
-    """
+    """Whether a failed send may succeed again: network errors, timeouts, SMTP 4xx."""
     # fastapi-mail turns every error of connect and login into its own
     # ConnectionErrors, raised inside the `except` block, so the aiosmtplib
     # error is the implicit context (fastapi_mail/connection.py).

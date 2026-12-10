@@ -154,6 +154,29 @@ def test_layer_package_files_import_siblings_not_their_package() -> None:
     assert violations == []
 
 
+def test_core_files_import_siblings_not_a_facade() -> None:
+    """Core files import submodules, never `app.core` or their own package.
+
+    Both `__init__.py` files import the files below them, so importing one
+    back is a cycle (`app.core` imports `app.core.idempotency`, which imports
+    `app.core.idempotency.guard`).
+    """
+    packages = {
+        directory: f"app.core.{directory.name}"
+        for directory in CORE_DIR.iterdir()
+        if (directory / "__init__.py").is_file()
+    }
+    violations = [
+        f"{path.relative_to(CORE_DIR)}:{line}: {name}"
+        for path in sorted(CORE_DIR.rglob("*.py"))
+        if path.name != "__init__.py"
+        for line, name in _imported_modules(path)
+        if name in {"app.core", packages.get(path.parent)}
+    ]
+
+    assert violations == []
+
+
 def test_shared_layer_files_import_no_siblings() -> None:
     """`_shared.py` sits at the bottom of its package, so it cannot form a cycle."""
     violations = [

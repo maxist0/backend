@@ -1,17 +1,7 @@
 """Errors: the `AppError` family, RFC 9457 handlers and database error inspection.
 
-Services raise `AppError` subclasses; `register_error_handlers` turns them,
-request validation errors and Starlette `HTTPException`s into
-`application/problem+json` responses (RFC 9457) with a stable
-machine-readable `code` and the request id. Unexpected exceptions are
-rendered by the request middleware with `internal_error_response`, so the
-500 carries the same headers as every other response.
-
-PostgreSQL error text can contain row values (`DETAIL: Key (email)=(...)`),
-which are personal data. Code that reacts to a database error or logs one
-uses only the structured fields read here: the exception type, the SQLSTATE
-and the constraint name. They come from psycopg 3's diagnostics
-(`exc.orig.diag`), the only supported driver.
+Format: documentation/api.md#error-format. Database errors are read only
+through their type, SQLSTATE and constraint name: their text can hold row values.
 """
 
 import re
@@ -223,11 +213,9 @@ def problem_response(
     headers: Mapping[str, str] | None = None,
     extensions: dict[str, Any] | None = None,
 ) -> JSONResponse:
-    """Render an RFC 9457 problem response.
+    """Render an RFC 9457 problem response; extensions cannot replace its members.
 
-    `request_id` comes from the structlog context the request middleware
-    binds; it is omitted when there is none. Extensions cannot replace the
-    standard members.
+    `request_id` comes from the log context the request middleware binds.
     """
     body: dict[str, Any] = {
         "type": "about:blank",
@@ -318,10 +306,10 @@ async def _http_exception_handler(
 def render_handled_error(exc: Exception) -> Response | None:
     """The response the exception handlers give `exc`, rendered now.
 
-    For code that must know an error response before the handler sends it
-    (the idempotency guard stores it). The problem's `request_id` comes from
-    the same log context, so the result equals what the client receives.
-    None for an exception no handler renders (a 500).
+    The idempotency guard stores it; it equals what the client receives.
+
+    Returns:
+        The response, or None for an exception no handler renders (a 500).
     """
     if isinstance(exc, AppError):
         return _app_error_response(exc)
@@ -341,9 +329,8 @@ _BODY_TOO_LARGE_DETAIL = "The request body is larger than the server accepts."
 class BodyTooLargeError(StarletteHTTPException):
     """413: the request body grew past the limit while it was being read.
 
-    An `HTTPException` on purpose: FastAPI's body parsing passes those on
-    unchanged (it turns any other error into a 400), and the handler above
-    renders it as a problem with the framework code `content_too_large`.
+    An `HTTPException` on purpose: FastAPI's body parsing turns any other
+    error into a 400.
     """
 
     def __init__(self) -> None:
@@ -356,18 +343,10 @@ def body_too_large_response() -> JSONResponse:
 
 
 def register_error_handlers(app: FastAPI) -> None:
-    """Install the problem-details handlers and the `ProblemDetail` schema.
-
-    No handler is registered for `Exception`: Starlette would run it in
-    `ServerErrorMiddleware`, outside the user middleware, so the 500 would
-    miss the request id and the security headers. The request middleware
-    renders it instead.
-
-    Routes reference `#/components/schemas/ProblemDetail` through
-    `problem_responses`; FastAPI adds only schemas that a route uses as a
-    model, so the schema is added to the generated document here (the
-    "Extending OpenAPI" pattern of the FastAPI docs).
-    """
+    """Install the problem-details handlers and the `ProblemDetail` schema."""
+    # None for `Exception`: Starlette would run it in `ServerErrorMiddleware`,
+    # outside the request middleware, so the 500 would miss the request id
+    # and the security headers. The request middleware renders it instead.
     # The decorator form accepts handlers typed for their exception class.
     app.exception_handler(AppError)(_app_error_handler)
     app.exception_handler(RequestValidationError)(_validation_error_handler)
@@ -375,6 +354,8 @@ def register_error_handlers(app: FastAPI) -> None:
 
     generate_openapi = app.openapi
 
+    # FastAPI adds only schemas a route uses as a model; routes reference
+    # `ProblemDetail` through `problem_responses`, so it is added here.
     def openapi() -> dict[str, Any]:
         if app.openapi_schema is None:
             schema = generate_openapi()
@@ -426,11 +407,14 @@ def log_unexpected_error(
 ) -> None:
     """Log an unexpected exception at error level without its message text.
 
-    Exception messages can carry personal data (a PostgreSQL `DETAIL` line
-    echoes the conflicting email or username), so only `error_type` is
-    logged. For database errors the SQLSTATE and constraint name are added
-    and the traceback is left out, because rendering it would print the
-    driver's message again. Other errors keep the traceback.
+    The fields: documentation/logging.md#writing-log-events. A database
+    error has no traceback, because rendering it would print the driver's
+    message (row values) again.
+
+    Args:
+        log: The caller's logger.
+        event: The event name, `area.action`.
+        exc: The exception.
     """
     db_error = find_db_error(exc)
     if db_error is None:

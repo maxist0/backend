@@ -1,21 +1,7 @@
-"""Redis client (`RedisDep`) and the `@cached` / `invalidate` cache.
+"""Redis client (`RedisDep`), the `@cached` / `invalidate` cache, `rate_limit_store`.
 
-Nothing connects at import time. The lifespan opens the Redis client with
-`open_redis` and configures the cache with `setup_cache`; both are closed on
-shutdown. `cached` decorates at import and needs the setup only when the
-decorated function runs.
-
-The cache stores values as JSON. cashews would pickle them by default, and
-unpickling data read from Redis runs code chosen by whoever can write to
-Redis. A cached function therefore returns JSON types only (`dict`, `list`,
-`str`, `int`, `float`, `bool`, `None`); cache `model.model_dump(mode="json")`
-instead of a Pydantic model.
-
-The rate limiter (`app.core.rate_limiting`) keeps its counters in a second
-cashews `Cache` on the same server and database, `rate_limit_store`. It
-raises on a Redis error instead of answering `None` like the cache, so an
-outage is seen and counted instead of being logged by cashews once per
-command.
+Nothing connects at import time; the lifespan opens and closes them. Rules
+for cached values and keys: documentation/redis.md#cache.
 """
 
 from collections.abc import Awaitable, Callable
@@ -47,9 +33,8 @@ _RATE_LIMIT_STORE_TIMEOUT = 1.0
 async def open_redis(settings: Settings) -> redis.Redis:
     """Create the async Redis client and check that the server answers.
 
-    The client owns its connection pool; `close_redis` (`aclose`) also
-    disconnects the pool. On a failed ping the client is closed before the
-    error propagates.
+    Raises:
+        redis.RedisError: The ping failed; the client is closed first.
     """
     client = redis.Redis(
         host=settings.CACHE_HOST,
@@ -86,12 +71,12 @@ RedisDep = Annotated[redis.Redis, Depends(get_redis)]
 def setup_cache(settings: Settings) -> None:
     """Point the cache and the rate-limit store at the server of `RedisDep`.
 
-    Both use the same Redis server and database as `RedisDep`. cashews
-    builds its own connection pool per `Cache` from the URL (its Redis
-    backend takes no client), each bounded by `CACHE_MAX_CONNECTIONS`.
-    Opens no connection.
+    Each gets its own pool from the URL (cashews takes no client); opens no
+    connection.
     """
     url = f"redis://{settings.CACHE_HOST}:{settings.CACHE_PORT}/{settings.CACHE_DB}"
+    # JSON, never cashews' default pickle: unpickling what Redis holds runs
+    # code chosen by whoever can write to Redis.
     _cache.setup(
         url,
         password=settings.CACHE_PASSWORD,
@@ -103,6 +88,8 @@ def setup_cache(settings: Settings) -> None:
         password=settings.CACHE_PASSWORD,
         max_connections=settings.CACHE_MAX_CONNECTIONS,
         pickle_type=PicklerType.JSON.value,
+        # Raise on a Redis error instead of answering None and logging every
+        # command: the rate limiter counts the outage and fails open.
         suppress=False,
         socket_connect_timeout=_RATE_LIMIT_STORE_TIMEOUT,
         wait_for_connection_timeout=_RATE_LIMIT_STORE_TIMEOUT,

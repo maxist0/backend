@@ -55,6 +55,7 @@ The annotated file tree is in [README → Project layout](README.md#project-layo
 - **Imports point one way: `core ← users ← auth ← app modules`.** The core never imports from `app.modules`; `users` never imports `auth`; a module never imports a module that depends on it. Modules import infrastructure from `app.core`, and `CurrentUser`, `OptionalUser`, `User` from `app.modules.users`.
 - **URLs follow the resource, code follows the responsibility.** Endpoints for the signed-in user live under `/users/me/...`; flows for signed-out users live under `/auth/...`. `PUT /users/me/password` and `PUT /users/me/email` need credentials and verification, so the `auth` module serves them (OpenAPI tag `users`).
 - `app.core` is a facade. Modules import only from `app.core`, never from its submodules; `tests/unit/core/test_import_direction.py` enforces it. Importing `app.core` reads no settings and opens no connection.
+- Inside the core it is the other way round: a core file imports the submodule it needs (`from app.core.config import Settings`), never the `app.core` facade, and a file in a core package (`idempotency/`) imports its siblings, never its own package `__init__`. The same test enforces it.
 - An app built on this boilerplate adds modules. If a task seems to need a core edit, stop and ask: either the core has a gap (a core change with an ADR) or the code belongs in a module.
 
 ## Module layout
@@ -171,7 +172,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 ## Database and migrations
 
 - SQLAlchemy 2 style only: `Mapped[...]`, `mapped_column`, `select()`; no legacy `Query`. The driver is psycopg 3.
-- Models live in `src/app/modules/<name>/models.py` and subclass `Base` from `app.core`. Alembic collects them through `MODULES`. The core owns one table itself, `idempotency_keys` (`src/app/core/idempotency.py`); `tests/unit/core/test_model_registry.py` lists it as `CORE_TABLES`.
+- Models live in `src/app/modules/<name>/models.py` and subclass `Base` from `app.core`. Alembic collects them through `MODULES`. The core owns one table itself, `idempotency_keys` (`src/app/core/idempotency/models.py`); `tests/unit/core/test_model_registry.py` lists it as `CORE_TABLES`.
 - Lock order: `idempotency_keys` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](documentation/authentication.md#serialisation)).
 - Avoid lazy loads in async code: use `selectinload`/`joinedload` or `await session.refresh(obj, [...])`.
 - `expire_on_commit=False` is set; still re-read objects you need after a commit if another transaction may have changed them.

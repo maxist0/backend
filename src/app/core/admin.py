@@ -1,15 +1,9 @@
 """sqladmin panel, mounted by `create_app()` when `admin_enabled`.
 
-The core provides the authentication backend, the cross-site request guard,
-the helpers for custom actions and the factory; the views come from the
-modules (`Module.admin_views`). sqladmin stores the session factory on the
-ModelView classes (class attributes), so one admin-enabled app per process
-is supported.
-
-CSRF has two layers. sqladmin runs custom actions as GET requests, so a
-cookie alone cannot tell a click in the panel from a link on another site:
-the session cookie is `SameSite=Strict`, and `FetchMetadataGuard` rejects
-state-changing requests that a browser does not mark as same-origin.
+Views come from `Module.admin_views`; sqladmin keeps the session factory on
+the view classes, so one admin app per process. CSRF: a `SameSite=Strict`
+cookie and `FetchMetadataGuard`, because custom actions are GET requests
+(README known issue 15).
 """
 
 import hmac
@@ -50,13 +44,9 @@ _ACTION_PATH = re.compile(r"/[^/]+/action/[^/]+/?$")
 class FetchMetadataGuard:
     """Reject state-changing admin requests that are not same-origin.
 
-    State-changing means every unsafe method (login, create, edit, delete,
-    import) and every custom action, which sqladmin serves as GET. Such a
-    request gets 403 unless its `Sec-Fetch-Site` header is `same-origin`; a
-    missing header is refused too (fail safe for sensitive endpoints, OWASP
-    CSRF Prevention Cheat Sheet, "Fetch Metadata headers"). All major
-    browsers send it since March 2023 (MDN Baseline); older ones cannot use
-    the actions. Reading pages needs no header.
+    Every unsafe method and every custom action (a GET in sqladmin) needs
+    `Sec-Fetch-Site: same-origin`; a missing header is refused too (fail safe,
+    OWASP CSRF Prevention Cheat Sheet, "Fetch Metadata headers").
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -109,9 +99,6 @@ def selected_ids(request: Request) -> list[uuid.UUID]:
 def session_factory(view: ModelView) -> async_sessionmaker[AsyncSession]:
     """Return the async session factory sqladmin assigned to `view`.
 
-    `create_admin` hands sqladmin the application's factory, and sqladmin
-    stores it on every view class.
-
     Args:
         view: The model view that runs a custom action.
 
@@ -130,8 +117,8 @@ def session_factory(view: ModelView) -> async_sessionmaker[AsyncSession]:
 def back_to_list(request: Request, identity: str) -> RedirectResponse:
     """Redirect to the model's list view: a fixed admin path.
 
-    Never to the client-supplied `Referer` header (open redirect). Only the
-    path is used, so a forged `Host` header cannot change the target either.
+    Never to `Referer` (open redirect); only the path, so a forged `Host`
+    cannot change the target either.
 
     Args:
         request: The request of a custom action.
@@ -147,10 +134,9 @@ def back_to_list(request: Request, identity: str) -> RedirectResponse:
 class AdminAuth(AuthenticationBackend):
     """Session login for the admin panel with the `ADMIN_*` credentials.
 
-    The session cookie is `HttpOnly`, `SameSite=Strict` and expires
-    `SESSION_MAX_AGE_SECONDS` after the login. It is `Secure` in
-    every environment except `dev` and `unittest`: `stage` and `test` run
-    behind TLS like `prod`, so `is_production` would be too narrow.
+    The cookie is `HttpOnly`, `SameSite=Strict`, ends `SESSION_MAX_AGE_SECONDS`
+    after the login and is `Secure` outside `dev` and `unittest` (`stage` and
+    `test` run behind TLS too, so `is_production` would be too narrow).
     """
 
     def __init__(self, settings: Settings) -> None:

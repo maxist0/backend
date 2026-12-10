@@ -106,15 +106,14 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
     Args:
         token: The raw bearer token.
 
-    The signature, `exp`, `nbf`, `iss` and `aud` are checked by PyJWT;
-    `aud` must be exactly the configured string (`strict_aud`), since this
-    API issues every token itself.
-
     Returns:
         The payload, or None for any invalid, expired or malformed token.
     """
     settings = get_settings()
     try:
+        # PyJWT checks the signature, `exp`, `nbf`, `iss` and `aud`; `aud`
+        # must equal the configured string (`strict_aud`): this API issues
+        # every token itself.
         decoded = jwt.decode_complete(
             token,
             settings.JWT_SECRET_KEY.get_secret_value(),
@@ -183,11 +182,11 @@ _login_admission_limiter_var: RunVar[anyio.CapacityLimiter] = RunVar(
 def login_admission_limiter() -> anyio.CapacityLimiter:
     """Bound concurrent login credential checks (lock re-check + verify).
 
-    Same capacity as the Argon2 limiter: a login is admitted only when it can
-    be evaluated, and it re-reads the lock state after the wait. Separate
-    from the Argon2 limiter because `verify_password` takes that one
-    itself (a task cannot hold two tokens of one limiter). Admission holders
-    wait for Argon2 slots, never the other way round: no deadlock.
+    Same capacity as the Argon2 limiter, but a separate one: `verify_password`
+    takes an Argon2 slot itself, and a task cannot hold two tokens of one
+    limiter. Admission holders wait for Argon2 slots, never the other way
+    round, so there is no deadlock. See
+    documentation/authentication.md#password-checks.
     """
     try:
         return _login_admission_limiter_var.get()
@@ -215,12 +214,10 @@ def _dummy_password_hash() -> str:
 
 
 class VerifyDurationAverage:
-    """Moving average (EWMA) of real password-verify durations, in seconds.
+    """Moving average (EWMA) of this process's real password-verify durations.
 
-    Every real verify of this process feeds it (`verify_password` and
-    `equalize_password_timing`). The first sample replaces the cold-start
-    value; later samples move the average by `weight`, so roughly the last
-    ten verifies dominate and a single slow outlier does not.
+    The first sample replaces the cold-start value; with the default
+    `weight` roughly the last ten verifies dominate, not a single outlier.
 
     Args:
         cold_start_seconds: Value until the first verify was measured.
@@ -288,8 +285,8 @@ def password_needs_rehash(password_hash: str) -> bool:
 async def equalize_password_timing(password: str) -> None:
     """Spend one verify when no real verify happens (unknown/inactive user).
 
-    Keeps the response time of those branches close to a wrong-password
-    attempt, so timing does not reveal whether an account exists.
+    Timing then does not reveal whether an account exists; see
+    documentation/authentication.md#timing.
     """
     seconds = await anyio.to_thread.run_sync(
         _burn_verify_sync, password, limiter=_password_hash_limiter()
@@ -302,10 +299,9 @@ async def wait_like_password_verify(
 ) -> None:
     """Wait as long as a password verify takes, without computing one.
 
-    For refusals that must not run Argon2 (a locked account: guesses are
-    refused without an evaluation) but must not answer faster than a wrong
-    password either. Call it outside the login admission limiter, so the
-    wait holds no slot.
+    For a locked account, whose guesses are refused without Argon2 but not
+    faster than a wrong password. Call it outside the login admission
+    limiter, so the wait holds no slot.
 
     Args:
         sleep: Async sleep function; tests inject a recorder.
@@ -328,9 +324,15 @@ def hash_token(raw_token: str) -> str:
 def derive_key(secret: str, label: bytes) -> bytes:
     """Derive a purpose-bound HMAC key from a secret (domain separation).
 
-    The key is HMAC-SHA256 of a fixed, versioned `label` under `secret`, so
-    each purpose (rate-limit identifiers, idempotency fingerprints) gets its
-    own key and none of them is the secret itself. A JWT signature is an
-    HMAC over `<header>.<payload>`, which a label cannot be.
+    HMAC-SHA256 of a fixed, versioned `label` under `secret`: each purpose
+    gets its own key, never the secret itself. A JWT signature is an HMAC
+    over `<header>.<payload>`, which a label cannot be.
+
+    Args:
+        secret: `JWT_SECRET_KEY`.
+        label: The purpose, for example `b"rate-limit identifier key v1"`.
+
+    Returns:
+        The 32-byte key.
     """
     return hmac.new(secret.encode(), label, hashlib.sha256).digest()

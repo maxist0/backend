@@ -137,7 +137,7 @@ backend/
 │   │   ├── errors.py          # AppError family, RFC 9457 handlers, DB error details
 │   │   ├── security.py        # JWT, Argon2 password hashing, token hashing, derived keys
 │   │   ├── middleware.py      # request id, access log, HTTP metrics, security headers
-│   │   ├── idempotency.py     # Idempotency-Key guard, idempotency_keys table, cleanup task
+│   │   ├── idempotency/       # Idempotency-Key: models, errors, guard, openapi, cleanup
 │   │   ├── health.py          # /health, /health/ready, /metrics
 │   │   ├── cache.py           # RedisDep, cached, invalidate
 │   │   ├── rate_limiting.py   # rate_limit, hit, by_ip

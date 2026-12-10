@@ -1,26 +1,8 @@
 """Taskiq: the shared task decorator, broker and scheduler builders.
 
-Tasks are declared with `task`, taskiq's shared broker decorator
-(`async_shared_broker.task`). Declaring a task needs no settings and opens
-no connection, so modules (and Alembic, which imports them for their models)
-can be imported without `ENVIRONMENT`. The real broker is built from the
-settings by a composition root: `app.worker` for the worker and the
-scheduler, the API lifespan for enqueueing. Each one registers it with
-`async_shared_broker.default_broker()`; real brokers find shared tasks
-through taskiq's global task registry.
-
-Delivery is at least once (Redis stream with acknowledgements, ADR 0009):
-a task can run twice, so every task must be idempotent. A task that raises
-`TransientTaskError` and sets the label `retry_on_error=True` is retried
-after a delay; the delayed retry is a schedule in Redis that the scheduler
-sends, so retries need a running scheduler.
-
-A task gets a database session with a `TaskDbSession` parameter. A worker
-process opens the engine at `WORKER_STARTUP` and disposes it at
-`WORKER_SHUTDOWN`; the API and the scheduler fire the client events only,
-so they never open a database pool for tasks.
-
-This module must not import module tasks: the composition roots do.
+Delivery, retries and task sessions: documentation/redis.md#background-jobs.
+Declaring a task reads no settings. The composition roots (`app.worker`, the
+API lifespan) build the broker and import the module tasks; this file never does.
 """
 
 import asyncio
@@ -113,20 +95,16 @@ RETRY_SCHEDULE_PREFIX = "taskiq_retry"
 class TransientTaskError(Exception):
     """A task failed for a reason that may pass (network, a busy server).
 
-    The worker retries a task that raises it and sets the label
-    `retry_on_error=True`, `TASKIQ_RETRY_COUNT` times,
-    `TASKIQ_RETRY_DELAY_SECONDS` apart. Any other exception fails the task
-    at once. taskiq logs the exception with its message, so the message must
-    not contain personal data.
+    Retried for tasks labelled `retry_on_error=True`. taskiq logs the message,
+    so it must hold no personal data; see documentation/redis.md#background-jobs.
     """
 
 
 class TaskDatabaseError(RuntimeError):
     """A task failed on a database error; carries only its types and SQLSTATE.
 
-    The `task` decorator raises it instead of the driver's error: PostgreSQL
-    messages can quote row values (`DETAIL: Key (email)=(...)`), and taskiq
-    logs a failed task's exception and stores it as the task result.
+    Raised by `task` instead of the driver's error, whose message taskiq would
+    log and store although it can quote row values.
     """
 
 
@@ -186,17 +164,9 @@ def task[**P, R](
 ]:
     """Declare a background task: `@task(task_name="area.action")`.
 
-    taskiq's shared task decorator (`async_shared_broker.task`) around a
-    wrapper that turns database errors into `TaskDatabaseError`, so neither
-    taskiq's log nor the stored result holds the server's message. Lost
-    connections, deadlocks and serialization failures become the transient
-    subclass and are retried when the task sets `retry_on_error=True`.
-    Every other exception passes through unchanged. The wrapper keeps the
-    function's signature (`functools.wraps`), so `TaskiqDepends` parameters
-    and `kiq()` typing work as without it.
-
-    Enqueue the task with `await my_task.kiq(...)`; that needs a default
-    broker, which the API lifespan and the worker set.
+    taskiq's shared task decorator around a wrapper that replaces database
+    errors by `task_database_error(exc)`; other exceptions pass unchanged.
+    Enqueue with `await my_task.kiq(...)`.
 
     Args:
         task_name: The task's name in messages; renaming it strands queued
@@ -211,6 +181,8 @@ def task[**P, R](
     def decorate(
         func: Callable[P, Coroutine[Any, Any, R]],
     ) -> AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R]]:
+        # `wraps` keeps the signature, so `TaskiqDepends` parameters and the
+        # typing of `kiq()` work as without the wrapper.
         @functools.wraps(func)
         async def run(*args: P.args, **kwargs: P.kwargs) -> R:
             try:
@@ -229,12 +201,8 @@ def task[**P, R](
 class ReconnectingStreamBroker(RedisStreamBroker):
     """`RedisStreamBroker` that deletes acknowledged entries and survives outages.
 
-    taskiq-redis 1.2.4 acknowledges with `XACK` only, so processed messages
-    (task arguments included) stay in the stream until `MAXLEN` trims them;
-    this broker deletes an entry together with its acknowledgement. It also
-    lets every redis-py error escape `listen`, so the taskiq worker process
-    died and restarted whenever Redis was briefly unreachable; this broker
-    waits and reads again instead.
+    taskiq-redis 1.2.4 only acknowledges (task arguments stay in the stream)
+    and lets every redis-py error end `listen` (the worker process restarts).
     """
 
     @override
@@ -308,13 +276,7 @@ class ReconnectingStreamBroker(RedisStreamBroker):
 
 
 async def configure_worker_logging(_state: TaskiqState) -> None:
-    """Set up structured logging once per worker or scheduler process.
-
-    Logging is not configured at import. A worker process configures it in
-    the `WORKER_STARTUP` hook, the scheduler in `CLIENT_STARTUP` (it is not a
-    worker process), the API in its lifespan. Each process fires only one of
-    the two events.
-    """
+    """Set up logging per worker (`WORKER_STARTUP`) or scheduler (`CLIENT_STARTUP`)."""
     setup_logging(get_settings())
 
 
@@ -325,10 +287,8 @@ _STATE_SESSION_FACTORY = "db_session_factory"
 async def open_task_db(state: TaskiqState) -> None:
     """Open the database for the tasks of a worker process (`WORKER_STARTUP`).
 
-    The engine uses the same settings as the API's (`build_engine`), so each
-    worker process has its own pool of `DB_POOL_SIZE` + `DB_MAX_OVERFLOW`
-    connections. Fails at startup, like the API, when the database is
-    unreachable or the event loop cannot run psycopg.
+    One pool per worker process, built like the API's; fails at startup like
+    the API when the database is unreachable.
     """
     settings = get_settings()
     ensure_supported_event_loop()
@@ -389,14 +349,9 @@ async def get_task_db(
 
 
 TaskDbSession = Annotated[AsyncSession, TaskiqDepends(get_task_db)]
-"""A database session for a task, injected by taskiq.
+"""A task's database session: `db: TaskDbSession = TaskiqDepends()`.
 
-    async def my_task(user_id: str, db: TaskDbSession = TaskiqDepends()) -> None
-
-The `TaskiqDepends()` default only lets `my_task.kiq(user_id)` type-check
-without the session; the dependency in the annotation wins. One session per
-task run, closed when the task ends; the task's service owns the
-transaction and commits.
+The default only lets `kiq()` type-check without it; the annotation wins.
 """
 
 
@@ -465,9 +420,9 @@ def build_retry_middleware(
 ) -> SmartRetryMiddleware:
     """Build the middleware that retries tasks failing with `TransientTaskError`.
 
-    A retry is a one-off schedule in `retry_source`; without it taskiq
-    re-sends at once with a `delay` label that the Redis brokers ignore.
-    Only tasks with the label `retry_on_error=True` are retried.
+    Only tasks labelled `retry_on_error=True`; a retry is a one-off schedule
+    in `retry_source` (without one taskiq would re-send at once with a
+    `delay` label the Redis brokers ignore).
 
     Args:
         settings: Process settings with `TASKIQ_RETRY_COUNT` and
@@ -494,11 +449,9 @@ def build_worker_broker(
 ) -> AsyncBroker:
     """Build the worker's broker: `build_broker` plus retries and metrics.
 
-    Only the worker may call this. `PrometheusMiddleware` sets
-    `PROMETHEUS_MULTIPROC_DIR` when it is built, which would switch an API
-    process's own `/metrics` to multiprocess mode. Its metrics land in
-    `metrics_dir` only if `PROMETHEUS_MULTIPROC_DIR` pointed there before
-    the process first imported prometheus_client; `app.worker` sets it.
+    Only the worker may call this: building `PrometheusMiddleware` would
+    switch an API process's `/metrics` to multiprocess mode. See
+    documentation/monitoring.md#worker-metrics.
 
     Args:
         settings: Process settings with the `TASKIQ_*` values.

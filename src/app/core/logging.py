@@ -1,9 +1,6 @@
 """Structured logging with structlog, written to stdout.
 
-`setup_logging` configures structlog and the stdlib root logger, so records
-from structlog and from stdlib loggers (uvicorn, SQLAlchemy) share one
-handler: the console renderer in `dev`, one JSON object per line otherwise.
-A log collector reads the container output; the app exports nothing itself.
+Pipeline and fixed adjustments: documentation/logging.md#pipeline.
 """
 
 import importlib.util
@@ -18,15 +15,11 @@ from app.core.config import Settings
 
 
 def _console_colors() -> bool:
-    """Colour the console renderer only on a TTY that can show colours.
-
-    Container logs (no TTY) stay free of ANSI codes. On Windows, structlog
-    needs colorama for colours and raises without it, so colours are only
-    enabled when colorama is importable.
-    """
+    """Colour the console renderer only on a TTY that can show colours."""
     if not sys.stdout.isatty():
         return False
     if sys.platform == "win32":
+        # structlog raises without colorama there.
         return importlib.util.find_spec("colorama") is not None
     return True
 
@@ -44,12 +37,9 @@ def _static_fields(environment: str) -> Processor:
 
 
 def setup_logging(settings: Settings) -> None:
-    """Configure structlog and stdlib logging from `settings`.
+    """Configure structlog and stdlib logging from `settings`, once per process.
 
-    Called once per process: by the lifespan (API) and by the taskiq
-    `WORKER_STARTUP` hook (worker). A second call replaces the handler, so
-    repeated lifespans (tests, reload) neither duplicate output nor keep the
-    settings of the first call.
+    A second call (tests, reload) replaces the handler and its settings.
     """
     level = logging.getLevelNamesMapping().get(settings.LOG_LEVEL.upper(), logging.INFO)
     shared: list[Processor] = [
@@ -93,11 +83,8 @@ def setup_logging(settings: Settings) -> None:
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     for name in ("sqlalchemy", "python_multipart"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    # taskiq logs whole task messages (arguments: recipients, usernames, raw
-    # tokens) at DEBUG (taskiq/receiver/receiver.py, taskiq/kicker.py), so
-    # its loggers never go below INFO, whatever LOG_LEVEL says. This holds in
-    # every process that calls setup_logging: the API (lifespan), the worker
-    # (WORKER_STARTUP) and the scheduler (CLIENT_STARTUP of the worker broker).
+    # taskiq logs whole task messages (recipients, raw tokens) at DEBUG
+    # (taskiq/receiver/receiver.py, taskiq/kicker.py): never below INFO.
     logging.getLogger("taskiq").setLevel(max(level, logging.INFO))
 
     # Everything that depends on `settings` lives in the handler's formatter.
@@ -112,11 +99,6 @@ def setup_logging(settings: Settings) -> None:
 
 
 def get_logger(name: str) -> structlog.stdlib.BoundLogger:
-    """Return a structlog logger named `name`.
-
-    Usage:
-        logger = get_logger(__name__)
-        logger.info("users.created", user_id=str(user.id))
-    """
+    """Return a structlog logger named `name`, usually `__name__`."""
     logger: structlog.stdlib.BoundLogger = structlog.get_logger(name)
     return logger

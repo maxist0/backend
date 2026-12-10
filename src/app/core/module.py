@@ -1,9 +1,7 @@
 """The module contract: how a feature package plugs into the app.
 
-A module defines `module = Module(...)` in its package `__init__` and is
-listed once in `app.modules.MODULES`. The composition roots consume it:
-`create_app()` mounts `router` and registers `admin_views`, the worker
-imports `tasks` and Alembic sees the tables of `models`.
+`module = Module(...)` in the package `__init__`, listed once in
+`app.modules.MODULES`; see documentation/modules.md.
 """
 
 from dataclasses import dataclass

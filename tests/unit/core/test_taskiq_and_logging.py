@@ -13,7 +13,7 @@ import pytest
 from taskiq import ScheduledTask, TaskiqEvents, TaskiqState
 from taskiq.schedule_sources import LabelScheduleSource
 
-import app.core.idempotency as app_idempotency
+import app.core.idempotency.cleanup as idempotency_cleanup
 import app.core.tasks as app_tasks
 from app.core.config import get_settings
 from app.modules import MODULES
@@ -35,7 +35,7 @@ def _module_task_names() -> list[str]:
 
 
 def test_core_declares_only_the_heartbeat_and_the_idempotency_cleanup() -> None:
-    declared = declared_tasks(app_tasks) + declared_tasks(app_idempotency)
+    declared = declared_tasks(app_tasks) + declared_tasks(idempotency_cleanup)
 
     assert [t.task_name for t in declared] == CORE_TASK_NAMES
 

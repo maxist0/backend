@@ -31,11 +31,12 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError
 
 from app.core import Conflict, DbSession, RateLimitedError
-from app.core import idempotency as idempotency_module
 from app.core.config import get_settings
 from app.core.idempotency import (
     IdempotencyKey,
+    cleanup,
     delete_expired_keys,
+    guard,
     idempotency_cleanup_task,
 )
 from app.modules.users import CurrentUser, Idempotent
@@ -563,7 +564,7 @@ class TestCrashWindow:
 
         key = new_idempotency_key()
         not_stored_before = _outcome("not_stored")
-        monkeypatch.setattr(idempotency_module, "_store", broken_store)
+        monkeypatch.setattr(guard, "_store", broken_store)
         first = probe_client.post(f"{BASE}/{route}", headers=keyed(key))
         monkeypatch.undo()
         not_stored_after = _outcome("not_stored")
@@ -872,8 +873,8 @@ class TestCleanup:
     ) -> None:
         for _ in range(5):
             self._insert(db, new_idempotency_key(), timedelta(days=2))
-        monkeypatch.setattr(idempotency_module, "CLEANUP_BATCH_SIZE", 2)
-        monkeypatch.setattr(idempotency_module, "CLEANUP_MAX_BATCHES", 2)
+        monkeypatch.setattr(cleanup, "CLEANUP_BATCH_SIZE", 2)
+        monkeypatch.setattr(cleanup, "CLEANUP_MAX_BATCHES", 2)
         capped_before = (
             REGISTRY.get_sample_value("idempotency_cleanup_capped_total") or 0.0
         )

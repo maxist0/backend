@@ -1,10 +1,6 @@
-"""Application settings.
+"""Application settings: `get_settings()`, the only source, and `SettingsDep`.
 
-`get_settings()` is the only way to obtain the process settings. It reads
-the environment once (cached) and requires `ENVIRONMENT` to be set
-explicitly; there is no silent fallback to `dev`. Only `dev` additionally
-reads `.env.local`; real environment variables always win over that file.
-Routes receive the settings through `SettingsDep`.
+Sources, `ENVIRONMENT` and the startup guard: documentation/environment.md.
 """
 
 import ipaddress
@@ -65,12 +61,10 @@ _HOSTNAME = re.compile(
 
 
 def _trusts_every_proxy(forwarded_allow_ips: str) -> bool:
-    """Whether the value lets any client set its own address.
+    """Whether the value trusts every peer (`*` or a catch-all network).
 
-    uvicorn takes the client address from `X-Forwarded-For` of a trusted
-    peer. Trusting every peer (`*` or a catch-all network) hands that choice
-    to the client, so every per-address rate limit and the audit IPs become
-    whatever the client sends.
+    Then any client sets its own address through `X-Forwarded-For`; see
+    documentation/environment.md#startup-guard.
     """
     for raw in forwarded_allow_ips.split(","):
         entry = raw.strip()
@@ -102,11 +96,12 @@ _GENERIC_POSTGRES_SCHEMES = frozenset({"postgresql", "postgres"})
 def normalize_database_url(url: str) -> str:
     """Return `url` with the `postgresql+psycopg` scheme.
 
-    `postgresql://` and `postgres://` are rewritten (they name no driver,
-    so the meaning does not change). Any other driver is refused instead of
-    silently replaced: an explicit `+asyncpg` or `+psycopg2` in a deployment
-    is a stale configuration someone should see. Messages contain only the
-    scheme, never the URL (it holds the password).
+    `postgresql://` and `postgres://` name no driver and are rewritten.
+
+    Raises:
+        ValueError: The URL has no scheme or names another driver, a stale
+            configuration someone should see. The message holds the scheme,
+            never the URL (it contains the password).
     """
     url = url.strip()
     scheme, separator, rest = url.partition("://")
@@ -318,8 +313,7 @@ class Settings(BaseSettings):
     def plain_http_allowed(self) -> bool:
         """Whether browsers may reach the app over plain http (dev and unittest).
 
-        Everywhere else cookies are `Secure`, so a browser sends them over
-        https only.
+        Everywhere else cookies are `Secure`.
         """
         return self.ENVIRONMENT in (Environment.DEV, Environment.UNITTEST)
 
@@ -352,11 +346,9 @@ class Settings(BaseSettings):
     @field_validator("CORS_ORIGINS")
     @classmethod
     def _require_explicit_origins(cls, origins: list[str]) -> list[str]:
-        """Refuse `*` and anything that is not an origin, in every environment.
-
-        Credentials are allowed, and with `*` Starlette answers every origin
-        with credentials, so any website could call the API as the user.
-        """
+        """Refuse `*` and anything that is not an origin, in every environment."""
+        # Credentials are allowed, and with `*` Starlette answers every origin
+        # with credentials: any website could call the API as the user.
         for origin in origins:
             if origin == "*":
                 raise ValueError(
@@ -372,11 +364,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _require_family_outlasting_a_session(self) -> Self:
-        """`SESSION_MAX_LIFETIME_DAYS` may not be shorter than one session.
-
-        A shorter value would silently cut every session's lifetime, so
-        `REFRESH_TOKEN_EXPIRE_DAYS` would no longer mean what it says.
-        """
+        """`SESSION_MAX_LIFETIME_DAYS` may not cut `REFRESH_TOKEN_EXPIRE_DAYS` short."""
         if self.SESSION_MAX_LIFETIME_DAYS < self.REFRESH_TOKEN_EXPIRE_DAYS:
             raise ValueError(
                 "SESSION_MAX_LIFETIME_DAYS must be at least "
@@ -389,13 +377,7 @@ class Settings(BaseSettings):
     def _refuse_insecure_defaults(self) -> Self:
         """Startup guard: no public defaults outside dev and unittest.
 
-        Covers the secrets, `JWT_ISSUER` and `JWT_AUDIENCE` (the defaults
-        are the same in every deployment, so they separate none),
-        `FRONTEND_URL`, which must be an https URL other than the dev
-        server (email links carry tokens), and
-        `FORWARDED_ALLOW_IPS`, which must not trust every peer. Admin secrets
-        are only checked when the admin panel is enabled, because they are
-        not used otherwise.
+        The rules and their reasons: documentation/environment.md#startup-guard.
         """
         if self.ENVIRONMENT in (Environment.DEV, Environment.UNITTEST):
             return self
@@ -466,11 +448,10 @@ _ENVIRONMENT_VARIABLE = "ENVIRONMENT"
 
 
 def environment_from_os() -> Environment:
-    """Return `ENVIRONMENT` from the process environment.
+    """Return `ENVIRONMENT` from the process environment, never from `.env.local`.
 
-    Raises ConfigurationError when it is missing, empty or unknown. It is
-    read from the process environment only, because it decides whether
-    `.env.local` is read at all.
+    Raises:
+        ConfigurationError: It is missing, empty or unknown.
     """
     raw = os.environ.get(_ENVIRONMENT_VARIABLE, "").strip()
     allowed = ", ".join(e.value for e in Environment)
@@ -488,11 +469,7 @@ def environment_from_os() -> Environment:
 
 
 class _DevSettings(Settings):
-    """Settings for ENVIRONMENT=dev: additionally read `.env.local`.
-
-    pydantic-settings skips a missing file. All other environments rely on
-    variables injected by the runtime (Docker, Swarm, CI, the test harness).
-    """
+    """Settings for ENVIRONMENT=dev: additionally read `.env.local` if it exists."""
 
     model_config = SettingsConfigDict(env_file=LOCAL_ENV_FILE)
 
@@ -501,10 +478,11 @@ class _DevSettings(Settings):
 def get_settings() -> Settings:
     """Return the process settings, built once from the environment.
 
-    Priority (pydantic-settings): environment variables > `.env.local`
-    (dev only) > code defaults. `ENVIRONMENT` itself comes from the
-    process environment only. Tests that change the environment call
-    `get_settings.cache_clear()`.
+    Priority: documentation/environment.md#where-configuration-comes-from.
+    Tests that change the environment call `get_settings.cache_clear()`.
+
+    Raises:
+        ConfigurationError: `ENVIRONMENT` is missing, empty or unknown.
     """
     environment = environment_from_os()
     settings_class = _DevSettings if environment is Environment.DEV else Settings
