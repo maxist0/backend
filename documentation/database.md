@@ -6,7 +6,7 @@ How the backend talks to PostgreSQL: engine and sessions, transactions, query ru
 
 | Part | Choice |
 |---|---|
-| Database | PostgreSQL 18 (`compose.dev.yaml`, the test containers). The Swarm stack still runs 16 (Roadmap Phase 6) |
+| Database | PostgreSQL 18 (`compose.dev.yaml`, the test containers). The Swarm stack still runs 16 ([Roadmap I3](roadmap.md#i3-application-stack)) |
 | ORM | SQLAlchemy 2.1, async, `Mapped[...]` and `mapped_column`, `select()`; no legacy `Query` |
 | Driver | psycopg 3 (`postgresql+psycopg`), the only driver. A `postgresql+asyncpg` or `+psycopg2` URL is refused |
 | Migrations | Alembic with an async `env.py` |

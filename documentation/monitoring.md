@@ -9,12 +9,12 @@ The metrics, health endpoints and the monitoring stack of the backend. Form: ref
 | Metrics | Prometheus metrics of the API at `GET /metrics`, and of the worker on its own port |
 | Health | `GET /health` and `GET /health/ready` |
 | Logs | JSON on stdout, collected by Alloy and Loki ([logging.md](logging.md)) |
-| Traces | **Not wired.** Tempo is deployed, but the application emits no spans (Roadmap Phase 3; FastAPI's telemetry is switched off in `create_app()`) |
-| Alert rules | **None defined** in the repository (Roadmap Phase 3) |
+| Traces | **Not wired.** Tempo is deployed, but the application emits no spans ([Roadmap I5](roadmap.md#i5-observability); FastAPI's telemetry is switched off in `create_app()`) |
+| Alert rules | **None defined** in the repository ([Roadmap I5](roadmap.md#i5-observability)) |
 
 ## API metrics
 
-`GET /metrics` returns the Prometheus text exposition of `prometheus_client`'s default registry. It is mounted when `METRICS_ENABLED` is true, is not part of the OpenAPI document, is not counted as a request and is unauthenticated (Roadmap Phase 1: protect it by network policy or token; the Swarm stack must not route it publicly). One process per container is assumed; several uvicorn workers in one container would need prometheus_client's multiprocess mode.
+`GET /metrics` returns the Prometheus text exposition of `prometheus_client`'s default registry. It is mounted when `METRICS_ENABLED` is true, is not part of the OpenAPI document, is not counted as a request and is unauthenticated ([Roadmap I2](roadmap.md#i2-edge-traefik-v3): not routed publicly; the Swarm stack must not route it publicly). One process per container is assumed; several uvicorn workers in one container would need prometheus_client's multiprocess mode.
 
 | Metric | Type | Labels | Defined in |
 |---|---|---|---|
@@ -33,7 +33,7 @@ The metrics, health endpoints and the monitoring stack of the backend. Form: ref
 
 - `route` is the route template (`/api/v1/users/me`, `/api/v1/notes/{note_id}`) or `unmatched`, so arbitrary request paths cannot create label values.
 - `method` is limited to the standard HTTP methods plus `other`.
-- There are no database-pool, cache or queue-length metrics yet (Roadmap Phase 3). Use `redis_exporter` for the stream backlog.
+- There are no database-pool, cache or queue-length metrics yet ([Roadmap I5](roadmap.md#i5-observability)). Use `redis_exporter` for the stream backlog.
 
 A module adds a metric by defining a `prometheus_client` metric at import and incrementing it from its service, as `auth` does. Define a label set with a fixed, small number of values.
 
@@ -57,7 +57,7 @@ The `Dockerfile` healthcheck calls `/health`. Open: readiness does not flip to 5
 `deployment/docker/monitoring/docker-compose.yml` runs Prometheus, Grafana, Loki, Tempo, Alloy, cAdvisor and the Postgres and Redis exporters; its own README lists the ports. `deployment/` is git-ignored in this repository, and the stack has not been updated for this release (deploy round):
 
 - `prometheus.yml` scrapes the API with `metrics_path: '/metrics/'`; the application serves `/metrics` and must be scraped there.
-- Prometheus reaches the API and the worker through `host.docker.internal`; Roadmap Phase 6 moves it to Swarm service DNS.
+- Prometheus reaches the API and the worker through `host.docker.internal`; [Roadmap I5](roadmap.md#i5-observability) moves it to Swarm service DNS.
 
 ## Example queries
 

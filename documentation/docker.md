@@ -38,7 +38,7 @@ Checked on 2026-11-22 with a throwaway tag (removed afterwards): the image build
 
 A container gets its settings as environment variables. Outside `dev` and `unittest` the [startup guard](environment.md#startup-guard) needs a real `JWT_SECRET_KEY` and an `https` `FRONTEND_URL`. A full `docker run` against a database is untested here.
 
-The image is not hardened yet: the base image is not pinned by digest, uv is installed with pip, and there are no build cache mounts or read-only root file system (Roadmap Phase 6).
+The image is not hardened yet: the base image is not pinned by digest, uv is installed with pip, and there are no build cache mounts or read-only root file system ([Roadmap I3](roadmap.md#i3-application-stack)).
 
 ## Swarm
 

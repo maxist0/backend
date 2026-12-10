@@ -4,7 +4,7 @@ Guidance for coding agents (Claude Code, Codex, Cursor, Copilot) and humans work
 
 ## Project in one paragraph
 
-A **module boilerplate** on FastAPI: async SQLAlchemy 2 on PostgreSQL 18, Redis (taskiq broker and results, cache; refresh tokens live only in Postgres), taskiq for background jobs, structlog and Prometheus for observability, Docker Swarm for deployment. Python **3.14** is the target. A stable **core** carries user management, scaling and the other production features. Someone building a web app **adds modules and never edits the core**. The repository contains **no business features**. Gaps are in [README → Roadmap](README.md#roadmap) and [Known issues](README.md#known-issues). Decisions not yet taken are in [Open decisions](README.md#open-decisions); do not pre-empt them in code.
+A **module boilerplate** on FastAPI: async SQLAlchemy 2 on PostgreSQL 18, Redis (taskiq broker and results, cache; refresh tokens live only in Postgres), taskiq for background jobs, structlog and Prometheus for observability, Docker Swarm for deployment. Python **3.14** is the target. A stable **core** carries user management, scaling and the other production features. Someone building a web app **adds modules and never edits the core**. The repository contains **no business features**. The plan is in [documentation/roadmap.md](documentation/roadmap.md), gaps in [Known issues](README.md#known-issues). Decisions not yet taken are in [Open decisions](README.md#open-decisions); do not pre-empt them in code.
 
 ## Simplicity first
 

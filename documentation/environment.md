@@ -52,7 +52,7 @@ The error names the variables, not their values. Independent of the environment,
 
 - Generate a key with `python -c "import secrets; print(secrets.token_urlsafe(48))"` (the command from the `.env` template).
 - Secrets never enter git: `.env.local` is ignored, and `.env` holds none.
-- Inject secrets as environment variables at runtime. `docker stack deploy` does not read `.env`: export `JWT_SECRET_KEY` (and `DB_PASSWORD` and `REDIS_PASSWORD`, whose compose fallbacks are development values) in the shell that deploys; the stack file fails the deploy when `JWT_SECRET_KEY` is missing. Docker secrets for all credentials are Roadmap Phase 6.
+- Inject secrets as environment variables at runtime. `docker stack deploy` does not read `.env`: export `JWT_SECRET_KEY` (and `DB_PASSWORD` and `REDIS_PASSWORD`, whose compose fallbacks are development values) in the shell that deploys; the stack file fails the deploy when `JWT_SECRET_KEY` is missing. Docker secrets for all credentials are [Roadmap M0.7](roadmap.md#m07-settings-from-docker-secrets) and [I3](roadmap.md#i3-application-stack).
 - Never print secrets: use `SecretStr` for a new secret and add it to the startup guard and the README table ([AGENTS.md](../AGENTS.md#security-rules)).
 
 ## Per environment
@@ -65,7 +65,7 @@ The error names the variables, not their values. Independent of the environment,
 
 ## Stage
 
-The repository defines **no staging stack**: no staging compose file, no CI pipeline and no Kubernetes manifests exist (open decisions D5 and D11, Roadmap Phases 5 and 6). `ENVIRONMENT=stage` behaves like `test`: API docs on, JSON logs, `.env.local` ignored, the startup guard on and the admin panel off unless `ADMIN_ENABLED=true`. A staging deployment is therefore the production image with `ENVIRONMENT=stage` and staging values. The only code difference from `prod` is that the API docs stay on.
+The repository defines **no staging stack**: no staging compose file, no CI pipeline and no Kubernetes manifests exist (open decision D5, [Roadmap Q2 and I3](roadmap.md#8-track-i-infrastructure-on-one-server)). `ENVIRONMENT=stage` behaves like `test`: API docs on, JSON logs, `.env.local` ignored, the startup guard on and the admin panel off unless `ADMIN_ENABLED=true`. A staging deployment is therefore the production image with `ENVIRONMENT=stage` and staging values. The only code difference from `prod` is that the API docs stay on.
 
 Checklist for a staging deployment:
 
@@ -77,4 +77,4 @@ Checklist for a staging deployment:
 6. Check `GET /health/ready` and, for the worker, its metrics port ([monitoring.md](monitoring.md)). Send a real mail to confirm the `MAIL_*` values.
 7. Do not route `/metrics`, `/health/ready` or `/admin` publicly.
 
-Not covered yet: a staging data refresh or anonymisation job, a smoke-test suite against a deployed environment and a promotion workflow. They belong to the CI work in Roadmap Phase 5.
+Not covered yet: a staging data refresh or anonymisation job, a smoke-test suite against a deployed environment and a promotion workflow. They belong to the CI work in [Roadmap Q2](roadmap.md#q2-ci-and-supply-chain).

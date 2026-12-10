@@ -106,4 +106,4 @@ The concrete names live in each module's tests: `tests/unit/modules/users/test_m
 
 ## Continuous integration
 
-There is no CI pipeline yet (open decision D5, Roadmap Phase 5). The gates in [README → Commands](../README.md#commands) are the checks a pipeline would run.
+There is no CI pipeline yet (open decision D5, [Roadmap Q2](roadmap.md#q2-ci-and-supply-chain)). The gates in [README → Commands](../README.md#commands) are the checks a pipeline would run.

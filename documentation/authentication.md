@@ -273,7 +273,7 @@ Implemented:
 - A startup guard outside `dev` and `unittest` ([README → Configuration](../README.md#configuration)).
 - OpenAPI docs are off in `prod`. The container runs as a non-root user.
 
-Not yet implemented (see the [Roadmap](../README.md#roadmap)):
+Not yet implemented (see the [Roadmap](roadmap.md)):
 
 - A request timeout and a coarse per-address limit at the proxy (deploy round).
 - HSTS (owned by the TLS-terminating proxy) and CSP `frame-ancestors 'none'`.

@@ -37,7 +37,7 @@ uv run python run.py dev                               # API, worker and schedul
    `uv run ruff format src tests run.py alembic` fixes formatting. Pass explicit paths: ruff also formats Markdown code blocks, and not every Markdown file in `documentation/` is meant to be.
 7. Update the README sections and the topic pages your change touches, in the same change.
 
-Before a commit also run `uv audit --frozen` and `uv lock --check`. Commits follow Conventional Commits ([AGENTS.md → Git](../AGENTS.md#git-and-pull-requests)). There is no pre-commit configuration yet (Roadmap Phase 0).
+Before a commit also run `uv audit --frozen` and `uv lock --check`. Commits follow Conventional Commits ([AGENTS.md → Git](../AGENTS.md#git-and-pull-requests)). There is no pre-commit configuration yet ([Roadmap Q1](roadmap.md#q1-developer-tooling)).
 
 ## Editor
 

@@ -50,7 +50,7 @@ logger.info("notes.word_count_stored", note_id=note_id, found=found)
 | `request_id` | bound by the request middleware for the request; the same value as the `X-Request-ID` header |
 | `user_id` | bound by `CurrentUser` after authentication |
 
-`http.access` carries `method`, `path` without the query string, `route` (the route template or `unmatched`), `status`, `duration_ms` and `client_ip` (from the ASGI scope; known gap: IPs are still logged, Roadmap Phase 3).
+`http.access` carries `method`, `path` without the query string, `route` (the route template or `unmatched`), `status`, `duration_ms` and `client_ip` (from the ASGI scope; known gap: IPs are still logged, [Roadmap I5](roadmap.md#i5-observability)).
 
 ## Event names
 
@@ -77,5 +77,5 @@ The names that exist in the code (extracted from `src/app` on 2026-11-22; run `g
 
 ## Not implemented yet
 
-- Trace and span ids in log records, OTLP export (Roadmap Phase 3; FastAPI's telemetry is switched off in `create_app()` because its log records would carry exception text).
+- Trace and span ids in log records, OTLP export ([Roadmap I5](roadmap.md#i5-observability); FastAPI's telemetry is switched off in `create_app()` because its log records would carry exception text).
 - Hashing or dropping client IPs.
