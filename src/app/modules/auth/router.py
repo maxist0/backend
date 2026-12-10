@@ -9,8 +9,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.core import (
+    CrossSiteRequestError,
     DbSession,
     RateLimitedError,
+    SameSiteOnly,
     Settings,
     SettingsDep,
     TokenData,
@@ -157,10 +159,13 @@ async def register(
     status_code=status.HTTP_200_OK,
     summary="Sign in",
     dependencies=[
+        SameSiteOnly,
         rate_limit("auth.login.ip", "20/minute", key=by_ip),
         rate_limit("auth.login.ipv6_48", "100/minute", key=by_ipv6_48),
     ],
-    responses=problem_responses(InvalidCredentialsError, 422, RateLimitedError),
+    responses=problem_responses(
+        CrossSiteRequestError, InvalidCredentialsError, 422, RateLimitedError
+    ),
 )
 async def login(
     request: Request,
@@ -197,7 +202,10 @@ async def login(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     summary="Sign out this session",
-    responses=problem_responses(SessionNotFoundError, InvalidRefreshTokenError),
+    dependencies=[SameSiteOnly],
+    responses=problem_responses(
+        CrossSiteRequestError, SessionNotFoundError, InvalidRefreshTokenError
+    ),
 )
 async def logout(
     request: Request,
@@ -225,7 +233,8 @@ async def logout(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     summary="Sign out on all devices",
-    responses=problem_responses(Unauthorized),
+    dependencies=[SameSiteOnly],
+    responses=problem_responses(CrossSiteRequestError, Unauthorized),
 )
 async def logout_all(
     request: Request,
@@ -248,8 +257,10 @@ async def logout_all(
     "/refresh",
     status_code=status.HTTP_200_OK,
     summary="Get a new access token",
-    dependencies=[rate_limit("auth.refresh.ip", "60/minute", key=by_ip)],
-    responses=problem_responses(InvalidRefreshTokenError, RateLimitedError),
+    dependencies=[SameSiteOnly, rate_limit("auth.refresh.ip", "60/minute", key=by_ip)],
+    responses=problem_responses(
+        CrossSiteRequestError, InvalidRefreshTokenError, RateLimitedError
+    ),
 )
 async def refresh_tokens(
     request: Request,

@@ -20,7 +20,7 @@ from tests.helpers import SettingsFactory
 
 SNAPSHOT = Path(__file__).with_name("openapi_snapshot.json")
 
-_CORE_PATHS = {"/", "/health", "/health/ready"}
+_CORE_PATHS = {"/", "/health", "/health/ready", "/health/startup"}
 _PROBLEM = {"$ref": "#/components/schemas/ProblemDetail"}
 _METHODS = {"get", "post", "put", "patch", "delete"}
 

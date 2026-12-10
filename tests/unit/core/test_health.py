@@ -16,6 +16,7 @@ from httpx2 import Response
 
 from app import main
 from app.core.config import get_settings
+from app.core.health import MigrationScripts, migration_scripts, schema_state
 from tests.helpers import SettingsFactory, log_events, new_test_client
 
 _SECRET_DETAIL = "FATAL: password authentication failed for user alice@example.com"
@@ -163,3 +164,32 @@ class TestMetricsEndpoint:
         r = new_test_client(app).get("/metrics")
 
         assert r.status_code == 404
+
+
+def test_the_startup_probe_knows_exactly_one_head_revision() -> None:
+    """Two heads (an unmerged branch) would keep `/health/startup` at 503."""
+    scripts = migration_scripts()
+
+    assert len(scripts.heads) == 1
+    assert scripts.heads <= scripts.known
+
+
+_SCRIPTS = MigrationScripts(
+    heads=frozenset({"c3"}), known=frozenset({"a1", "b2", "c3"})
+)
+
+
+@pytest.mark.parametrize(
+    ("applied", "expected"),
+    [
+        (frozenset({"c3"}), "current"),
+        # Migrated by a newer image: an older one keeps working (rollback).
+        (frozenset({"d4_from_a_newer_image"}), "ahead"),
+        # A migration of this image is missing.
+        (frozenset({"b2"}), "behind"),
+        # Never migrated.
+        (frozenset[str](), "behind"),
+    ],
+)
+def test_schema_state(applied: frozenset[str], expected: str) -> None:
+    assert schema_state(applied, _SCRIPTS) == expected

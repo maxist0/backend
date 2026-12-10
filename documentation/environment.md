@@ -36,6 +36,7 @@ Outside `dev` and `unittest` the application refuses to start when:
 - `JWT_SECRET_KEY` is the public default or shorter than 32 characters;
 - `JWT_ISSUER` or `JWT_AUDIENCE` is the public default `api` (set both per deployment, for example to the API's public base URL);
 - `FRONTEND_URL` is the development default (`http://localhost:5173`) or does not use `https`, because email links carry tokens;
+- `CORS_ORIGINS` lists an origin that does not use `https` (the default included): a listed origin passes CORS and the login CSRF guard, and script injected into a plain-http page would inherit that trust;
 - `FORWARDED_ALLOW_IPS` contains `*` or a catch-all network (`0.0.0.0/0`, `::/0`): uvicorn would then take any client's `X-Forwarded-For` as its address, so every per-address rate limit and every logged IP would be client-controlled;
 - the admin panel is enabled and `ADMIN_PASSWORD` or `ADMIN_SECRET_KEY` is a public default or shorter than 32 characters.
 

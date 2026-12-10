@@ -97,6 +97,10 @@ _SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "geolocation=()",
 }
+# No page may frame a response. API responses are data, never a document, so
+# they also load nothing; /docs and the admin panel need their scripts.
+_CSP_PAGES = "frame-ancestors 'none'"
+_CSP_API = "default-src 'none'; frame-ancestors 'none'"
 
 
 def metric_method(method: str) -> str:
@@ -132,13 +136,19 @@ def content_length_of(scope: Scope) -> int | None:
     return None
 
 
-def _stamp_headers(start: Message, request_id: str, *, no_store: bool) -> None:
-    """Add the security headers, `X-Request-ID` and (API) `Cache-Control`."""
+def _stamp_headers(start: Message, request_id: str, *, api: bool) -> None:
+    """Add the security headers, the CSP, `X-Request-ID` and (API) `Cache-Control`.
+
+    A route that set its own `Content-Security-Policy` or `Cache-Control`
+    keeps it.
+    """
     headers = MutableHeaders(scope=start)
     for name, value in _SECURITY_HEADERS.items():
         headers[name] = value
     headers["X-Request-ID"] = request_id
-    if no_store and "cache-control" not in headers:
+    if "content-security-policy" not in headers:
+        headers["Content-Security-Policy"] = _CSP_API if api else _CSP_PAGES
+    if api and "cache-control" not in headers:
         headers["Cache-Control"] = "no-store"
 
 
@@ -148,7 +158,8 @@ class RequestMiddleware:
     Args:
         app: The wrapped ASGI app.
         api_prefix: Responses under this path prefix get
-            `Cache-Control: no-store` unless the route set `Cache-Control`.
+            `Cache-Control: no-store` unless the route set `Cache-Control`,
+            and a CSP that also forbids loading anything.
         access_log: Emit one `http.access` event per request.
         metrics: Record `http_requests_total` and
             `http_request_duration_seconds` (never for `/metrics` itself).
@@ -184,7 +195,7 @@ class RequestMiddleware:
         request_id = request_id_from(scope)
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id)
-        no_store = self._under_api_prefix(scope["path"])
+        api = self._under_api_prefix(scope["path"])
         status = 500
         response_started = False
         start = time.perf_counter()
@@ -198,7 +209,7 @@ class RequestMiddleware:
             if message["type"] == "http.response.start":
                 response_started = True
                 status = message["status"]
-                _stamp_headers(message, request_id, no_store=no_store)
+                _stamp_headers(message, request_id, api=api)
             await send(message)
 
         received = 0

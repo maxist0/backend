@@ -153,6 +153,7 @@ def main() -> None:
             # comes from X-Forwarded-For only when the peer is a trusted proxy.
             proxy_headers=True,
             forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
+            timeout_graceful_shutdown=settings.GRACEFUL_SHUTDOWN_SECONDS,
         )
     finally:
         for child in children:

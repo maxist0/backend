@@ -32,7 +32,11 @@ from app.core.database import (
 )
 from app.core.errors import register_error_handlers
 from app.core.health import METRICS_PATH, include_health_routes
-from app.core.idempotency import REPLAYED_HEADER, register_idempotency
+from app.core.idempotency import (
+    IDEMPOTENCY_KEY_HEADER,
+    REPLAYED_HEADER,
+    register_idempotency,
+)
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestMiddleware
 from app.core.rate_limiting import warn_if_disabled
@@ -40,6 +44,19 @@ from app.core.tasks import build_broker
 from app.modules import MODULES
 
 logger = get_logger(__name__)
+
+# What a browser on an allowed origin may send. A preflight for anything else
+# fails, so a new request header the API reads must be added here.
+CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+CORS_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    IDEMPOTENCY_KEY_HEADER,
+    "X-Request-ID",
+    # Optional session labels on login (auth sessions service).
+    "X-Device-Id",
+    "X-Device-Name",
+]
 
 
 def _unbind_session_factory(
@@ -185,8 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=CORS_METHODS,
+        allow_headers=CORS_HEADERS,
         # Without this a browser on another origin cannot read them: the
         # wait after a 429, the id to quote in a support request and the
         # mark of a replayed response.

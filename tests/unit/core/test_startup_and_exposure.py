@@ -23,6 +23,7 @@ STRONG = {
     "ADMIN_PASSWORD": "a-long-random-admin-password-1234",
     "ADMIN_SECRET_KEY": "s" * 48,
     "FRONTEND_URL": "https://app.example.com",
+    "CORS_ORIGINS": ["https://app.example.com"],
     "JWT_ISSUER": "https://api.example.com",
     "JWT_AUDIENCE": "https://api.example.com",
 }
@@ -63,6 +64,7 @@ class TestStartupGuard:
             ENVIRONMENT=env,
             JWT_SECRET_KEY=STRONG["JWT_SECRET_KEY"],
             FRONTEND_URL=STRONG["FRONTEND_URL"],
+            CORS_ORIGINS=STRONG["CORS_ORIGINS"],
             JWT_ISSUER=STRONG["JWT_ISSUER"],
             JWT_AUDIENCE=STRONG["JWT_AUDIENCE"],
             ADMIN_ENABLED=admin_enabled,
@@ -194,6 +196,23 @@ class TestStartupGuard:
         with pytest.raises(ValueError, match=problem):
             settings_factory(ENVIRONMENT=env, ADMIN_ENABLED=False, **kwargs)
 
+    @pytest.mark.parametrize("env", ["test", "stage", "prod"])
+    @pytest.mark.parametrize(
+        "origins",
+        [None, ["https://app.example.com", "http://app.example.com"]],
+        ids=["default", "one-http"],
+    )
+    def test_cors_origins_outside_dev_must_be_https(
+        self, settings_factory: SettingsFactory, env: str, origins: list[str] | None
+    ) -> None:
+        """A listed origin passes CORS and the login CSRF guard."""
+        kwargs = {k: v for k, v in STRONG.items() if k != "CORS_ORIGINS"}
+        if origins is not None:
+            kwargs["CORS_ORIGINS"] = origins
+
+        with pytest.raises(ValueError, match="CORS_ORIGINS must list https"):
+            settings_factory(ENVIRONMENT=env, ADMIN_ENABLED=False, **kwargs)
+
     @pytest.mark.parametrize("env", ["dev", "unittest"])
     def test_defaults_are_still_allowed_in_dev_and_unittest(
         self, settings_factory: SettingsFactory, env: str
@@ -207,7 +226,9 @@ class TestStartupGuard:
         s = settings_factory(**STRONG)
         text = repr(s) + str(s)
         for name, value in STRONG.items():
-            if name.startswith(("JWT_SECRET", "ADMIN_")):  # the others are no secrets
+            # The others are no secrets (and CORS_ORIGINS is a list).
+            if name.startswith(("JWT_SECRET", "ADMIN_")):
+                assert isinstance(value, str)
                 assert value not in text
 
     def test_default_secrets_are_not_exposed_by_repr(

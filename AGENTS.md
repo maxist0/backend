@@ -123,7 +123,7 @@ Step by step with a complete example: [documentation/modules.md](documentation/m
 - Errors are RFC 9457 `application/problem+json`: `type` (`about:blank` or a docs URL), `title`, `status`, `detail`, a stable machine-readable `code` and `request_id`. A 422 adds `errors[]` with `field`, `code` and `message`. See [ADR 0002](documentation/adr/0002-rfc9457-errors-plain-responses-api-v1.md).
 - Services raise `AppError` subclasses: `BadRequest`, `Unauthorized` (sets `WWW-Authenticate`), `Forbidden`, `NotFound`, `Conflict`. A module's errors subclass them and set their own `code`.
 - No `(value, err)` tuple returns. No `try/except Exception` in routes. No `start_time` or `request` plumbing through services.
-- The API is versioned under `/api/v1`. `/health`, `/health/ready` and `/metrics` stay unprefixed.
+- The API is versioned under `/api/v1`. `/health`, `/health/startup`, `/health/ready` and `/metrics` stay unprefixed.
 - REST nouns, plural, kebab-case paths; actions as sub-resources (`/auth/password/reset`).
 - Status codes: 200 read/update, 201 create, 204 delete, 400 bad input, 401 missing or invalid credentials, 403 authenticated but not allowed, 404, 409 conflict, 422 validation, 429 rate limited, 500 never with internals.
 - Timestamps RFC 3339 in UTC; IDs are UUID strings.
@@ -165,7 +165,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 - Error messages must not reveal whether an account exists (see [Known issues](README.md#known-issues) for the accepted gaps).
 - Validate and bound every input (`max_length`, ranges, enums). Reject unknown fields.
 - Routes that send mail, check a secret or create accounts get a rate limit: `rate_limit(...)` on the route or `hit(...)` in the service before the lookup or the hash ([ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md), [module-features.md](documentation/module-features.md#rate-limiting-a-route)). A 429 must not tell more than the normal answer would, so count submitted identifiers before any lookup.
-- CORS, cookies and headers are configured centrally (`create_app()` and `src/app/core/middleware.py`); do not set them per route. The client IP comes only from the ASGI scope; uvicorn's proxy headers are enabled with trusted `FORWARDED_ALLOW_IPS`.
+- CORS, cookies and headers are configured centrally (`create_app()` and `src/app/core/middleware.py`); do not set them per route. A new request header that browsers send must be added to `CORS_HEADERS` in `src/app/main.py`. A route that sets or clears a cookie lists `SameSiteOnly` (from `app.core`) first in its `dependencies` ([authentication.md](documentation/authentication.md#cross-site-requests)). The client IP comes only from the ASGI scope; uvicorn's proxy headers are enabled with trusted `FORWARDED_ALLOW_IPS`.
 - Do not log request bodies, query strings, `Authorization`, cookies, emails or usernames. User context in logs is `user_id` only.
 - Log unexpected exceptions with `log_unexpected_error(logger, event, exc)` or `error_type=type(exc).__name__`, never `error=str(e)`: database error text can contain user data.
 

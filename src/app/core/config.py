@@ -304,6 +304,11 @@ class Settings(BaseSettings):
     # client address and scheme (comma-separated). Set it to the reverse
     # proxy's addresses, otherwise every client IP is the proxy's.
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
+    # After SIGTERM uvicorn stops accepting connections, waits this long for
+    # running requests, then cancels them. Keep it below the orchestrator's
+    # kill delay (Swarm `stop_grace_period`, default 10 s; Kubernetes
+    # `terminationGracePeriodSeconds`, default 30 s).
+    GRACEFUL_SHUTDOWN_SECONDS: int = Field(default=8, ge=1, le=300)
 
     @property
     def is_development(self) -> bool:
@@ -408,6 +413,10 @@ class Settings(BaseSettings):
             problems.append("FRONTEND_URL is the development default")
         elif not self.FRONTEND_URL.startswith("https://"):
             problems.append("FRONTEND_URL must use https")
+        # A listed origin passes CORS and the login CSRF guard; over http any
+        # network attacker can inject script into it.
+        if any(not origin.startswith("https://") for origin in self.CORS_ORIGINS):
+            problems.append("CORS_ORIGINS must list https origins only")
         if _trusts_every_proxy(self.FORWARDED_ALLOW_IPS):
             problems.append(
                 "FORWARDED_ALLOW_IPS trusts every address ('*', 0.0.0.0/0 or ::/0); "

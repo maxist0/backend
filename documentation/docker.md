@@ -52,6 +52,6 @@ docker stack deploy -c deployment/docker/api/docker-compose.yml --with-registry-
 docker stack rm prod
 ```
 
-These commands are **untested** here, and agents never run them. Export `JWT_SECRET_KEY` first: `docker stack deploy` does not read `.env`, and the stack fails the deploy without the value. The stack file does not set `FRONTEND_URL`, `CORS_ORIGINS` or `FORWARDED_ALLOW_IPS`; with `ENVIRONMENT=prod` the startup guard stops the API until `FRONTEND_URL` is a real `https` URL, and the cookie, CORS and proxy-header behaviour need the real values (deploy round).
+These commands are **untested** here, and agents never run them. Export `JWT_SECRET_KEY` first: `docker stack deploy` does not read `.env`, and the stack fails the deploy without the value. The stack file does not set `FRONTEND_URL`, `CORS_ORIGINS` or `FORWARDED_ALLOW_IPS`; with `ENVIRONMENT=prod` the startup guard stops the API until `FRONTEND_URL` is a real `https` URL and `CORS_ORIGINS` lists only `https` origins, and the cookie, CORS and proxy-header behaviour need the real values (deploy round).
 
 Monitoring has its own stack in `deployment/docker/monitoring/` ([monitoring.md](monitoring.md)).

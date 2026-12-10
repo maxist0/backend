@@ -37,7 +37,10 @@ async def _item(_request: Request) -> Response:
 
 
 async def _cacheable(_request: Request) -> Response:
-    return PlainTextResponse("public", headers={"Cache-Control": "max-age=60"})
+    return PlainTextResponse(
+        "public",
+        headers={"Cache-Control": "max-age=60", "Content-Security-Policy": "sandbox"},
+    )
 
 
 async def _health(_request: Request) -> Response:
@@ -186,6 +189,9 @@ class TestHeaders:
 
         for name, value in SECURITY_HEADERS.items():
             assert r.headers[name] == value
+        assert r.headers["content-security-policy"] == (
+            "default-src 'none'; frame-ancestors 'none'"
+        )
         assert r.headers["cache-control"] == "no-store"
         assert "x-xss-protection" not in r.headers
         assert "x-process-time" not in r.headers
@@ -197,12 +203,17 @@ class TestHeaders:
 
         for name, value in SECURITY_HEADERS.items():
             assert r.headers[name] == value
+        # Pages such as /docs load scripts; they may only not be framed.
+        assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
         assert "cache-control" not in r.headers
 
-    def test_a_route_set_cache_control_is_kept(self, tiny_client: TestClient) -> None:
+    def test_a_route_set_cache_control_and_csp_are_kept(
+        self, tiny_client: TestClient
+    ) -> None:
         r = tiny_client.get("/api/v1/mw-cacheable")
 
         assert r.headers["cache-control"] == "max-age=60"
+        assert r.headers["content-security-policy"] == "sandbox"
 
     def test_a_404_gets_the_headers_too(self, tiny_client: TestClient) -> None:
         r = tiny_client.get("/api/v1/nothing-here")

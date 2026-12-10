@@ -115,7 +115,7 @@ Internet ──────────────► Traefik entrypoint "webse
 - **One SPA, two hosts.** The same build serves both hosts. The admin route tree is lazy and activates only when the runtime config says the host is the admin host. The public host never routes `/api/v1/admin`, `/sqladmin` or any tool; the API refuses an admin token on the public host as a second line.
 - **Admin session.** Login on the admin host gives an access token with its own audience (`aud=<JWT_AUDIENCE>-admin`) and a refresh cookie scoped to the admin host. 2FA is required for every account with a platform permission. Sensitive actions (impersonation, role changes, cache flush, writes in sqladmin) need a step-up: a second factor within the last 5 minutes.
 - **ForwardAuth.** `GET /api/v1/admin/forward-auth` validates the admin session and the permission for the requested tool (`admin:grafana`, `admin:sqladmin`, ...). Grafana runs with its auth proxy and gets the user from a header that only Traefik sets.
-- **sqladmin in an iframe.** sqladmin's own login and the shared `ADMIN_USERNAME`/`ADMIN_PASSWORD` go away; ForwardAuth replaces them. Outside `prod` every view may write. In `prod` only views marked `prod_writable` (tables for which no feature UI exists) may write. Every write goes through an sqladmin hook into the audit trail. The frame is allowed by `Content-Security-Policy: frame-ancestors https://admin.<domain>`.
+- **sqladmin in an iframe.** sqladmin's own login and the shared `ADMIN_USERNAME`/`ADMIN_PASSWORD` go away; ForwardAuth replaces them. Outside `prod` every view may write. In `prod` only views marked `prod_writable` (tables for which no feature UI exists) may write. Every write goes through an sqladmin hook into the audit trail. The frame is allowed by `Content-Security-Policy: frame-ancestors https://admin.<domain>`; the same exception drops `X-Frame-Options: DENY` for those responses.
 - **Features and their owners.** Each page is either part of `admin` or a contribution of another module:
 
 | Page | Owner |
@@ -329,11 +329,11 @@ The audit table today is `auth_audit_log` in `auth`, kept without end, with the 
 
 ### M0.8 HTTP hardening carried over
 
-- [ ] `Content-Security-Policy: frame-ancestors 'none'` on every response, plus `default-src 'none'` under `API_PREFIX`. The sqladmin frame gets its exception in M2.6. HSTS is set by Traefik (I2).
-- [ ] CORS methods and headers as a fixed list in the core instead of `*`. They do not differ per environment.
-- [ ] A Fetch Metadata and `Origin` check on the cookie-setting routes `POST /auth/login`, `/refresh`, `/logout` and `/logout-all` (login CSRF, README Phase 1). It takes the decision logic of the admin panel's `FetchMetadataGuard`.
-- [ ] Health:
-  - `GET /health/startup` answers 503 until the database schema is at the Alembic head;
+- [x] `Content-Security-Policy: frame-ancestors 'none'` on every response, plus `default-src 'none'` under `API_PREFIX`. The sqladmin frame gets its exception in M2.6. HSTS is set by Traefik (I2).
+- [x] CORS methods and headers as a fixed list in the core instead of `*`. They do not differ per environment.
+- [x] A Fetch Metadata and `Origin` check (`SameSiteOnly`) on the cookie-setting routes `POST /auth/login`, `/refresh`, `/logout` and `/logout-all` (login CSRF, README Phase 1). Unlike the admin panel's `FetchMetadataGuard`, it lets clients without either header pass, because they are not browsers ([authentication.md](authentication.md#cross-site-requests)).
+- [x] Health:
+  - `GET /health/startup` answers 503 while a migration of the image is missing; a database ahead of the image (migrated by a newer one) passes, so a rollback does not crash-loop;
   - a graceful shutdown timeout below Swarm's `stop_grace_period`, from `Settings`.
 
   Deviation: no readiness flip to 503 during shutdown. uvicorn closes its listener before the lifespan shutdown runs, so the flip has no window. Traefik's retry and the stop grace period cover it (I2, I3).
@@ -504,7 +504,7 @@ The deployment files move from the git-ignored `deployment/` folder into their o
 - [ ] Post-quantum: Traefik negotiates the hybrid key exchange X25519MLKEM768 by default with TLS 1.3 clients through Go's defaults; setting `curvePreferences` replaces that list, so leave it unset or list X25519MLKEM768 first. Post-quantum certificates do not exist yet (Let's Encrypt plans Merkle Tree Certificates for 2027).
 - [ ] ForwardAuth with `maxBodySize` and `maxResponseBodySize` set.
 - [ ] Rate-limit middleware per address with an IPv6 /64 or /48 grouping; `respondingTimeouts`; access log without query strings.
-- [ ] Routers: `/api` without the strip that hands the app `/v1/...` (README Phase 2); nothing public for `/docs`, `/openapi.json`, `/metrics`, `/health/ready`, `/admin`, `/sqladmin` or the taskiq dashboard (known issue 19).
+- [ ] Routers: `/api` without the strip that hands the app `/v1/...` (README Phase 2); nothing public for `/docs`, `/openapi.json`, `/metrics`, `/health/startup`, `/health/ready`, `/admin`, `/sqladmin` or the taskiq dashboard (known issue 19).
 - [ ] `FRONTEND_URL`, `CORS_ORIGINS` and `FORWARDED_ALLOW_IPS` set in the stack (known issue 30).
 - [ ] The frontend is served by a small static server container; Traefik itself serves no files (frontend decision F6 needs this correction).
 - *SSL Labs grade A+; `/metrics` from the internet answers 404.*

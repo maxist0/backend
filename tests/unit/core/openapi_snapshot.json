@@ -301,7 +301,7 @@
         "type": "object"
       },
       "ReadinessResponse": {
-        "description": "Answer of `GET /health/ready`: overall status and one entry per check.",
+        "description": "Answer of `GET /health/ready` and `/health/startup`: status and each check.",
         "properties": {
           "checks": {
             "additionalProperties": {
@@ -886,6 +886,16 @@
             },
             "description": "Unauthorized: `invalid_credentials`"
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `cross_site_request`"
+          },
           "422": {
             "content": {
               "application/problem+json": {
@@ -940,6 +950,16 @@
               }
             },
             "description": "Unauthorized: `invalid_refresh_token`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `cross_site_request`"
           }
         },
         "summary": "Sign out this session",
@@ -965,6 +985,16 @@
               }
             },
             "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `cross_site_request`"
           }
         },
         "security": [
@@ -1154,6 +1184,16 @@
               }
             },
             "description": "Unauthorized: `invalid_refresh_token`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `cross_site_request`"
           },
           "429": {
             "content": {
@@ -1639,6 +1679,38 @@
           }
         },
         "summary": "Readiness",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/health/startup": {
+      "get": {
+        "description": "Answers 200 once the database schema is at the head of this image's migration scripts or ahead of it (migrated by a newer image), 503 while a migration is missing. A startup probe: once it succeeded, use `/health` and `/health/ready`.",
+        "operationId": "startup_health_startup_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            },
+            "description": "Not started"
+          }
+        },
+        "summary": "Startup",
         "tags": [
           "health"
         ]

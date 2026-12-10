@@ -103,6 +103,7 @@ class TestEnvLocal:
         # "test" is guarded: strong secrets, https frontend, admin off.
         fresh_settings.setenv("JWT_SECRET_KEY", "k" * 48)
         fresh_settings.setenv("FRONTEND_URL", "https://app.example.com")
+        fresh_settings.setenv("CORS_ORIGINS", '["https://app.example.com"]')
         fresh_settings.setenv("JWT_ISSUER", "https://api.example.com")
         fresh_settings.setenv("JWT_AUDIENCE", "https://api.example.com")
         fresh_settings.setenv("ADMIN_ENABLED", "false")
@@ -306,6 +307,36 @@ class TestCorsOrigins:
         assert allowed.headers["access-control-allow-credentials"] == "true"
         assert "access-control-allow-origin" not in other.headers
         assert preflight.status_code == 200
+
+    @pytest.mark.parametrize(
+        ("method", "header", "allowed"),
+        [
+            ("POST", "Idempotency-Key", True),
+            ("PATCH", "Authorization", True),
+            ("DELETE", "X-Request-ID", True),
+            ("PUT", "X-Custom-Header", False),
+            ("TRACE", "Content-Type", False),
+        ],
+    )
+    def test_preflight_allows_only_the_listed_methods_and_headers(
+        self, method: str, header: str, *, allowed: bool
+    ) -> None:
+        """A wildcard would let a page send any header the API never reads."""
+        from app.main import create_app
+        from tests.helpers import build_settings, new_test_client
+
+        client = new_test_client(create_app(build_settings()))
+
+        r = client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": header,
+            },
+        )
+
+        assert (r.status_code == 200) is allowed
 
 
 class TestProxyAndLockoutSettings:

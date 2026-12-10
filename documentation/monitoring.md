@@ -7,7 +7,7 @@ The metrics, health endpoints and the monitoring stack of the backend. Form: ref
 | Signal | State |
 |---|---|
 | Metrics | Prometheus metrics of the API at `GET /metrics`, and of the worker on its own port |
-| Health | `GET /health` and `GET /health/ready` |
+| Health | `GET /health`, `GET /health/startup` and `GET /health/ready` |
 | Logs | JSON on stdout, collected by Alloy and Loki ([logging.md](logging.md)) |
 | Traces | **Not wired.** Tempo is deployed, but the application emits no spans ([Roadmap I5](roadmap.md#i5-observability); FastAPI's telemetry is switched off in `create_app()`) |
 | Alert rules | **None defined** in the repository ([Roadmap I5](roadmap.md#i5-observability)) |
@@ -48,9 +48,14 @@ The worker processes write to prometheus_client's multiprocess directory `PROMET
 | Endpoint | Meaning | Answer |
 |---|---|---|
 | `GET /health` | Liveness: the process serves requests; no I/O | `{"status": "ok"}` |
+| `GET /health/startup` | Startup: no migration of this image is missing. The probe compares `alembic_version` with the scripts in `alembic/`, read relative to the working directory once per process. It answers 200 when the database is at the head, or ahead of it: a revision the image does not know means a newer image migrated it, and expand/contract migrations keep the older image working (rollback, rolling update). That case logs `health.schema_ahead`. Once it answered 200, the process does not check again | 200 `{"status": "ok", "checks": {"schema": "ok"}}`, or 503 with `"schema": "error"` while behind or unmigrated |
 | `GET /health/ready` | Readiness: PostgreSQL `SELECT 1` and Redis `PING`, each bounded by `READINESS_TIMEOUT_SECONDS` (default 2 s) | 200 `{"status": "ok", "checks": {"database": "ok", "redis": "ok"}}`, or 503 with the failed check; never error text |
 
-The `Dockerfile` healthcheck calls `/health`. Open: readiness does not flip to 503 during shutdown, there is no startup probe, and the Swarm stack routes `/health/ready` publicly (known issue 19).
+For Kubernetes, `/health/startup` is the startup probe, `/health` the liveness probe and `/health/ready` the readiness probe. Swarm has no startup probe: its healthcheck uses `start_period`, and the `Dockerfile` healthcheck calls `/health`.
+
+Shutdown: on SIGTERM uvicorn first closes its listener, then waits up to `GRACEFUL_SHUTDOWN_SECONDS` for running requests, then runs the lifespan shutdown (checked in uvicorn 0.54 `Server.shutdown`). A process that is shutting down therefore accepts no new connection at all, and there is no moment in which readiness could answer 503. Keep `GRACEFUL_SHUTDOWN_SECONDS` below the orchestrator's kill delay; the proxy's retry covers the requests that hit a closed listener ([Roadmap I2](roadmap.md#i2-edge-traefik-v3)).
+
+Open: the Swarm stack routes `/health/ready` publicly (known issue 19).
 
 ## Monitoring stack
 

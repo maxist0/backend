@@ -252,6 +252,18 @@ The sqladmin panel at `/admin` is mounted when `ADMIN_ENABLED` is true (unset me
 
 Each user or session is one transaction in the lock order above, and each writes an audit row whose `detail` names the admin (`... by admin <ADMIN_USERNAME>`). A row that no longer exists is skipped. There is no create or delete; account deletion is a later GDPR flow. CSRF protection: the session cookie is `SameSite=Strict`, `HttpOnly` and `Secure` outside `dev`/`unittest` (8 hours), and a Fetch Metadata guard answers 403 to every state-changing admin request without `Sec-Fetch-Site: same-origin` (`src/app/core/admin.py`, [ADR 0006](adr/0006-slim-admin-via-services.md)).
 
+## Cross-site requests
+
+`POST /auth/login`, `/auth/refresh`, `/auth/logout` and `/auth/logout-all` set or clear the refresh cookie. A page on another site must not be able to call them in the user's browser. The danger is mainly login CSRF: the attacker signs the victim into the attacker's own account. The route dependency `SameSiteOnly` (`src/app/core/csrf.py`) runs before the rate limits and answers 403 `cross_site_request` unless one of these holds:
+
+1. `Origin` is one of `CORS_ORIGINS`: a trusted frontend, even on another site. Outside `dev` and `unittest` the startup guard accepts only `https` origins there.
+2. `Sec-Fetch-Site` is `same-origin` or `none` (the user typed the URL). Every other value is refused: `cross-site`, and also `same-site`, because a sibling subdomain (a status page, a tool host, a taken-over CNAME) is not trusted. A frontend on another origin of the same site passes through rule 1.
+3. The request carries neither header. A spec-compliant browser sends `Origin` on every POST (WHATWG Fetch), so the client is not a browser and has no ambient cookie to abuse (curl, tests, server-to-server).
+
+The rules refuse a browser that sends `Origin` without `Sec-Fetch-Site` (Safari before 16.4) from an origin outside the list. If the SPA is served from the API's own origin, list that origin in `CORS_ORIGINS` too, so such browsers can sign in.
+
+Accepted risk: OWASP treats a request without both headers as unverified. A very old browser, or an extension that strips both headers, would pass rule 3. `SameSite=Strict` still keeps the cookie away from `/refresh` and `/logout` in that case, so only login CSRF remains.
+
 ## Security posture
 
 Implemented:
@@ -268,15 +280,16 @@ Implemented:
 - A forced password change restricts every route with `CurrentUser` until the password changes.
 - `EmailStr`-based email validation that rejects whitespace and control characters; `User-Agent` truncated to 512 and `X-Device-*` headers to 255 characters.
 - Error logs carry `error_type` and, for database errors, `db_error_type`, `sqlstate` and `constraint`, never the exception text (`log_unexpected_error` in `src/app/core/errors.py`). SQLAlchemy runs with `hide_parameters`; the database password is masked in logs.
-- Security headers on every response, the 500 included; `Cache-Control: no-store` under `API_PREFIX`; a validated request id; the client IP only from the ASGI scope, with proxy headers trusted only from `FORWARDED_ALLOW_IPS`.
-- CORS origins from `CORS_ORIGINS`; `*` is refused because credentials are allowed.
+- Security headers on every response, the 500 included: `Content-Security-Policy: frame-ancestors 'none'`, plus `default-src 'none'` and `Cache-Control: no-store` under `API_PREFIX`; a validated request id; the client IP only from the ASGI scope, with proxy headers trusted only from `FORWARDED_ALLOW_IPS`.
+- CORS origins from `CORS_ORIGINS`; `*` is refused because credentials are allowed. Methods and request headers are a fixed list in `src/app/main.py` (`CORS_METHODS`, `CORS_HEADERS`).
+- Login CSRF protection on the routes that set or clear the refresh cookie ([Cross-site requests](#cross-site-requests)).
 - A startup guard outside `dev` and `unittest` ([README → Configuration](../README.md#configuration)).
 - OpenAPI docs are off in `prod`. The container runs as a non-root user.
 
 Not yet implemented (see the [Roadmap](roadmap.md)):
 
 - A request timeout and a coarse per-address limit at the proxy (deploy round).
-- HSTS (owned by the TLS-terminating proxy) and CSP `frame-ancestors 'none'`.
+- HSTS (owned by the TLS-terminating proxy).
 - Authentication on `/metrics`.
 - Hashing or dropping client IPs in logs (IPs are still logged).
 - Dependency and image scanning in CI, an SBOM, signed images.

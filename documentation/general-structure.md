@@ -76,7 +76,7 @@ The last middleware added runs first. For a request the effective order is:
 2. `CORSMiddleware` with `CORS_ORIGINS`. It answers preflights itself.
 3. `RequestMiddleware` (`src/app/core/middleware.py`, pure ASGI, [ADR 0005](adr/0005-single-asgi-request-middleware.md)). It runs in the request's own task, so the request id it binds is in every log line and problem response of the request. It sits inside `CORSMiddleware`, so the 500 it renders keeps the CORS headers; preflights never reach it. It:
    - validates the client's `X-Request-ID` (1 to 128 characters of `A-Za-z0-9._-`) or generates one, binds it to the structlog context and returns it as `X-Request-ID`;
-   - sets `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, and `Cache-Control: no-store` under `API_PREFIX` unless the route set one;
+   - sets `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, a `Content-Security-Policy` (`frame-ancestors 'none'`, under `API_PREFIX` also `default-src 'none'`), and `Cache-Control: no-store` under `API_PREFIX`; a route that set its own CSP or `Cache-Control` keeps it;
    - records `http_requests_total` and `http_request_duration_seconds` (never for `/metrics`) and writes one `http.access` event;
    - logs an unhandled exception with `log_unexpected_error` and answers with the generic 500 problem, so the 500 carries the same headers and a `request_id`;
    - hands a copy of each response message to a recorder a dependency registered in the scope (`RESPONSE_RECORDER`); the idempotency guard stores the response that way.

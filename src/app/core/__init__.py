@@ -7,6 +7,7 @@ settings and opens no connection.
 from app.core.admin import back_to_list, selected_ids, session_factory
 from app.core.cache import RedisDep, cached, invalidate
 from app.core.config import Settings, SettingsDep, get_settings
+from app.core.csrf import CrossSiteRequestError, SameSiteOnly
 from app.core.database import (
     Base,
     CreatedAt,
@@ -55,6 +56,7 @@ __all__ = [
     "Base",
     "Conflict",
     "CreatedAt",
+    "CrossSiteRequestError",
     "DbSession",
     "Forbidden",
     "Module",
@@ -64,6 +66,7 @@ __all__ = [
     "ProblemDetail",
     "RateLimitedError",
     "RedisDep",
+    "SameSiteOnly",
     "Settings",
     "SettingsDep",
     "TaskDbSession",

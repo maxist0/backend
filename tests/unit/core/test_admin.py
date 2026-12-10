@@ -104,6 +104,7 @@ STRONG_ADMIN_SECRETS = {
     "ADMIN_PASSWORD": "a-long-random-admin-password-1234",
     "ADMIN_SECRET_KEY": "s" * 48,
     "FRONTEND_URL": "https://app.example.com",
+    "CORS_ORIGINS": ["https://app.example.com"],
     "JWT_ISSUER": "https://api.example.com",
     "JWT_AUDIENCE": "https://api.example.com",
 }

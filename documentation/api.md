@@ -8,7 +8,7 @@ Form: reference. The live document is `GET /openapi.json` (off in `prod`); `test
 
 | Topic | Rule |
 |---|---|
-| Version | Module routers are mounted under `API_PREFIX` (default `/api/v1`). `/`, `/health`, `/health/ready` and `/metrics` stay unprefixed. |
+| Version | Module routers are mounted under `API_PREFIX` (default `/api/v1`). `/`, `/health`, `/health/startup`, `/health/ready` and `/metrics` stay unprefixed. |
 | Success | A typed Pydantic model, no envelope. A 202 or 204 has no body and no `Content-Type`. |
 | Errors | RFC 9457 `application/problem+json` ([ADR 0002](adr/0002-rfc9457-errors-plain-responses-api-v1.md)). |
 | Paths | Plural nouns, kebab-case; actions as sub-resources (`/auth/password/reset`). |
@@ -53,6 +53,7 @@ Status codes: 200 read or update, 201 create, 202 accepted for later work, 204 n
 |---|---|---|
 | GET | `/` | Entry points of the API (`docs_url`, `metrics_url`, `auth_url`) |
 | GET | `/health` | Liveness: answers while the process serves requests, checks no dependency |
+| GET | `/health/startup` | Startup: 503 while a migration of this image is missing; 200 at the head or ahead of it (a newer image migrated the database) |
 | GET | `/health/ready` | Readiness: PostgreSQL `SELECT 1` and Redis `PING`; 503 with the failed check, never error text |
 | GET | `/metrics` | Prometheus exposition (plain text); not in the OpenAPI document; mounted only with `METRICS_ENABLED` |
 
