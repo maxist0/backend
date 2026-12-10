@@ -14,7 +14,14 @@ def test_module_defaults() -> None:
     module = Module(name="items", router=router)
 
     assert module.router is router
-    assert (module.models, module.tasks, module.admin_views) == (None, None, ())
+    assert (module.models, module.tasks, module.admin, module.user_data) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert module.can_disable is True
+    assert (module.permissions, module.flags, module.topics) == ((), (), ())
 
 
 def test_module_is_frozen() -> None:

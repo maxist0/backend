@@ -3,7 +3,7 @@
 It depends on the users module; see `documentation/authentication.md`.
 """
 
-from app.core import Module
+from app.core import AdminContribution, Module
 from app.modules.auth import models, tasks
 from app.modules.auth.admin import VIEWS
 from app.modules.auth.router import router
@@ -13,7 +13,9 @@ module = Module(
     router=router,
     models=models,
     tasks=tasks,
-    admin_views=VIEWS,
+    # Without it no one can sign in, the admin included.
+    can_disable=False,
+    admin=AdminContribution(views=VIEWS),
 )
 
 __all__ = ["module"]

@@ -146,7 +146,8 @@ backend/
 │   │   ├── tasks.py           # task decorator, TaskDbSession, broker, retry, scheduler
 │   │   ├── mail.py            # fastapi-mail wrapper, send_templated_email
 │   │   ├── logging.py         # structlog setup, get_logger
-│   │   ├── module.py          # the Module contract
+│   │   ├── contract/          # Module v2 and its declarations (permissions, flags, admin, ...)
+│   │   ├── registry.py        # build_registry: checks and collects every declaration
 │   │   ├── admin.py           # sqladmin factory, CSRF guard, action helpers
 │   │   └── templates/         # base.html, the email layout
 │   └── modules/

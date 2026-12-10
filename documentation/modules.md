@@ -535,7 +535,7 @@ async def delete_note(
 `src/app/modules/notes/admin.py`:
 
 ```python
-"""Admin panel view of the notes module, registered via `Module.admin_views`."""
+"""Admin panel view of the notes module, registered via `Module.admin`."""
 
 from typing import ClassVar
 
@@ -570,14 +570,14 @@ VIEWS: tuple[type[ModelView], ...] = (NoteAdmin,)
 
 ## Step 10: register the module
 
-`__init__.py` builds the `Module`. `Module` is a frozen dataclass; `models`, `tasks` and `admin_views` are optional.
+`__init__.py` builds the `Module`. `Module` is a frozen dataclass; everything but `name` and `router` is optional ([What a module declares](#what-a-module-declares)). The example declares a permission, a flag and its admin contribution: the sqladmin view of step 9 and a sidebar entry for the admin SPA.
 
 `src/app/modules/notes/__init__.py`:
 
 ```python
 """Notes module: the private notes of a user."""
 
-from app.core import Module
+from app.core import AdminContribution, AdminNavItem, Flag, Module, Permission
 from app.modules.notes import models, tasks
 from app.modules.notes.admin import VIEWS
 from app.modules.notes.router import router
@@ -587,11 +587,31 @@ module = Module(
     router=router,
     models=models,
     tasks=tasks,
-    admin_views=VIEWS,
+    permissions=(
+        Permission(
+            name="notes:note.read_any",
+            scope="platform",
+            description="Read every user's notes",
+        ),
+    ),
+    flags=(Flag(name="notes.word_count", description="Count the words of a note"),),
+    admin=AdminContribution(
+        views=VIEWS,
+        nav=(
+            AdminNavItem(
+                label_key="admin.notes",
+                route="/notes",
+                icon="sticky-note",
+                permission="notes:note.read_any",
+            ),
+        ),
+    ),
 )
 
 __all__ = ["module"]
 ```
+
+The startup checks every declaration (`app.core.registry`); a name without the module's prefix, a name used twice or an admin entry that names an undeclared permission stops the API and the worker with `RegistryError`.
 
 Then add the module to `MODULES` in `src/app/modules/__init__.py`: the import and one entry, after the modules it depends on. There is no auto-discovery. The `name` of the `Module` must equal the folder name, and a unit test fails when a package under `src/app/modules/` is not listed. The order is the dependency order, and a unit test checks that a module imports only modules listed before it.
 
@@ -612,7 +632,24 @@ from app.modules import auth, notes, users
 MODULES: tuple[Module, ...] = (users.module, auth.module, notes.module)
 ```
 
-From now on `create_app()` mounts the router under `API_PREFIX`, the worker imports `tasks`, Alembic imports `models` and the admin registers `admin_views`.
+From now on `create_app()` mounts the router under `API_PREFIX`, the worker imports `tasks`, Alembic imports `models` and the admin registers the views of `admin`. The module also gets a kill switch `module.notes.enabled` (Roadmap M0.6).
+
+### What a module declares
+
+| Field | Naming | Read by |
+|---|---|---|
+| `permissions` | `<module>:<resource>.<action>`, scope `platform` or `organization` | the permission catalogue (Roadmap M1.1) |
+| `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | runtime flags (M0.6) |
+| `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type | runtime settings (M0.6) |
+| `audit_events` | a `StrEnum`; stored as `<module>.<value>` | the audit trail (M0.4) |
+| `topics` | `<module>.<event>` | the outbox (M0.3) |
+| `subscriptions` | `Subscription(topic, task)` on any module's declared topic | the outbox relay (M0.3) |
+| `notifications` | `<module>.<type>` | notification opt-outs (M2.4) |
+| `user_data` | `UserDataHooks(export, erase)` | data export and account deletion (M1.4) |
+| `admin` | `AdminContribution(router, nav, views, jobs, cache_prefixes)`; `nav` and `jobs` name declared permissions | the admin control plane (M2.6) |
+| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) | the kill switch (M0.6) |
+
+A module's admin `router` is mounted under `<API_PREFIX>/admin/<module>`, outside the OpenAPI document. Until the admin session exists (M2.6) every request there gets 404. The registry is `app.state.registry` in the API; the worker builds the same one at import. Design: [ADR 0020](adr/0020-module-contract-v2.md).
 
 ## Step 11: the migration
 

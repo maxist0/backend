@@ -39,21 +39,24 @@ METRICS_DIR = Path(
 )
 METRICS_DIR.mkdir(parents=True, exist_ok=True)
 
-import app.modules  # noqa: E402, F401  # pyright: ignore[reportUnusedImport] - after the env var; registers every module's tasks
 from app.core import get_settings  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
+from app.core.registry import build_registry  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
 from app.core.tasks import (  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
     build_retry_source,
     build_scheduler,
     build_worker_broker,
 )
+from app.modules import MODULES  # noqa: E402 - after the env var; registers every module's tasks
 
+# The same checks as the API's: a broken module declaration stops the worker.
+registry = build_registry(MODULES)
 _settings = get_settings()
 retry_source = build_retry_source(_settings)
 broker = build_worker_broker(_settings, retry_source, METRICS_DIR)
 async_shared_broker.default_broker(broker)
 scheduler = build_scheduler(broker, retry_source)
 
-__all__ = ["broker", "main", "retry_source", "scheduler"]
+__all__ = ["broker", "main", "registry", "retry_source", "scheduler"]
 
 
 async def run_worker() -> None:

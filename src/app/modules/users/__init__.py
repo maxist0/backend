@@ -15,7 +15,8 @@ from app.modules.users.errors import PasswordChangeRequiredError
 from app.modules.users.models import User
 from app.modules.users.router import router
 
-module = Module(name="users", router=router, models=models)
+# Every other module depends on the user entity, so it has no kill switch.
+module = Module(name="users", router=router, models=models, can_disable=False)
 
 __all__ = [
     "CurrentUser",

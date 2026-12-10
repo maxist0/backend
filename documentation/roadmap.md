@@ -212,21 +212,21 @@ Where this section deviates from the first draft, the item says so.
 
 ### M0.1 Module contract v2 and registry
 
-- [ ] ADRs 0019 and 0020.
-- [ ] The core package `app.core.contract` replaces `core/module.py` and defines the following types, all frozen and slotted:
+- [x] ADRs 0019 and 0020.
+- [x] The core package `app.core.contract` replaces `core/module.py` and defines the following types, all frozen and slotted:
   - `Module` with the fields of [1.4](#14-module-contract-v2), plus `runtime_settings`, `topics` and `subscriptions` (M0.3);
   - `AdminContribution`, `AdminNavItem`, `AdminJob`;
   - `Permission`, `Flag`, `RuntimeSetting`, `NotificationType`, `UserDataHooks`, `Subscription`.
-- [ ] `build_registry(MODULES)` returns a `Registry`:
+- [x] `build_registry(MODULES)` returns a `Registry`:
   - the union of every declaration;
   - the map from task name to module (task names carry no module prefix today: `auth` registers `email.*`);
   - a kill-switch flag `module.<name>.enabled` for every module except `users` and `auth`.
 
   A duplicate name of a module, permission, flag, setting, audit event type, topic or notification type stops the startup with `RegistryError`. So does a subscription to an undeclared topic. Audit event types are stored with the module prefix (`auth.login_success`).
-- [ ] `create_app()` keeps the registry in `app.state.registry`. The worker, the relay (M0.3) and the CLI (M0.9) build the same registry. `create_admin` reads the sqladmin views from it.
-- [ ] Module admin routers are mounted under `/api/v1/admin/<module>` behind the core dependency `admin_access`. Until M2.6 that dependency always answers 404, so no admin route is reachable without the admin session.
-- [ ] `auth` moves `admin_views` to `admin=AdminContribution(views=...)`, and gets `audit_events` (M0.4) and `topics`/`subscriptions` (M0.3).
-- [ ] [modules.md](modules.md) shows a module with an admin contribution.
+- [x] `create_app()` keeps the registry in `app.state.registry`. The worker, the relay (M0.3) and the CLI (M0.9) build the same registry. `create_admin` reads the sqladmin views from it.
+- [x] Module admin routers are mounted under `/api/v1/admin/<module>` behind the core dependency `admin_access`. Until M2.6 that dependency always answers 404, so no admin route is reachable without the admin session.
+- [x] `auth` moves `admin_views` to `admin=AdminContribution(views=...)`, and gets `audit_events` (M0.4) and `topics`/`subscriptions` (M0.3).
+- [x] [modules.md](modules.md) shows a module with an admin contribution.
 - *Adding a module with permissions, flags and an admin page changes only its own package, `MODULES` and the OpenAPI snapshot. A test proves that duplicate permission names stop the startup.*
 
 ### M0.2 Database roles, migration safety and timeouts

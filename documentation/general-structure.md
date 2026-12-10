@@ -16,16 +16,16 @@ core ← users ← auth ← your modules
 - `users` never imports `auth`. A module never imports a module that depends on it.
 - The core never imports from `app.modules`.
 
-A module is a package with a `module = Module(...)` object (`src/app/core/module.py`). `MODULES` in `src/app/modules/__init__.py` lists the modules in dependency order. Four composition roots read that tuple:
+A module is a package with a `module = Module(...)` object (`src/app/core/contract/`). `MODULES` in `src/app/modules/__init__.py` lists the modules in dependency order. `build_registry(MODULES)` (`src/app/core/registry.py`) checks every module's declarations and collects them; the API and the worker build it at startup. Four composition roots read that tuple:
 
 | Root | What it takes from each module |
 |---|---|
-| `create_app()` in `src/app/main.py` | `router` (mounted under `API_PREFIX`) and `admin_views` |
-| `src/app/worker.py` (worker and scheduler) | `tasks` (importing `app.modules` registers every task) |
+| `create_app()` in `src/app/main.py` | the registry (`app.state.registry`), `router` (mounted under `API_PREFIX`) and `admin.router` (under `<API_PREFIX>/admin/<module>`, refused until the admin session exists) |
+| `src/app/worker.py` (worker and scheduler) | the registry, and `tasks` (importing `app.modules` registers every task) |
 | `alembic/env.py` | `models` (importing `app.modules` fills `Base.metadata`) |
-| the admin panel (`create_admin`) | `admin_views` |
+| the admin panel (`create_admin`) | `admin.views` through the registry |
 
-Importing `app.core` or `app.modules` reads no settings and opens no connection. A unit test starts a fresh interpreter without `ENVIRONMENT` to prove it (`tests/unit/core/test_model_registry.py`). The decisions are [ADR 0001](adr/0001-core-and-module-contract.md) and [ADR 0008](adr/0008-module-layout-and-users-auth-split.md).
+Importing `app.core` or `app.modules` reads no settings and opens no connection. A unit test starts a fresh interpreter without `ENVIRONMENT` to prove it (`tests/unit/core/test_model_registry.py`). The decisions are [ADR 0001](adr/0001-core-and-module-contract.md), [ADR 0008](adr/0008-module-layout-and-users-auth-split.md) and [ADR 0020](adr/0020-module-contract-v2.md).
 
 ## Runtime topology
 

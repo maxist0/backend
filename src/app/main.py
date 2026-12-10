@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,6 +23,7 @@ from taskiq import async_shared_broker
 from app.core.admin import create_admin
 from app.core.cache import close_cache, close_redis, open_redis, setup_cache
 from app.core.config import Settings, get_settings
+from app.core.contract import admin_access
 from app.core.database import (
     build_engine,
     close_db,
@@ -40,6 +41,7 @@ from app.core.idempotency import (
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestMiddleware
 from app.core.rate_limiting import warn_if_disabled
+from app.core.registry import build_registry
 from app.core.tasks import build_broker
 from app.modules import MODULES
 
@@ -176,14 +178,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         telemetry={"tracing": False, "metrics": False, "logs": False},
     )
     app.state.settings = settings
+    # Checks every module declaration; a broken one stops the app here.
+    registry = build_registry(MODULES)
+    app.state.registry = registry
     # Unbound until the lifespan has created the engine.
     session_factory = create_session_factory()
     app.state.session_factory = session_factory
 
     # Admin panel (opt-in: ADMIN_ENABLED, unset means dev only)
     if settings.admin_enabled:
-        views = [view for module in MODULES for view in module.admin_views]
-        create_admin(app, settings, session_factory, views)
+        create_admin(app, settings, session_factory, list(registry.admin_views))
 
     register_error_handlers(app)
     register_idempotency(app, settings)
@@ -211,8 +215,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     include_health_routes(app, settings)
-    for module in MODULES:
+    for module in registry.modules:
         app.include_router(module.router, prefix=settings.API_PREFIX)
+        if module.admin is not None and module.admin.router is not None:
+            # Out of the public OpenAPI document; admin_access refuses every
+            # request until the admin session exists (Roadmap M2.6).
+            app.include_router(
+                module.admin.router,
+                prefix=f"{settings.API_PREFIX}/admin/{module.name}",
+                dependencies=[Depends(admin_access)],
+                include_in_schema=False,
+            )
     _add_root_route(app, settings)
 
     return app

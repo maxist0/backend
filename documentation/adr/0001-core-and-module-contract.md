@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0008)
+status: accepted (amended by ADR 0008, ADR 0019 and ADR 0020)
 date: 2026-11-16
 decision-makers: project owner
 ---
@@ -36,6 +36,8 @@ Chosen option: "a `Module` dataclass plus an explicit `MODULES` tuple", because 
 * Auth offers modules only the `CurrentUser` and `OptionalUser` aliases for now. Roles and permissions (D3), user events and per-module settings are deferred.
 
 > **Correction, 2026-11-22.** [ADR 0008](0008-module-layout-and-users-auth-split.md) split the merged module. Modules import `CurrentUser`, `OptionalUser` and `User` from `app.modules.users`, not from `app.modules.auth`, and the built-in modules are `users` and `auth`. The first registration line is `MODULES = (users.module, auth.module, ...)`. The decision above is unchanged.
+
+> **Amendment, 2026-12-10.** [ADR 0020](0020-module-contract-v2.md) widens `Module` by the declarations the platform aggregates and moves `admin_views` to `admin=AdminContribution(views=...)`. [ADR 0019](0019-default-module-set-and-layers.md) lets the core change while the repository is in development. One registration line in `MODULES` stays the only step.
 
 ### Consequences
 

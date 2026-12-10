@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0020)
 date: 2026-11-16
 decision-makers: project owner
 ---
@@ -30,7 +30,7 @@ Chosen option: "keep sqladmin, slimmed down, actions through services", because 
 
 * The panel has the User, Session and AuditLog views. AuditLog is read-only.
 * Actions call the auth service functions, so they are audited and follow the lock order.
-* Modules add views through `Module.admin_views` ([ADR 0001](0001-core-and-module-contract.md)).
+* Modules add views through `Module.admin_views` ([ADR 0001](0001-core-and-module-contract.md)). Since 2026-12-10 through `Module.admin`, an `AdminContribution` ([ADR 0020](0020-module-contract-v2.md)).
 
 ### Consequences
 

@@ -1,6 +1,6 @@
 """sqladmin panel, mounted by `create_app()` when `admin_enabled`.
 
-Views come from `Module.admin_views`; sqladmin keeps the session factory on
+Views come from `Module.admin.views`; sqladmin keeps the session factory on
 the view classes, so one admin app per process. CSRF: a `SameSite=Strict`
 cookie and `FetchMetadataGuard`, because custom actions are GET requests
 (README known issue 15).

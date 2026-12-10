@@ -73,7 +73,7 @@ src/app/modules/<name>/
   dependencies.py   FastAPI dependencies
   errors.py         AppError subclasses with the module's error codes
   tasks.py          taskiq tasks (`@task`)
-  admin.py          sqladmin views
+  admin.py          sqladmin views (registered through `Module.admin`)
   templates/        email templates (never named `base.html`; that is the core layout)
 ```
 
@@ -100,8 +100,8 @@ src/app/modules/<name>/
 
 Step by step with a complete example: [documentation/modules.md](documentation/modules.md); pagination, rate limits and idempotent routes: [documentation/module-features.md](documentation/module-features.md). The rules:
 
-- `__init__.py` defines `module = Module(name=..., router=..., models=..., tasks=..., admin_views=...)`. `Module` is a frozen dataclass; `models`, `tasks` and `admin_views` are optional. The router carries its own `prefix` and `tags`.
-- Register it in `MODULES` in `src/app/modules/__init__.py`, after the modules it depends on. There is no auto-discovery. `create_app()` mounts every module router under `settings.API_PREFIX` (default `/api/v1`); the worker imports `module.tasks`, Alembic imports `module.models`, the admin registers `module.admin_views`.
+- `__init__.py` defines `module = Module(name=..., router=..., ...)`. `Module` is a frozen dataclass; everything but `name` and `router` is optional: `models`, `tasks`, `can_disable`, and the declarations `permissions`, `flags`, `runtime_settings`, `audit_events`, `topics`, `subscriptions`, `notifications`, `user_data` and `admin` (an `AdminContribution` with the sqladmin `views`, sidebar entries, jobs and an admin router). Each declared name carries the module's prefix (`<module>:` for permissions, `<module>.` otherwise); table and rules in [modules.md → What a module declares](documentation/modules.md#what-a-module-declares), [ADR 0020](documentation/adr/0020-module-contract-v2.md). The router carries its own `prefix` and `tags`.
+- Register it in `MODULES` in `src/app/modules/__init__.py`, after the modules it depends on. There is no auto-discovery. `build_registry(MODULES)` checks every declaration at startup of the API and the worker; a broken one stops both with `RegistryError`. `create_app()` mounts every module router under `settings.API_PREFIX` (default `/api/v1`); the worker imports `module.tasks`, Alembic imports `module.models`, the admin registers `module.admin.views`.
 - Autogenerate a migration, review it, apply it locally only.
 - Tests go under `tests/unit/modules/<name>/` and `tests/integration/modules/<name>/`. Module-specific fixtures go into a `conftest.py` there; never edit the root `conftest.py`.
 
@@ -115,7 +115,7 @@ Step by step with a complete example: [documentation/modules.md](documentation/m
 - Dependencies use `Annotated`: `db: DbSession`, `user: CurrentUser`. Never instantiate `AsyncSession` yourself. Use `Depends(..., scope="function")` only when cleanup must happen before the response is sent.
 - Lifespan is the only startup/shutdown mechanism. No `on_event`, no work at import time.
 - No shared base classes for crud/service; keep modules explicit and standalone.
-- User hooks for modules are the `CurrentUser`/`OptionalUser` aliases only (plus the route helpers `by_user` and `Idempotent`). `CurrentUser` answers 403 `password_change_required` while a forced password change is pending, so a route with it lists `PasswordChangeRequiredError` (from `app.modules.users`) in its `responses`; `OptionalUser` treats such an account as anonymous. `CurrentUserAllowPasswordChange` and `IdempotentAllowPasswordChange` are for the built-in password and profile routes only ([ADR 0016](documentation/adr/0016-forced-password-change-as-restricted-session.md)). Roles and permissions (D3), user events and per-module settings are deferred; do not build them. The 2FA stubs stay.
+- User hooks for modules are the `CurrentUser`/`OptionalUser` aliases only (plus the route helpers `by_user` and `Idempotent`). `CurrentUser` answers 403 `password_change_required` while a forced password change is pending, so a route with it lists `PasswordChangeRequiredError` (from `app.modules.users`) in its `responses`; `OptionalUser` treats such an account as anonymous. `CurrentUserAllowPasswordChange` and `IdempotentAllowPasswordChange` are for the built-in password and profile routes only ([ADR 0016](documentation/adr/0016-forced-password-change-as-restricted-session.md)). A module declares its permissions, flags and runtime settings in its `Module`; they take effect with Roadmap M1.1 (permissions) and M0.6 (flags, settings). Do not build a role, flag or settings mechanism of your own in a module. The 2FA stubs stay.
 
 ## Errors and responses
 
