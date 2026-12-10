@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0024)
 date: 2026-11-17
 decision-makers: project owner
 ---
@@ -39,7 +39,7 @@ Chosen option: **re-key in the worker**.
 * The audit rows `email_verification_sent` and `password_reset_requested` record the request, with a "requested" detail; the enum values stay. Whether a mail went out is logged by the worker: `email.sent`, or `email.not_sent` with a `reason`.
 * Tasks get a database session through taskiq's dependency injection: `TaskDbSession = Annotated[AsyncSession, TaskiqDepends(get_task_db)]`, exported from `app.core`. A worker process builds the engine at `WORKER_STARTUP` with the API's engine factory and disposes it at `WORKER_SHUTDOWN`. The API and the scheduler fire only the client events and open no pool for tasks.
 * Database errors do not leave a task with their text. taskiq logs a failed task's exception with its traceback and stores it as the result before it closes the task's dependencies, so only code inside the task call can replace it. The core `task` decorator therefore wraps the task function (`functools.wraps`, so the signature, the `TaskiqDepends` parameters and the `kiq()` typing stay) and turns `DBAPIError` and raw psycopg errors into `TaskDatabaseError`, whose message holds only the exception types and the SQLSTATE. SQLSTATE class 08 (connection exception), 40001 (serialization failure), 40P01 (deadlock detected), 57P01 (admin shutdown) and connection failures without a SQLSTATE become `TransientTaskDatabaseError` and are retried (PostgreSQL documentation, Appendix A, "PostgreSQL Error Codes").
-* A failure to enqueue after the commit is logged (`auth.email_enqueue_failed`) and answered as a success; the user can ask again.
+* A failure to enqueue after the commit is logged (`auth.email_enqueue_failed`) and answered as a success; the user can ask again. Since 2026-12-10 the token id goes into an outbox message in the request's transaction instead, so a broker failure only delays the mail ([ADR 0024](0024-transactional-outbox-and-inbox.md)); the rest of this decision is unchanged.
 
 ### Consequences
 

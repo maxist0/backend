@@ -20,6 +20,7 @@ from app.core import (
     hash_password,
     login_admission_limiter,
     password_needs_rehash,
+    publish,
     utcnow,
     verify_password,
     wait_like_password_verify,
@@ -32,8 +33,7 @@ from app.modules.auth.errors import (
 )
 from app.modules.auth.models import AuditEventType
 from app.modules.auth.schemas import is_username
-from app.modules.auth.service._shared import audit, enqueue_email
-from app.modules.auth.tasks import send_account_locked_notice_task
+from app.modules.auth.service._shared import ACCOUNT_LOCKED, audit
 from app.modules.users import User
 from app.modules.users import crud as users_crud
 from app.modules.users.models import lock_is_active
@@ -273,17 +273,12 @@ async def _record_lockout(
     request: Request | None,
     detail: str,
 ) -> None:
-    """Audit, log and count a new lock; commit, then enqueue the notice."""
+    """Audit, log and count a new lock; the notice goes out with the commit."""
     LOCKOUTS.inc()
     await audit(db, AuditEventType.ACCOUNT_LOCKED, user_id, request, detail)
+    await publish(db, ACCOUNT_LOCKED, user_id=str(user_id))
     await db.commit()
     logger.warning("auth.account_locked", user_id=str(user_id), attempts=attempts)
-    await enqueue_email(
-        send_account_locked_notice_task.kiq,
-        user_id,
-        user_id=user_id,
-        purpose="account_locked",
-    )
 
 
 async def _record_locked_login(

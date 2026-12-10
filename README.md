@@ -132,6 +132,7 @@ backend/
 ├── src/app/
 │   ├── main.py                # create_app(): middleware, routers of MODULES, lifespan
 │   ├── worker.py              # taskiq worker and scheduler root (python -m app.worker)
+│   ├── relay.py               # outbox relay process (python -m app.relay)
 │   ├── core/                  # infrastructure; public facade in __init__.py (__all__)
 │   │   ├── config.py          # Settings, get_settings, SettingsDep, startup guard
 │   │   ├── database.py        # engine, session factory, DbSession, Base, utcnow
@@ -140,6 +141,7 @@ backend/
 │   │   ├── middleware.py      # request id, access log, HTTP metrics, security headers
 │   │   ├── csrf.py            # SameSiteOnly: login CSRF guard of the cookie routes
 │   │   ├── idempotency/       # Idempotency-Key: models, errors, guard, openapi, cleanup
+│   │   ├── outbox/            # publish, relay batch, inbox, cleanup (tables outbox, inbox)
 │   │   ├── health.py          # /health, /health/startup, /health/ready, /metrics
 │   │   ├── cache.py           # RedisDep, cached, invalidate
 │   │   ├── rate_limiting.py   # rate_limit, hit, by_ip
@@ -169,7 +171,7 @@ A module uses only these file names, and only those it needs: `__init__.py`, `ro
 - **Core and modules.** Imports point one way: `core ← users ← auth ← your modules`. A module imports infrastructure from `app.core` only. `create_app()` mounts every module router under `API_PREFIX`; the worker imports each module's tasks and Alembic each module's models. Details: [general-structure.md](documentation/general-structure.md).
 - **Requests.** One pure-ASGI middleware ([ADR 0005](documentation/adr/0005-single-asgi-request-middleware.md)) sets the request id and the security headers, writes the access log and records the HTTP metrics. A route calls one service function; the service owns the transaction.
 - **Errors.** Services raise `AppError` subclasses. Handlers render them as RFC 9457 problem responses with a `code` and the `request_id` ([api.md](documentation/api.md)).
-- **Background work.** The API enqueues taskiq tasks after the commit; a worker runs them. Task arguments hold row ids only ([redis.md](documentation/redis.md)).
+- **Background work.** A service writes an outbox message in its own transaction; the outbox relay sends it to taskiq after the commit, and a worker runs the subscribed task. Nothing is lost when the API crashes or the broker is down. Task arguments hold row ids only ([outbox.md](documentation/outbox.md), [redis.md](documentation/redis.md)).
 - **Identity.** Passwords use Argon2id, access tokens are short-lived JWTs, refresh tokens are opaque and live only in Postgres ([authentication.md](documentation/authentication.md)).
 
 ## Design decisions
@@ -209,7 +211,7 @@ Every setting is an environment variable read by `Settings` (`src/app/core/confi
 
 | Value | API docs | Log format | `.env.local` | Notes |
 |---|---|---|---|---|
-| `dev` | on | coloured console | read | `run.py dev` also starts the worker and scheduler; admin panel on by default |
+| `dev` | on | coloured console | read | `run.py dev` also starts the worker, the scheduler and the outbox relay; admin panel on by default |
 | `unittest` | on | JSON | ignored | test suite; startup guard off |
 | `test`, `stage` | on | JSON | ignored | the runtime injects variables; startup guard on |
 | `prod` | off | JSON | ignored | startup guard on; admin panel only with `ADMIN_ENABLED=true` |
@@ -261,6 +263,11 @@ Every setting is an environment variable read by `Settings` (`src/app/core/confi
 | `TASKIQ_METRICS_PORT` | `9000` | `1..65535` |
 | `TASKIQ_RETRY_COUNT` | `3` | `0..10`. Retries after the first run of a task that raises `TransientTaskError` |
 | `TASKIQ_RETRY_DELAY_SECONDS` | `60` | `30..3600`. Wait before each retry, plus up to 1 s jitter and up to the scheduler's update interval |
+| `OUTBOX_POLL_SECONDS` | `5.0` | `0.1..60`. The outbox relay wakes on `NOTIFY outbox` and checks at least this often ([outbox.md](documentation/outbox.md)) |
+| `OUTBOX_BATCH_SIZE` | `100` | `1..1000`. Outbox messages the relay sends per transaction |
+| `OUTBOX_RETENTION_HOURS` | `168` | `24..8760`. Sent outbox rows and inbox rows older than this are deleted daily |
+| `RELAY_METRICS_HOST` | `127.0.0.1` | Address of the relay's Prometheus endpoint; a container sets `0.0.0.0` |
+| `RELAY_METRICS_PORT` | `9001` | Port of the relay's Prometheus endpoint |
 
 The worker also reads `PROMETHEUS_MULTIPROC_DIR` (not a setting; default `<tmp>/taskiq-metrics`), where its processes write their metrics. The directory must start empty.
 

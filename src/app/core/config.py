@@ -188,6 +188,16 @@ class Settings(BaseSettings):
     # a brief SMTP or network problem into a burst of failed attempts.
     TASKIQ_RETRY_DELAY_SECONDS: int = Field(default=60, ge=30, le=3_600)
 
+    # Outbox relay (`python -m app.relay`). A NOTIFY wakes it at once; it also
+    # checks every OUTBOX_POLL_SECONDS in case a notification was missed.
+    OUTBOX_POLL_SECONDS: float = Field(default=5.0, ge=0.1, le=60)
+    OUTBOX_BATCH_SIZE: int = Field(default=100, ge=1, le=1_000)
+    # Published outbox rows and inbox rows older than this are deleted daily.
+    OUTBOX_RETENTION_HOURS: int = Field(default=168, ge=24, le=8_760)
+    # The relay's Prometheus endpoint; a container sets 0.0.0.0.
+    RELAY_METRICS_HOST: str = "127.0.0.1"
+    RELAY_METRICS_PORT: int = Field(default=9001, ge=1, le=65_535)
+
     # JWT Authentication (the algorithm is pinned in code: app.core.security)
     JWT_SECRET_KEY: SecretStr = SecretStr(_DEFAULT_JWT_SECRET_KEY)
     # Claims `iss` and `aud` of every access token, required and compared

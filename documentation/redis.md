@@ -42,9 +42,9 @@ async def rename(user_id: str) -> None:
 
 ## Background jobs
 
-Background work is a taskiq task ([ADR 0009](adr/0009-taskiq-redis-stream-broker-and-delayed-retries.md), [ADR 0010](adr/0010-token-emails-rekeyed-in-the-worker.md)). A task is declared in a module's `tasks.py` and enqueued with `await my_task.kiq(...)` after the commit. [modules.md](modules.md#step-7-the-task) shows one. Do not use FastAPI `BackgroundTasks`.
+Background work is a taskiq task ([ADR 0009](adr/0009-taskiq-redis-stream-broker-and-delayed-retries.md), [ADR 0010](adr/0010-token-emails-rekeyed-in-the-worker.md)). A task is declared in a module's `tasks.py` and subscribed to an outbox topic; the service publishes the topic before its commit, and the outbox relay sends the task to the broker after it ([outbox.md](outbox.md)). [modules.md](modules.md#step-7-the-task) shows one. Do not use FastAPI `BackgroundTasks`.
 
-**Processes.** The API only enqueues. A **worker** runs tasks; the **scheduler** sends cron tasks and delayed retries. Run exactly one scheduler. `run.py dev` starts one worker and one scheduler; the Swarm stack runs them as separate services ([general-structure.md](general-structure.md#runtime-topology)). The retry and Prometheus middlewares belong to the worker only (`app.worker`).
+**Processes.** The API sends nothing to the broker itself; the **outbox relay** sends the published messages. A **worker** runs tasks; the **scheduler** sends cron tasks and delayed retries. Run exactly one scheduler and one relay. `run.py dev` starts one worker, one scheduler and the relay; the Swarm stack runs them as separate services ([general-structure.md](general-structure.md#runtime-topology)). The retry and Prometheus middlewares belong to the worker only (`app.worker`).
 
 **Delivery is at least once.** The broker is taskiq-redis' `RedisStreamBroker` on db 1, wrapped by `ReconnectingStreamBroker` (`src/app/core/tasks.py`):
 

@@ -23,8 +23,8 @@ from app.modules.auth.errors import (
 from app.modules.auth.models import AuditEventType, EmailTokenPurpose
 from app.modules.auth.service._shared import (
     audit,
-    enqueue_token_email,
     open_email_token,
+    publish_token_email,
     refuse_email_token,
 )
 from app.modules.auth.service.login import confirm_password
@@ -84,8 +84,8 @@ async def forgot_password(
         request,
         "Password reset email requested",
     )
+    await publish_token_email(db, token_id)
     await db.commit()
-    await enqueue_token_email(token_id, user.id, EmailTokenPurpose.RESET_PASSWORD)
 
 
 async def reset_password(

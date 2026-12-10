@@ -25,7 +25,7 @@ _ALEMBIC_IMPORTS = (
 
 
 # Tables the core defines itself; importing `app.core` registers them.
-CORE_TABLES = {"idempotency_keys"}
+CORE_TABLES = {"idempotency_keys", "inbox", "outbox"}
 
 
 def _tables_of_all_modules() -> set[str]:

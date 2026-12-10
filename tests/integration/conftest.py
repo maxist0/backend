@@ -53,6 +53,7 @@ from tests.helpers import (
     CapturingMailer,
     Db,
     new_test_client,
+    with_relay,
 )
 
 
@@ -269,7 +270,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     existed. `create_app()` does no I/O.
     """
     monkeypatch.setattr("app.main.build_broker", build_inline_broker)
-    return create_app(get_settings())
+    return with_relay(create_app(get_settings()))
 
 
 @pytest.fixture
@@ -286,15 +287,18 @@ def client(app: FastAPI) -> Iterator[TestClient]:
         results = broker.result_backend.results.values()
         errors = [repr(result.error) for result in results if result.is_err]
         assert not errors, f"background tasks failed: {errors}"
+        relay_errors = [repr(error) for error in app.state.relay_errors]
+        assert not relay_errors, f"the outbox relay failed: {relay_errors}"
 
 
 @pytest.fixture
 def redis_broker_client() -> Iterator[TestClient]:
     """A `TestClient` whose app enqueues on the real Redis stream broker.
 
-    No worker runs: enqueued tasks stay in the stream for the test to read.
+    No worker runs: the relay sends each request's outbox messages into the
+    stream, where they stay for the test to read.
     """
-    with new_test_client(create_app(get_settings())) as c:
+    with new_test_client(with_relay(create_app(get_settings()))) as c:
         yield c
 
 

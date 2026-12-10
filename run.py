@@ -3,7 +3,8 @@
 Usage:
     python run.py           # ENVIRONMENT injected by Docker/Kubernetes
     python run.py dev       # sets ENVIRONMENT=dev (reads .env.local) and
-                            # also starts a taskiq worker and scheduler
+                            # also starts a taskiq worker, the scheduler and
+                            # the outbox relay
     python run.py unittest  # unit testing environment (not for serving)
 
 Settings, logging and resources are handled by the app itself
@@ -66,6 +67,9 @@ def scheduler_command(log_level: str) -> list[str]:
         "--skip-first-run",
         f"--log-level={log_level}",
     ]
+
+
+RELAY_COMMAND = [sys.executable, "-m", "app.relay"]
 
 
 def stop_process(process: subprocess.Popen[bytes]) -> None:
@@ -140,6 +144,8 @@ def main() -> None:
         worker = worker_command(settings.TASKIQ_WORKERS, log_level)
         children.append(subprocess.Popen(worker))  # noqa: S603 - fixed argv
         children.append(subprocess.Popen(scheduler_command(log_level)))  # noqa: S603 - fixed argv
+        # Without it no outbox message (the mails) leaves the database.
+        children.append(subprocess.Popen(RELAY_COMMAND))  # noqa: S603 - fixed argv
 
     try:
         uvicorn.run(

@@ -43,10 +43,11 @@ Importing `app.core` or `app.modules` reads no settings and opens no connection.
            ▼                   ▼                    ▼
      ┌────────────┐      ┌────────────┐       ┌──────────────────┐
      │ PostgreSQL │      │   Redis    │◀──────│ taskiq worker(s) │  tasks
-     │            │      │ db0 cache  │       │ taskiq scheduler │  cron, retries
-     └────────────┘      │ db1 stream │       └──────────────────┘
-                         │ db2 results│
-                         └────────────┘
+     │  outbox ───┼──┐   │ db0 cache  │       │ taskiq scheduler │  cron, retries
+     └────────────┘  │   │ db1 stream │◀──┐   └──────────────────┘
+                     │   │ db2 results│   │
+                     │   └────────────┘   │
+                     └──▶ outbox relay ───┘   LISTEN outbox, sends messages
            metrics at /metrics, logs on stdout (JSON)
                          ▼
         Prometheus ── Grafana ── Loki ── Tempo ── Alloy
@@ -54,7 +55,7 @@ Importing `app.core` or `app.modules` reads no settings and opens no connection.
 
 The Swarm stack in `deployment/` runs three API replicas, two workers and one scheduler. Run exactly one scheduler. Each API process and each worker process has its own database pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`).
 
-`run.py dev` starts one API process, the worker and the scheduler on your machine ([README → Quick start](../README.md#quick-start)).
+The outbox relay (`python -m app.relay`) runs once; it needs a direct connection to PostgreSQL for its `LISTEN` ([outbox.md](outbox.md#the-relay)). `run.py dev` starts one API process, the worker, the scheduler and the relay on your machine ([README → Quick start](../README.md#quick-start)).
 
 ## Lifespan
 
@@ -64,7 +65,7 @@ The Swarm stack in `deployment/` runs three API replicas, two workers and one sc
 2. Event-loop check (psycopg needs a `SelectorEventLoop` on Windows), database engine, connectivity check `SELECT 1`, binding of the session factory.
 3. The Redis client (`RedisDep`) and a ping.
 4. The cache (`@cached`) on the same Redis server.
-5. The taskiq broker, which the API only uses to enqueue.
+5. The taskiq broker. The API's own code sends nothing through it; the outbox relay does ([outbox.md](outbox.md)).
 
 Lifespan is the only startup and shutdown mechanism. There is no `on_event` and no work at import time.
 
@@ -90,7 +91,7 @@ router → service → crud → models
 ```
 
 - The router validates input through Pydantic, calls one service function and returns a typed model.
-- The service holds the business rules and owns the transaction. It enqueues tasks after the commit.
+- The service holds the business rules and owns the transaction. Its background work is an outbox message published before the commit.
 - crud holds the queries and no rules.
 - Routers never query the database. Services never build HTTP responses.
 

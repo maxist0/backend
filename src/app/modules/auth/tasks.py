@@ -1,6 +1,7 @@
 """Background tasks of the auth module: the emails and the nightly cleanup.
 
-Each mail task gets one row id only; see `documentation/authentication.md#emails`.
+Each mail task gets one row id only and is subscribed to an outbox topic of
+the module; see `documentation/authentication.md#emails`.
 """
 
 import uuid
@@ -12,15 +13,17 @@ from urllib.parse import urlencode
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
-from taskiq import TaskiqDepends
+from taskiq import Context, TaskiqDepends
 
 from app.core import (
     Settings,
     TaskDbSession,
+    already_processed,
     get_logger,
     get_mailer,
     get_settings,
     mail_delivery_error,
+    record_delivery,
     send_templated_email,
     task,
 )
@@ -139,19 +142,32 @@ async def _send(
 
 @task(task_name="email.send_token_email", retry_on_error=True)
 async def send_token_email_task(
-    token_id: str, db: TaskDbSession = TaskiqDepends()
+    token_id: str,
+    db: TaskDbSession = TaskiqDepends(),
+    context: Context = TaskiqDepends(),
 ) -> None:
     """Mail a fresh link for one open email token; idempotent.
+
+    Subscribed to `auth.email_token_issued`; a redelivered message is skipped.
 
     Args:
         token_id: The email token's id as a string.
         db: The task's database session.
+        context: The taskiq context; it carries the outbox message id.
 
     Raises:
         MailDeliveryError: Rendering or sending failed; the transient
             subclass is retried.
     """
-    from app.modules.auth import service  # noqa: PLC0415 - service imports tasks
+    if await already_processed(db, context):
+        return
+    await _send_token_email(db, token_id)
+    await record_delivery(db, context)
+
+
+async def _send_token_email(db: AsyncSession, token_id: str) -> None:
+    """Re-key one open email token and mail its link."""
+    from app.modules.auth import service  # noqa: PLC0415 - the package imports tasks
 
     log = logger.bind(token_id=token_id)
     if get_mailer() is None:
@@ -174,19 +190,32 @@ async def send_token_email_task(
 
 @task(task_name="email.send_account_locked_notice", retry_on_error=True)
 async def send_account_locked_notice_task(
-    user_id: str, db: TaskDbSession = TaskiqDepends()
+    user_id: str,
+    db: TaskDbSession = TaskiqDepends(),
+    context: Context = TaskiqDepends(),
 ) -> None:
     """Tell a user that failed logins locked the account, and until when.
+
+    Subscribed to `auth.account_locked`; a redelivered message is skipped.
 
     Args:
         user_id: The locked user's id as a string.
         db: The task's database session.
+        context: The taskiq context; it carries the outbox message id.
 
     Raises:
         MailDeliveryError: Rendering or sending failed; the transient
             subclass is retried.
     """
-    from app.modules.auth import service  # noqa: PLC0415 - service imports tasks
+    if await already_processed(db, context):
+        return
+    await _send_account_locked_notice(db, user_id)
+    await record_delivery(db, context)
+
+
+async def _send_account_locked_notice(db: AsyncSession, user_id: str) -> None:
+    """Mail the lock notice unless the throttle or the account state forbids it."""
+    from app.modules.auth import service  # noqa: PLC0415 - the package imports tasks
 
     log = logger.bind(user_id=user_id, purpose="account_locked")
     if get_mailer() is None:
@@ -212,7 +241,7 @@ async def _send_email_change_notice(
     db: AsyncSession, token_id: str, *, completed: bool
 ) -> None:
     """Send the requested or the completed notice of one email change."""
-    from app.modules.auth import service  # noqa: PLC0415 - service imports tasks
+    from app.modules.auth import service  # noqa: PLC0415 - the package imports tasks
 
     if completed:
         purpose, subject, template_name = (
@@ -247,36 +276,54 @@ async def _send_email_change_notice(
 
 @task(task_name="email.send_email_change_requested_notice", retry_on_error=True)
 async def send_email_change_requested_notice_task(
-    token_id: str, db: TaskDbSession = TaskiqDepends()
+    token_id: str,
+    db: TaskDbSession = TaskiqDepends(),
+    context: Context = TaskiqDepends(),
 ) -> None:
     """Tell the account's address that an email change was requested.
+
+    Subscribed to `auth.email_change_requested`; a redelivered message is
+    skipped.
 
     Args:
         token_id: The email-change token's id as a string.
         db: The task's database session.
+        context: The taskiq context; it carries the outbox message id.
 
     Raises:
         MailDeliveryError: Rendering or sending failed; the transient
             subclass is retried.
     """
+    if await already_processed(db, context):
+        return
     await _send_email_change_notice(db, token_id, completed=False)
+    await record_delivery(db, context)
 
 
 @task(task_name="email.send_email_change_completed_notice", retry_on_error=True)
 async def send_email_change_completed_notice_task(
-    token_id: str, db: TaskDbSession = TaskiqDepends()
+    token_id: str,
+    db: TaskDbSession = TaskiqDepends(),
+    context: Context = TaskiqDepends(),
 ) -> None:
     """Tell the old address that the account's email address was changed.
+
+    Subscribed to `auth.email_change_completed`; a redelivered message is
+    skipped.
 
     Args:
         token_id: The redeemed email-change token's id as a string.
         db: The task's database session.
+        context: The taskiq context; it carries the outbox message id.
 
     Raises:
         MailDeliveryError: Rendering or sending failed; the transient
             subclass is retried.
     """
+    if await already_processed(db, context):
+        return
     await _send_email_change_notice(db, token_id, completed=True)
+    await record_delivery(db, context)
 
 
 @task(

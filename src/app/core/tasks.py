@@ -166,7 +166,8 @@ def task[**P, R](
 
     taskiq's shared task decorator around a wrapper that replaces database
     errors by `task_database_error(exc)`; other exceptions pass unchanged.
-    Enqueue with `await my_task.kiq(...)`.
+    A module subscribes it to an outbox topic (`Subscription`); services
+    publish the topic instead of calling `kiq()` (documentation/outbox.md).
 
     Args:
         task_name: The task's name in messages; renaming it strands queued

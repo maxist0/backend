@@ -247,19 +247,19 @@ Where this section deviates from the first draft, the item says so.
 
 ### M0.3 Transactional outbox and inbox
 
-The API enqueues tasks after the commit today. A crash between commit and enqueue loses the task, and an enqueue that fails after the commit is only logged (`auth.email_enqueue_failed`).
+Before M0.3 the API enqueued tasks after the commit: a crash between commit and enqueue lost the task, and an enqueue that failed after the commit was only logged. Done on 2026-12-10; [outbox.md](outbox.md).
 
-- [ ] ADR 0024.
-- [ ] Core table `outbox` (id, topic, payload of ids only, created_at, published_at). `publish(db, topic, **ids)` writes it in the caller's transaction, before the commit, and sends `NOTIFY outbox`. The notification arrives on commit and also works through pgBouncer.
-- [ ] Modules declare the topics they publish (`Module.topics`) and their subscriptions (`Subscription(topic, task)`). A module reacts to another module's topic without importing it.
-- [ ] The relay is its own process, `python -m app.relay`, one replica, started by `run.py dev`. It works like this:
+- [x] ADR 0024.
+- [x] Core table `outbox` (id, topic, payload of ids only, created_at, published_at). `publish(db, topic, **ids)` writes it in the caller's transaction, before the commit, and sends `NOTIFY outbox`. The notification arrives on commit and also works through pgBouncer.
+- [x] Modules declare the topics they publish (`Module.topics`) and their subscriptions (`Subscription(topic, task)`). A module reacts to another module's topic without importing it.
+- [x] The relay is its own process, `python -m app.relay`, one replica, started by `run.py dev`. It works like this:
   - It holds a direct connection with `LISTEN outbox` (pgBouncer's transaction mode does not support `LISTEN`) and polls as a fallback.
   - It takes due rows with `FOR UPDATE SKIP LOCKED` and sends each to every subscribed task, with the message id as a label.
   - It then marks the rows published. A failure rolls the batch back, and the rows are sent again.
-- [ ] Core table `inbox` (consumer, message id, processed_at). A subscribed task calls `claim_delivery(db, context)` in its own transaction. On a second delivery it gets `False` and does nothing.
-- [ ] A cleanup job deletes published outbox rows and old inbox rows after a retention.
-- [ ] Every enqueue in `users` and `auth` moves to `publish`. The four mail tasks of `auth` become subscribers.
-- [ ] Metrics from the relay's own metrics port: the age of the oldest unpublished row, and relay errors.
+- [x] Core table `inbox` (consumer, message id, processed_at). A subscribed task checks `already_processed(db, context)` first and calls `record_delivery(db, context)` after it succeeded; a second delivery does nothing. Deviation: recorded after the work, not claimed before it, because taskiq's retry carries the same message id and a claim would skip it.
+- [x] A cleanup job deletes published outbox rows and old inbox rows after a retention.
+- [x] Every enqueue in `users` and `auth` moves to `publish`. The four mail tasks of `auth` become subscribers.
+- [x] Metrics from the relay's own metrics port: the age of the oldest unpublished row, and relay errors.
 - *Killing the API between commit and relay loses no task. Delivering the same message twice runs the handler once (integration test).*
 
 ### M0.4 Tamper-evident audit trail

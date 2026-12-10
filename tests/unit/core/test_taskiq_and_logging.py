@@ -14,6 +14,7 @@ from taskiq import ScheduledTask, TaskiqEvents, TaskiqState
 from taskiq.schedule_sources import LabelScheduleSource
 
 import app.core.idempotency.cleanup as idempotency_cleanup
+import app.core.outbox.cleanup as outbox_cleanup
 import app.core.tasks as app_tasks
 from app.core.config import get_settings
 from app.modules import MODULES
@@ -21,9 +22,14 @@ from tests.helpers import BACKEND_DIR, declared_tasks
 
 # The core's own tasks. Queued messages carry these names; renaming one
 # strands messages in Redis.
-CORE_TASK_NAMES = ["maintenance.taskiq_heartbeat", "maintenance.idempotency_cleanup"]
+CORE_TASK_NAMES = [
+    "maintenance.taskiq_heartbeat",
+    "maintenance.idempotency_cleanup",
+    "maintenance.outbox_cleanup",
+]
 HEARTBEAT_CRON = "*/5 * * * *"
 IDEMPOTENCY_CLEANUP_CRON = "23 * * * *"
+OUTBOX_CLEANUP_CRON = "41 4 * * *"
 
 
 def _module_task_names() -> list[str]:
@@ -34,8 +40,12 @@ def _module_task_names() -> list[str]:
     ]
 
 
-def test_core_declares_only_the_heartbeat_and_the_idempotency_cleanup() -> None:
-    declared = declared_tasks(app_tasks) + declared_tasks(idempotency_cleanup)
+def test_core_declares_only_its_maintenance_tasks() -> None:
+    declared = (
+        declared_tasks(app_tasks)
+        + declared_tasks(idempotency_cleanup)
+        + declared_tasks(outbox_cleanup)
+    )
 
     assert [t.task_name for t in declared] == CORE_TASK_NAMES
 
@@ -135,6 +145,7 @@ def test_scheduler_finds_every_declared_schedule() -> None:
         [
             ("maintenance.taskiq_heartbeat", HEARTBEAT_CRON),
             ("maintenance.idempotency_cleanup", IDEMPOTENCY_CLEANUP_CRON),
+            ("maintenance.outbox_cleanup", OUTBOX_CLEANUP_CRON),
             *declared,
         ]
     )

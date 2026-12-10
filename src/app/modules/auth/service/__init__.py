@@ -3,6 +3,13 @@
 Failures are raised as the module's `AppError` subclasses (`auth.errors`).
 """
 
+from app.modules.auth.service._shared import (
+    ACCOUNT_LOCKED,
+    EMAIL_CHANGE_COMPLETED,
+    EMAIL_CHANGE_REQUESTED,
+    EMAIL_TOKEN_ISSUED,
+    TOPICS,
+)
 from app.modules.auth.service.admin_actions import (
     admin_deactivate_user,
     admin_force_password_change,
@@ -55,13 +62,18 @@ from app.modules.auth.service.sessions import (
 )
 
 __all__ = [
+    "ACCOUNT_LOCKED",
     "CLEANUP_BATCH_SIZE",
     "CLEANUP_MAX_BATCHES",
+    "EMAIL_CHANGE_COMPLETED",
+    "EMAIL_CHANGE_REQUESTED",
+    "EMAIL_TOKEN_ISSUED",
     "LOCKOUTS",
     "LOGIN_FAILURES",
     "LOGIN_FAILURE_REASONS",
     "REFRESH_TOKEN_REUSE",
     "REFRESH_TOKEN_REUSE_TOLERATED",
+    "TOPICS",
     "AccountLockedNotice",
     "CleanupResult",
     "EmailChangeNotice",

@@ -11,13 +11,12 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any, Never
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from taskiq import BrokerMessage
 
 from app.core.security import hash_token
 from app.core.tasks import TASK_STREAM
@@ -38,6 +37,7 @@ from tests.helpers import (
     app_of,
     assert_nothing_personal_in_redis,
     audit_count,
+    break_broker,
     call_in_app,
     change_email,
     change_password,
@@ -46,7 +46,9 @@ from tests.helpers import (
     login_tokens,
     redis_from_env,
     register_ok,
+    relay_now,
     run_task,
+    unpublished_topics,
     user_id_of,
     verify_email,
 )
@@ -325,23 +327,21 @@ class TestAccountLockedNotice:
         assert audit_count(db, "account_locked", "alice") == 1
         assert audit_count(db, NOTICE_SENT, "alice") == 0
 
-    def test_enqueue_failure_keeps_the_answer(
-        self, client: TestClient, db: Db, caplog: pytest.LogCaptureFixture
+    def test_a_broker_outage_keeps_the_answer_and_the_notice(
+        self, client: TestClient, db: Db, captured_emails: CapturedEmails
     ) -> None:
         _register_verified(client, db)
-        caplog.set_level(logging.INFO)
+        captured_emails.clear()
+        repair = break_broker(client)
 
-        async def _kick(_message: BrokerMessage) -> Never:
-            raise ConnectionError("broker down")
-
-        app_of(client).state.broker.kick = _kick
         *_, locking = _lock_by_login(client)
 
         assert locking.status_code == 401
         assert locking.json()["code"] == "invalid_credentials"
-        [event] = log_events(caplog, "auth.email_enqueue_failed")
-        assert event["purpose"] == "account_locked"
-        assert event["user_id"] == user_id_of(db, "alice")
+        assert unpublished_topics(db) == ["auth.account_locked"]
+        repair()
+        call_in_app(client, lambda: relay_now(app_of(client)))
+        assert len(captured_emails.of_kind("account_locked")) == 1
 
 
 class TestEmailChangeNotices:
@@ -526,17 +526,13 @@ class TestEmailChangeNotices:
         [notice] = captured_emails
         assert notice.to == OLD_MAIL
 
-    def test_enqueue_failure_keeps_the_answers(
-        self, client: TestClient, db: Db, caplog: pytest.LogCaptureFixture
+    def test_a_broker_outage_keeps_the_answers_and_every_message(
+        self, client: TestClient, db: Db
     ) -> None:
         _register_verified(client, db)
         tokens = login_tokens(client, "alice")
-        caplog.set_level(logging.INFO)
+        repair = break_broker(client)
 
-        async def _kick(_message: BrokerMessage) -> Never:
-            raise ConnectionError("broker down")
-
-        app_of(client).state.broker.kick = _kick
         assert change_email(client, tokens.access, NEW_MAIL).status_code == 202
         db.execute(
             "UPDATE email_tokens SET token_hash = :h WHERE id = :t",
@@ -547,14 +543,12 @@ class TestEmailChangeNotices:
 
         assert r.status_code == 204
         assert db.scalar("SELECT email FROM users") == NEW_MAIL
-        purposes = [
-            e["purpose"] for e in log_events(caplog, "auth.email_enqueue_failed")
+        assert unpublished_topics(db) == [
+            "auth.email_token_issued",
+            "auth.email_change_requested",
+            "auth.email_change_completed",
         ]
-        assert purposes == [
-            "change_email",
-            "email_change_requested",
-            "email_change_completed",
-        ]
+        assert repair()
 
 
 class TestRedisHoldsOnlyIds:
@@ -580,8 +574,9 @@ class TestRedisHoldsOnlyIds:
             for m in self._stream_messages()
             if m["task_name"] == "email.send_account_locked_notice"
         ]
-        assert message["args"] == [user_id_of(db, PII_USERNAME)]
-        assert message["kwargs"] == {}
+        # The relay passes the outbox payload as keyword arguments.
+        assert message["args"] == []
+        assert message["kwargs"] == {"user_id": user_id_of(db, PII_USERNAME)}
         assert_nothing_personal_in_redis()
 
     def test_email_change_notices_carry_only_the_token_id(
@@ -610,8 +605,8 @@ class TestRedisHoldsOnlyIds:
             "email.send_email_change_completed_notice",
         }
         for message in notices.values():
-            assert message["args"] == [token_id]
-            assert message["kwargs"] == {}
+            assert message["args"] == []
+            assert message["kwargs"] == {"token_id": token_id}
         assert_nothing_personal_in_redis(new_mail)
 
 

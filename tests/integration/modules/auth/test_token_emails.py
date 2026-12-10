@@ -1,7 +1,8 @@
 """Token emails: re-keyed in the worker, nothing personal in Redis.
 
 The request stores the token row with the hash of a value that is never
-sent and enqueues the token's id. The mail task gives that token a fresh
+sent and an outbox message with the token's id; the relay sends it to the
+mail task after the commit. The mail task gives that token a fresh
 value, if it is still open, and mails it. These tests run the real task: in-process for
 the `client` fixture, through the Redis stream and the retry middleware
 for the transport test.
@@ -18,10 +19,10 @@ from fastapi.testclient import TestClient
 from fastapi_mail import MessageSchema
 from sqlalchemy import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
-from taskiq import BrokerMessage
 from taskiq.receiver import Receiver
 
 from app.core.config import get_settings
+from app.core.outbox import MESSAGE_ID_LABEL
 from app.core.security import hash_token
 from app.core.tasks import (
     RETRY_SCHEDULE_PREFIX,
@@ -43,6 +44,7 @@ from tests.helpers import (
     app_of,
     assert_nothing_personal_in_redis,
     bearer,
+    break_broker,
     call_in_app,
     change_email,
     log_events,
@@ -50,14 +52,14 @@ from tests.helpers import (
     redis_from_env,
     redis_keys,
     register_ok,
+    relay_now,
     reset_password,
     run_async,
     run_task,
+    unpublished_topics,
     user_id_of,
     verify_email,
 )
-
-ENQUEUE_FAILED = "auth.email_enqueue_failed"
 
 
 def _open_tokens(db: Db, username: str, purpose: str) -> Sequence[RowMapping]:
@@ -99,8 +101,10 @@ class TestRedisHoldsNothingPersonal:
         assert fields is not None
         message = json.loads(fields[b"data"])
         assert message["task_name"] == "email.send_token_email"
-        assert message["args"] == [token_id]
-        assert message["kwargs"] == {}
+        # The relay passes the outbox payload as keyword arguments.
+        assert message["args"] == []
+        assert message["kwargs"] == {"token_id": token_id}
+        message_id = message["labels"][MESSAGE_ID_LABEL]
         assert_nothing_personal_in_redis(placeholder["token_hash"])
 
         attempted: list[CapturedEmail] = []
@@ -141,8 +145,11 @@ class TestRedisHoldsNothingPersonal:
             schedule = json.loads(raw_schedule)
             assert r.xlen(TASK_STREAM) == 0
         assert schedule["task_name"] == "email.send_token_email"
-        assert schedule["args"] == [token_id]
-        assert schedule["kwargs"] == {}
+        assert schedule["args"] == []
+        assert schedule["kwargs"] == {"token_id": token_id}
+        # The retry carries the same outbox message id: the inbox records a
+        # message only after its task succeeded, or the retry would be skipped.
+        assert schedule["labels"][MESSAGE_ID_LABEL] == message_id
         assert mail.token
         assert_nothing_personal_in_redis(mail.token, hash_token(mail.token))
 
@@ -440,34 +447,17 @@ class TestMailNotConfigured:
         assert len(_open_tokens(db, "alice", "verify_email")) == 1
 
 
-class TestEnqueueFailure:
-    """A broker failure after the commit answers as on success and is logged.
+class TestBrokerOutage:
+    """A broker outage answers as on success and loses no mail.
 
-    The token row is committed before the enqueue; the log names the error
-    type only.
+    The message is committed with the token; it waits in the outbox until
+    the broker is back, then the relay sends it (ADR 0024).
     """
 
-    @staticmethod
-    def _break_broker(client: TestClient) -> None:
-        async def _kick(_message: BrokerMessage) -> Never:
-            raise ConnectionError("broker down")
-
-        app_of(client).state.broker.kick = _kick
-
-    def _assert_logged(
-        self, caplog: pytest.LogCaptureFixture, db: Db, username: str, purpose: str
+    def test_register_answers_201_and_mails_once_the_broker_is_back(
+        self, client: TestClient, db: Db, captured_emails: CapturedEmails
     ) -> None:
-        [event] = log_events(caplog, ENQUEUE_FAILED)
-        assert event["user_id"] == user_id_of(db, username)
-        assert event["purpose"] == purpose
-        assert event["error_type"] == "ConnectionError"
-        assert len(_open_tokens(db, username, purpose)) == 1
-
-    def test_register_answers_201(
-        self, client: TestClient, db: Db, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        caplog.set_level(logging.INFO)
-        self._break_broker(client)
+        repair = break_broker(client)
 
         r = client.post(
             "/api/v1/auth/register",
@@ -475,29 +465,37 @@ class TestEnqueueFailure:
         )
 
         assert r.status_code == 201
-        self._assert_logged(caplog, db, "alice", "verify_email")
+        assert captured_emails == []
+        assert unpublished_topics(db) == ["auth.email_token_issued"]
+        assert repair()  # the relay round failed
+        call_in_app(client, lambda: relay_now(app_of(client)))
+        assert captured_emails.latest_token("a@example.com")
+        assert unpublished_topics(db) == []
 
-    def test_forgot_password_answers_202(
-        self, client: TestClient, db: Db, caplog: pytest.LogCaptureFixture
+    def test_forgot_password_answers_202_and_mails_later(
+        self, client: TestClient, db: Db, captured_emails: CapturedEmails
     ) -> None:
         register_ok(client, username="alice")
-        caplog.set_level(logging.INFO)
-        self._break_broker(client)
+        captured_emails.clear()
+        repair = break_broker(client)
 
         r = client.post(
             "/api/v1/auth/password/forgot", json={"email": "alice@example.com"}
         )
 
         assert r.status_code == 202
-        self._assert_logged(caplog, db, "alice", "reset_password")
+        assert unpublished_topics(db) == ["auth.email_token_issued"]
+        repair()
+        call_in_app(client, lambda: relay_now(app_of(client)))
+        assert len(captured_emails.of_kind("reset")) == 1
 
-    def test_resend_and_email_change_answer_202(
-        self, client: TestClient, db: Db, caplog: pytest.LogCaptureFixture
+    def test_resend_and_email_change_keep_every_message(
+        self, client: TestClient, db: Db, captured_emails: CapturedEmails
     ) -> None:
         register_ok(client, username="alice")
         tokens = login_tokens(client, "alice")
-        caplog.set_level(logging.INFO)
-        self._break_broker(client)
+        captured_emails.clear()
+        repair = break_broker(client)
 
         r = client.post(
             "/api/v1/auth/email/verify/resend", headers=bearer(tokens.access)
@@ -506,14 +504,18 @@ class TestEnqueueFailure:
         r = change_email(client, tokens.access, "new@example.com")
         assert r.status_code == 202
 
-        events = log_events(caplog, ENQUEUE_FAILED)
-        assert [e["purpose"] for e in events] == [
-            "verify_email",
-            "change_email",
-            "email_change_requested",
+        assert unpublished_topics(db) == [
+            "auth.email_token_issued",
+            "auth.email_token_issued",
+            "auth.email_change_requested",
         ]
-        assert len(_open_tokens(db, "alice", "verify_email")) == 1
-        assert len(_open_tokens(db, "alice", "change_email")) == 1
+        repair()
+        call_in_app(client, lambda: relay_now(app_of(client)))
+        assert unpublished_topics(db) == []
+        assert len(captured_emails.of_kind("verify")) == 1
+        assert len(captured_emails.of_kind("change_email")) == 1
+        # Delivered too; the task sends no notice to an unverified address.
+        assert captured_emails.of_kind("email_change_requested") == []
 
 
 class TestForgotPasswordForBlockedAccounts:

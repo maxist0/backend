@@ -72,7 +72,7 @@ Every table of the built-in modules follows these rules, and a new module gets t
 
 ## Transactions
 
-The service owns the transaction: it calls `await db.commit()` once per use case, when its work is done, and enqueues background tasks only after that. A crud function never commits or rolls back; it may `flush()` to get generated values or to raise an `IntegrityError` where the service can map it ([modules.md](modules.md#step-5-the-queries)). `tests/unit/core/test_crud_transactions.py` checks every module's `crud.py`. A service commits a second time within a use case only on purpose, with a comment saying why: to keep writes that a following error would roll back, or to release a row lock before slow work such as Argon2 hashing. The `auth` flows that do this are listed in [authentication.md → Serialisation](authentication.md#serialisation). `get_db` never commits; it rolls back when the request raises.
+The service owns the transaction: it calls `await db.commit()` once per use case, when its work is done, and publishes the outbox messages of its background work before that commit ([outbox.md](outbox.md)). A crud function never commits or rolls back; it may `flush()` to get generated values or to raise an `IntegrityError` where the service can map it ([modules.md](modules.md#step-5-the-queries)). `tests/unit/core/test_crud_transactions.py` checks every module's `crud.py`. A service commits a second time within a use case only on purpose, with a comment saying why: to keep writes that a following error would roll back, or to release a row lock before slow work such as Argon2 hashing. The `auth` flows that do this are listed in [authentication.md → Serialisation](authentication.md#serialisation). `get_db` never commits; it rolls back when the request raises.
 
 On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into the request's session before the service runs, so the row commits with the service's first commit, and commits once more after the route to store the response ([Schema: `idempotency_keys`](#schema-idempotency_keys-core)). The service of such a route ends a read transaction with `commit()`, never with `rollback()` on its success path: a rollback would discard the key row ([module-features.md](module-features.md#making-a-route-idempotent)).
 
@@ -208,6 +208,30 @@ The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-k
 
 **Personal data.** A stored body can hold what the route returned, for example the `UserResponse` (username, email, display name) of a registration or a profile change, and the `scope` holds a user id. The rows are kept for `IDEMPOTENCY_RETENTION_HOURS` (24) and deleted within the following hour by the core task `maintenance.idempotency_cleanup` (hourly at minute 23, batches of 1000, `FOR UPDATE SKIP LOCKED`, at most 100 batches per run; a run that stops at that cap logs `idempotency.cleanup_done` with `capped=true` at warning level and counts `idempotency_cleanup_capped_total`, see [monitoring.md](monitoring.md#example-queries)). Deleting an account later must also delete `scope = 'user:<id>'`; the anonymous row of its registration cannot be linked to the account and disappears with the retention.
 
+## Schema: `outbox` and `inbox` (core)
+
+The tables of the transactional outbox ([ADR 0024](adr/0024-transactional-outbox-and-inbox.md), [outbox.md](outbox.md)). The models are `OutboxMessage` and `InboxEntry` in `src/app/core/outbox/models.py`; importing `app.core` registers them.
+
+`outbox`:
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key (UUIDv7, so its order is the creation order); partial index `ix_outbox_unpublished` on `id` where `published_at IS NULL` for the relay's scan |
+| `topic` | varchar(128) | no | `<module>.<event>`, declared in `Module.topics` |
+| `payload` | jsonb | no | ids as strings, never personal data; the subscribed tasks get them as keyword arguments |
+| `published_at` | timestamptz | yes | set by the relay when it sent the message; index `ix_outbox_published_at` for the cleanup |
+| `created_at` | timestamptz | no | server default `now()` |
+
+`inbox`:
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `consumer` | varchar(200) | no | the task name; primary key with `message_id` |
+| `message_id` | uuid | no | the outbox message id |
+| `processed_at` | timestamptz | no | server default `now()`; index `ix_inbox_processed_at` for the cleanup |
+
+The daily task `maintenance.outbox_cleanup` deletes published outbox rows and inbox rows older than `OUTBOX_RETENTION_HOURS` (7 days), in batches of 1000. Neither table holds personal data.
+
 ## Revisions
 
 | Revision | Message |
@@ -218,6 +242,7 @@ The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-k
 | `668c82d91fef` | move `password_credentials.must_change` to `users.password_change_required` (constant default, no table rewrite; data copied both ways; ACCESS EXCLUSIVE on `users` and `password_credentials` until the revision commits) |
 | `9aa625ed85af` | add `sessions.replaced_by_id` (nullable) and the audit event `refresh_reuse_tolerated` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade turns `superseded` back into `rotated` |
 | `4e1f5d3a3e49` | grant `app_rw` and `app_ro` access to the existing tables and, as default privileges, to every later one ([Roles](#roles)); needs the roles |
+| `a88f0eec0caa` | add the core tables `outbox` and `inbox` (new tables; no lock on existing tables) |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

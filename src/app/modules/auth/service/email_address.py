@@ -6,7 +6,7 @@ from fastapi import Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import constraint_name, get_logger, hash_token, hit
+from app.core import constraint_name, get_logger, hash_token, hit, publish
 from app.modules.auth import crud
 from app.modules.auth.errors import (
     EmailAlreadyVerifiedError,
@@ -17,19 +17,16 @@ from app.modules.auth.errors import (
 )
 from app.modules.auth.models import AuditEventType, EmailTokenPurpose
 from app.modules.auth.service._shared import (
+    EMAIL_CHANGE_COMPLETED,
+    EMAIL_CHANGE_REQUESTED,
     EMAIL_TOKEN_LIFETIME,
     VERIFICATION_REQUESTED,
     audit,
-    enqueue_email,
-    enqueue_token_email,
     open_email_token,
+    publish_token_email,
     refuse_email_token,
 )
 from app.modules.auth.service.login import confirm_password
-from app.modules.auth.tasks import (
-    send_email_change_completed_notice_task,
-    send_email_change_requested_notice_task,
-)
 from app.modules.users import User
 from app.modules.users import crud as users_crud
 from app.modules.users.models import EMAIL_UNIQUE_CONSTRAINT
@@ -133,14 +130,9 @@ async def _apply_email_change(
         logger.info("auth.email_change_conflict", constraint=constraint)
         raise EmailTakenError() from None
     await audit(db, AuditEventType.EMAIL_CHANGED, user.id, request)
+    await publish(db, EMAIL_CHANGE_COMPLETED, token_id=str(token_id))
     await db.commit()
     logger.info("auth.email_changed", user_id=str(user.id))
-    await enqueue_email(
-        send_email_change_completed_notice_task.kiq,
-        token_id,
-        user_id=user.id,
-        purpose="email_change_completed",
-    )
 
 
 async def resend_verification_email(
@@ -170,8 +162,8 @@ async def resend_verification_email(
         request,
         VERIFICATION_REQUESTED,
     )
+    await publish_token_email(db, token_id)
     await db.commit()
-    await enqueue_token_email(token_id, user.id, EmailTokenPurpose.VERIFY_EMAIL)
     logger.info("auth.verification_email_resent", user_id=str(user.id))
 
 
@@ -234,12 +226,7 @@ async def request_email_change(
         request,
         "Email change requested",
     )
+    await publish_token_email(db, token_id)
+    await publish(db, EMAIL_CHANGE_REQUESTED, token_id=str(token_id))
     await db.commit()
-    await enqueue_token_email(token_id, user_id, EmailTokenPurpose.CHANGE_EMAIL)
-    await enqueue_email(
-        send_email_change_requested_notice_task.kiq,
-        token_id,
-        user_id=user_id,
-        purpose="email_change_requested",
-    )
     logger.info("auth.email_change_requested", user_id=str(user_id))

@@ -16,8 +16,8 @@ from app.modules.auth.service._shared import (
     EMAIL_TOKEN_LIFETIME,
     VERIFICATION_REQUESTED,
     audit,
-    enqueue_token_email,
     open_email_token,
+    publish_token_email,
 )
 from app.modules.users import User
 from app.modules.users import crud as users_crud
@@ -93,8 +93,8 @@ async def register_user(
         request,
         VERIFICATION_REQUESTED,
     )
+    await publish_token_email(db, token_id)
     await db.commit()
-    await enqueue_token_email(token_id, user.id, EmailTokenPurpose.VERIFY_EMAIL)
 
     logger.info("auth.user_registered", user_id=str(user.id))
     return user

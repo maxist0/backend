@@ -55,7 +55,12 @@ Database tests use the sync `TestClient` and one sync psycopg engine for fixture
 
 ## Tasks in tests
 
-The `app` fixture replaces the broker with taskiq's `InMemoryBroker` plus the worker's database hooks. `kiq()` therefore runs the task before the request answers, against the test database, and `captured_emails` sees the mail. `run_task(client, task, *args)` runs a task outside a request. A task that raises fails the test at teardown. Tests of the Redis transport (stream entries, retry schedules, "no personal data in Redis") use `redis_broker_client`.
+The `app` fixture replaces the broker with taskiq's `InMemoryBroker` plus the worker's database hooks, and adds `RelayAfterRequest` (`tests/helpers.py`): after each request the real relay code sends the request's outbox messages, so the subscribed task runs before the TestClient call returns, against the test database, and `captured_emails` sees the mail. `run_task(client, task, *args)` runs a task outside a request (without an outbox message id, so the inbox never skips it). A task that raises fails the test at teardown, and so does a relay round that failed unless the test expected it.
+
+- `break_broker(client)` makes every send fail, like a Redis outage; the function it returns repairs the broker and returns the relay errors of the outage.
+- `relay_now(app)` runs the relay by hand (with `call_in_app`); `unpublished_topics(db)` lists the messages not sent yet.
+
+Tests of the Redis transport (stream entries, retry schedules, "no personal data in Redis") use `redis_broker_client`; its relay sends into the real stream, where the messages stay because no worker runs.
 
 ## Helpers
 

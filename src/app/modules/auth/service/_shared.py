@@ -1,16 +1,14 @@
-"""Helpers shared by the auth flows: audit rows, header bounds, email tokens."""
+"""Helpers shared by the auth flows: audit rows, header bounds, email tokens, topics."""
 
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import NoReturn
 
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from taskiq.exceptions import SendTaskError
 
-from app.core import AppError, get_logger, hash_token, utcnow
+from app.core import AppError, get_logger, hash_token, publish, utcnow
 from app.modules.auth import crud
 from app.modules.auth.errors import TokenExpiredError, TokenInvalidError, TokenUsedError
 from app.modules.auth.models import (
@@ -19,9 +17,21 @@ from app.modules.auth.models import (
     EmailToken,
     EmailTokenPurpose,
 )
-from app.modules.auth.tasks import send_token_email_task
 
 logger = get_logger(__name__)
+
+# The outbox topics of the module; the mail tasks subscribe to them
+# (`module` in the package `__init__`). Each message carries one row id.
+EMAIL_TOKEN_ISSUED = "auth.email_token_issued"  # noqa: S105 - topic name, not a secret
+ACCOUNT_LOCKED = "auth.account_locked"
+EMAIL_CHANGE_REQUESTED = "auth.email_change_requested"
+EMAIL_CHANGE_COMPLETED = "auth.email_change_completed"
+TOPICS = (
+    EMAIL_TOKEN_ISSUED,
+    ACCOUNT_LOCKED,
+    EMAIL_CHANGE_REQUESTED,
+    EMAIL_CHANGE_COMPLETED,
+)
 
 # Header values are client-controlled; cut them to the column sizes in
 # models.py (sessions, auth_audit_log) before storing them.
@@ -81,7 +91,7 @@ async def open_email_token(
     re-keys the token. See `documentation/authentication.md#emails`.
 
     Returns:
-        The new token's id, for `enqueue_token_email` after the commit.
+        The new token's id, for `publish_token_email` before the commit.
     """
     token_id = uuid.uuid7()
     await crud.invalidate_tokens_for_user_purpose(db, user_id, purpose)
@@ -101,44 +111,13 @@ async def open_email_token(
     return token_id
 
 
-async def enqueue_email(
-    kiq: Callable[[str], Awaitable[object]],
-    row_id: uuid.UUID,
-    *,
-    user_id: uuid.UUID,
-    purpose: str,
-) -> None:
-    """Enqueue a mail task with one row id, after the commit.
+async def publish_token_email(db: AsyncSession, token_id: uuid.UUID) -> None:
+    """Have the mail of one email token sent once the caller commits.
 
-    A broker failure is logged, not raised: the request's answer must not
-    depend on the mail.
-
-    Args:
-        kiq: The task's `kiq` method.
-        row_id: The email token's id, or the user's id for the lock notice;
-            the only value enqueued (tasks get one row id, ADR 0010).
-        user_id: The account the mail is about, for the log only.
-        purpose: The mail's purpose, for the log only.
+    The message carries the token id only (ADR 0010); the worker reads the
+    rest and re-keys the token.
     """
-    try:
-        await kiq(str(row_id))
-    except SendTaskError as exc:
-        cause = exc.__cause__ or exc
-        logger.error(
-            "auth.email_enqueue_failed",
-            user_id=str(user_id),
-            purpose=purpose,
-            error_type=type(cause).__name__,
-        )
-
-
-async def enqueue_token_email(
-    token_id: uuid.UUID, user_id: uuid.UUID, purpose: EmailTokenPurpose
-) -> None:
-    """Enqueue the mail of one email token; see `enqueue_email`."""
-    await enqueue_email(
-        send_token_email_task.kiq, token_id, user_id=user_id, purpose=purpose.value
-    )
+    await publish(db, EMAIL_TOKEN_ISSUED, token_id=str(token_id))
 
 
 def refuse_email_token(

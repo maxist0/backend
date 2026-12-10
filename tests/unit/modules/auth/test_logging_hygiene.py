@@ -4,11 +4,13 @@ import asyncio
 import logging
 import traceback
 import uuid
+from types import SimpleNamespace
 from typing import Never, cast
 
 import pytest
 from aiosmtplib import SMTPRecipientRefused, SMTPRecipientsRefused
 from sqlalchemy.ext.asyncio import AsyncSession
+from taskiq import Context
 
 from app.core.mail import MailDeliveryError
 from app.modules.auth import service
@@ -26,6 +28,12 @@ USER_ID = uuid.uuid4()
 TOKEN_ID = str(uuid.uuid4())
 # The task passes its session only to `prepare_token_email`, which is replaced.
 _NO_SESSION = cast("AsyncSession", None)
+# A task not sent by the relay: no outbox message id, so the inbox check and
+# the delivery record touch no session.
+_DIRECT_CALL = cast(
+    "Context",
+    SimpleNamespace(message=SimpleNamespace(labels={}, task_name="email.test")),
+)
 
 
 class _Prepared:
@@ -67,7 +75,11 @@ def _mail_configured(
 
 def _run(prepared: _Prepared, purpose: EmailTokenPurpose) -> None:
     prepared.purpose = purpose
-    asyncio.run(email_tasks.send_token_email_task.original_func(TOKEN_ID, _NO_SESSION))
+    asyncio.run(
+        email_tasks.send_token_email_task.original_func(
+            TOKEN_ID, _NO_SESSION, _DIRECT_CALL
+        )
+    )
 
 
 class TestLoggingHygiene:

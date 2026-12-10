@@ -198,7 +198,7 @@ async def delete_note(db: AsyncSession, note: Note) -> None:
 
 ## Step 6: the service
 
-`service.py` holds the rules and the transaction. It checks ownership (an unknown id and another user's id give the same 404), commits, and only then enqueues the task, so the worker finds the row. `CurrentUser` is resolved in the route; the service takes the `User`.
+`service.py` holds the rules and the transaction. It checks ownership (an unknown id and another user's id give the same 404) and, for background work, publishes an outbox message **before** its commit: the message is part of the transaction, so it exists exactly when the note does, and the relay sends it to the subscribed task after the commit ([outbox.md](outbox.md)). `CurrentUser` is resolved in the route; the service takes the `User`.
 
 `src/app/modules/notes/service.py`:
 
@@ -209,13 +209,15 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import Pagination
+from app.core import Pagination, publish
 from app.modules.notes import crud
 from app.modules.notes.errors import NoteNotFoundError
 from app.modules.notes.models import Note
 from app.modules.notes.schemas import NoteResponse
-from app.modules.notes.tasks import count_words_task
 from app.modules.users import User
+
+# The module's outbox topic; `count_words_task` subscribes to it (step 10).
+NOTE_CHANGED = "notes.changed"
 
 
 def note_to_response(note: Note) -> NoteResponse:
@@ -251,9 +253,9 @@ async def create_note(db: AsyncSession, owner: User, *, title: str, body: str) -
         The created note; `word_count` is set by the task later.
     """
     note = await crud.add_note(db, Note(owner_id=owner.id, title=title, body=body))
+    # Before the commit: the message is part of the transaction.
+    await publish(db, NOTE_CHANGED, note_id=str(note.id))
     await db.commit()
-    # After the commit: the worker must find the row.
-    await count_words_task.kiq(str(note.id))
     return note
 
 
@@ -294,9 +296,8 @@ async def update_note(
     if body is not None:
         note.body = body
         note.word_count = None
+        await publish(db, NOTE_CHANGED, note_id=str(note.id))
     await db.commit()
-    if body is not None:
-        await count_words_task.kiq(str(note.id))
     return note
 
 
@@ -335,7 +336,8 @@ async def store_word_count(db: AsyncSession, note_id: uuid.UUID) -> bool:
 - `db: TaskDbSession = TaskiqDepends()` gives the task a database session ([ADR 0010](adr/0010-token-emails-rekeyed-in-the-worker.md)). The default only lets `kiq()` type-check; `TaskiqDepends` comes from `taskiq`.
 - Delivery is at least once ([ADR 0009](adr/0009-taskiq-redis-stream-broker-and-delayed-retries.md)), so the task is idempotent: running it twice stores the same value.
 - `retry_on_error=True` retries the task when it raises `TransientTaskError` or hits a transient database error. A scheduler must run for retries ([redis.md](redis.md)).
-- The service imports the task to enqueue it, so the task imports the service inside the function. Without that, the two modules would import each other.
+- The task runs for each message of the topic `notes.changed`: the module subscribes it in step 10, and the relay passes the message's ids as keyword arguments. The service never imports the task, so the task imports the service at the top.
+- Storing a count is idempotent by nature. A task with a side effect that must not repeat (a mail) checks `already_processed(db, context)` first and calls `record_delivery(db, context)` after it succeeded ([outbox.md → The inbox](outbox.md#the-inbox)).
 
 `src/app/modules/notes/tasks.py`:
 
@@ -347,13 +349,14 @@ import uuid
 from taskiq import TaskiqDepends
 
 from app.core import TaskDbSession, get_logger, task
+from app.modules.notes import service
 
 logger = get_logger(__name__)
 
 
 @task(task_name="notes.count_words", retry_on_error=True)
 async def count_words_task(note_id: str, db: TaskDbSession = TaskiqDepends()) -> None:
-    """Store the word count of one note.
+    """Store the word count of one note; subscribed to `notes.changed`.
 
     The task gets the note's id only and reads the text itself, so no note
     content is stored in Redis. Idempotent: a redelivery stores the same
@@ -363,8 +366,6 @@ async def count_words_task(note_id: str, db: TaskDbSession = TaskiqDepends()) ->
         note_id: The note's id as a string.
         db: The task's database session.
     """
-    from app.modules.notes import service  # noqa: PLC0415 - service imports tasks
-
     found = await service.store_word_count(db, uuid.UUID(note_id))
     logger.info("notes.word_count_stored", note_id=note_id, found=found)
 ```
@@ -570,15 +571,22 @@ VIEWS: tuple[type[ModelView], ...] = (NoteAdmin,)
 
 ## Step 10: register the module
 
-`__init__.py` builds the `Module`. `Module` is a frozen dataclass; everything but `name` and `router` is optional ([What a module declares](#what-a-module-declares)). The example declares a permission, a flag and its admin contribution: the sqladmin view of step 9 and a sidebar entry for the admin SPA.
+`__init__.py` builds the `Module`. `Module` is a frozen dataclass; everything but `name` and `router` is optional ([What a module declares](#what-a-module-declares)). The example declares its outbox topic and the task subscribed to it, a permission, a flag and its admin contribution: the sqladmin view of step 9 and a sidebar entry for the admin SPA.
 
 `src/app/modules/notes/__init__.py`:
 
 ```python
 """Notes module: the private notes of a user."""
 
-from app.core import AdminContribution, AdminNavItem, Flag, Module, Permission
-from app.modules.notes import models, tasks
+from app.core import (
+    AdminContribution,
+    AdminNavItem,
+    Flag,
+    Module,
+    Permission,
+    Subscription,
+)
+from app.modules.notes import models, service, tasks
 from app.modules.notes.admin import VIEWS
 from app.modules.notes.router import router
 
@@ -587,6 +595,8 @@ module = Module(
     router=router,
     models=models,
     tasks=tasks,
+    topics=(service.NOTE_CHANGED,),
+    subscriptions=(Subscription(service.NOTE_CHANGED, tasks.count_words_task),),
     permissions=(
         Permission(
             name="notes:note.read_any",

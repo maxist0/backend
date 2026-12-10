@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
@@ -31,12 +31,13 @@ from fastapi.testclient import TestClient
 from fastapi_mail import MessageSchema
 from httpx2 import Response
 from sqlalchemy import Engine, RowMapping, Table, text
-from starlette.types import ASGIApp
-from taskiq import AsyncTaskiqDecoratedTask, AsyncTaskiqTask
+from starlette.types import ASGIApp, Receive, Scope, Send
+from taskiq import AsyncTaskiqDecoratedTask, AsyncTaskiqTask, BrokerMessage
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core import Base, Module
 from app.core.config import Settings, get_settings
+from app.core.outbox import relay_pending
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 # The application roles, created like in the dev container (database.md#roles).
@@ -114,6 +115,77 @@ def new_test_client(
         raise_server_exceptions=raise_server_exceptions,
         follow_redirects=follow_redirects,
     )
+
+
+class RelayAfterRequest:
+    """Test-only ASGI middleware: after each HTTP request the relay runs once.
+
+    In production the relay process sends the outbox after the commit. Here
+    the real relay code (`relay_pending`) runs right after the response, on
+    the app's loop, before the TestClient call returns: a test sees the mails
+    of a request as soon as the request is done. Like the relay process, a
+    failed round leaves the messages in the outbox; the error is kept in
+    `app.state.relay_errors`, and the `client` fixture fails a test that
+    leaves one there.
+    """
+
+    def __init__(self, app: ASGIApp, *, owner: FastAPI) -> None:
+        self.app = app
+        self.owner = owner
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve the request, then send what it wrote to the outbox."""
+        await self.app(scope, receive, send)
+        if scope["type"] == "http":
+            try:
+                await relay_now(self.owner)
+            except Exception as exc:  # noqa: BLE001 - kept for the test, as the relay logs and retries
+                self.owner.state.relay_errors.append(exc)
+
+
+async def relay_now(app: FastAPI) -> int:
+    """Send every unpublished outbox message of `app`'s database now."""
+    return await relay_pending(
+        app.state.session_factory, app.state.registry, batch_size=100
+    )
+
+
+def with_relay(app: FastAPI) -> FastAPI:
+    """Add `RelayAfterRequest` to an app that has not served yet."""
+    app.state.relay_errors = []
+    app.add_middleware(RelayAfterRequest, owner=app)
+    return app
+
+
+def break_broker(client: TestClient) -> Callable[[], list[BaseException]]:
+    """Make every send of the client app's broker fail, as in a Redis outage.
+
+    Returns:
+        A function that repairs the broker and returns (and clears) the
+        relay errors of the outage.
+    """
+    broker = app_of(client).state.broker
+    original = broker.kick
+
+    async def _kick(_message: BrokerMessage) -> NoReturn:
+        raise ConnectionError("broker down")
+
+    broker.kick = _kick
+
+    def repair() -> list[BaseException]:
+        broker.kick = original
+        errors: list[BaseException] = app_of(client).state.relay_errors
+        seen = list(errors)
+        errors.clear()
+        return seen
+
+    return repair
+
+
+def unpublished_topics(db: Db) -> list[str]:
+    """The topics of the outbox messages not yet sent, oldest first."""
+    rows = db.rows("SELECT topic FROM outbox WHERE published_at IS NULL ORDER BY id")
+    return [str(row["topic"]) for row in rows]
 
 
 def app_of(client: TestClient) -> FastAPI:
