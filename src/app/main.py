@@ -33,7 +33,7 @@ from app.core.database import (
     ensure_supported_event_loop,
     init_db,
 )
-from app.core.errors import register_error_handlers
+from app.core.errors import problem_responses, register_error_handlers
 from app.core.health import METRICS_PATH, include_health_routes
 from app.core.idempotency import (
     IDEMPOTENCY_KEY_HEADER,
@@ -44,6 +44,7 @@ from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestMiddleware
 from app.core.rate_limiting import warn_if_disabled
 from app.core.registry import build_registry
+from app.core.runtime import ModuleDisabledError, module_guard
 from app.core.tasks import build_broker
 from app.modules import MODULES
 
@@ -224,10 +225,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     include_health_routes(app, settings)
     for module in registry.modules:
-        app.include_router(module.router, prefix=settings.API_PREFIX)
+        if module.can_disable:
+            # The kill switch: 503 `module_disabled` while it is off.
+            app.include_router(
+                module.router,
+                prefix=settings.API_PREFIX,
+                dependencies=[module_guard(module.name)],
+                responses=problem_responses(ModuleDisabledError),
+            )
+        else:
+            app.include_router(module.router, prefix=settings.API_PREFIX)
         if module.admin is not None and module.admin.router is not None:
             # Out of the public OpenAPI document; admin_access refuses every
-            # request until the admin session exists (Roadmap M2.6).
+            # request until the admin session exists (Roadmap M2.6). No kill
+            # switch: an admin needs the module's pages to clean up after it.
             app.include_router(
                 module.admin.router,
                 prefix=f"{settings.API_PREFIX}/admin/{module.name}",

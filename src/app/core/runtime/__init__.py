@@ -4,6 +4,7 @@ Importing the package registers the three tables. Design:
 documentation/runtime-config.md.
 """
 
+from app.core.runtime.guard import ModuleDisabledError, module_guard
 from app.core.runtime.models import FlagOverride, FlagValue, SettingValue, SubjectType
 from app.core.runtime.service import (
     RuntimeConfigError,
@@ -28,12 +29,14 @@ from app.core.runtime.state import (
     reload_runtime,
     rollout_bucket,
     runtime_setting,
+    task_enabled,
 )
 
 __all__ = [
     "FlagOverride",
     "FlagRule",
     "FlagValue",
+    "ModuleDisabledError",
     "RuntimeConfigError",
     "RuntimeNotReadyError",
     "RuntimeSnapshot",
@@ -46,6 +49,7 @@ __all__ = [
     "install_runtime",
     "installed_registry",
     "module_enabled",
+    "module_guard",
     "read_snapshot",
     "refresh_runtime",
     "reload_runtime",
@@ -55,4 +59,5 @@ __all__ = [
     "set_flag",
     "set_flag_override",
     "set_setting",
+    "task_enabled",
 ]

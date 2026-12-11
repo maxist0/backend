@@ -15,11 +15,13 @@ from collections.abc import (
     Coroutine,
 )
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, override
 
 import psycopg
 import redis.exceptions
+from prometheus_client import Counter
 from redis.asyncio import Redis
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import OperationalError as SAOperationalError
@@ -155,19 +157,44 @@ def task_database_error(exc: DBAPIError | psycopg.Error) -> TaskDatabaseError:
     return TaskDatabaseError(message)
 
 
+TASKS_SKIPPED = Counter(
+    "tasks_skipped_module_disabled_total",
+    "Task runs skipped because the kill switch of their module was off.",
+    ["task_name"],
+)
+
+
+@dataclass(slots=True)
+class _Gate:
+    # Asked with the task name before each run; None runs every task. Set by
+    # `install_runtime` (the kill switches), which this file cannot import:
+    # the runtime package imports the audit package, whose tasks import this.
+    allows: Callable[[str], bool] | None = None
+
+
+_gate = _Gate()
+
+
+def set_task_gate(allows: Callable[[str], bool] | None) -> None:
+    """Decide before each task run whether it runs; `None` runs every task."""
+    _gate.allows = allows
+
+
 def task[**P, R](
     task_name: str | None = None,
     **labels: object,
 ) -> Callable[
     [Callable[P, Coroutine[Any, Any, R]]],
-    AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R]],
+    AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R | None]],
 ]:
     """Declare a background task: `@task(task_name="area.action")`.
 
     taskiq's shared task decorator around a wrapper that replaces database
     errors by `task_database_error(exc)`; other exceptions pass unchanged.
-    A module subscribes it to an outbox topic (`Subscription`); services
-    publish the topic instead of calling `kiq()` (documentation/outbox.md).
+    While the kill switch of the task's module is off, a run does nothing
+    and returns None. A module subscribes the task to an outbox topic
+    (`Subscription`); services publish the topic instead of calling `kiq()`
+    (documentation/outbox.md).
 
     Args:
         task_name: The task's name in messages; renaming it strands queued
@@ -181,11 +208,16 @@ def task[**P, R](
 
     def decorate(
         func: Callable[P, Coroutine[Any, Any, R]],
-    ) -> AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R]]:
+    ) -> AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R | None]]:
         # `wraps` keeps the signature, so `TaskiqDepends` parameters and the
         # typing of `kiq()` work as without the wrapper.
         @functools.wraps(func)
-        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        async def run(*args: P.args, **kwargs: P.kwargs) -> R | None:
+            if _gate.allows is not None and not _gate.allows(name):
+                # The message is gone: a switched-off module drops its work.
+                TASKS_SKIPPED.labels(task_name=name).inc()
+                logger.warning("task.skipped_module_disabled", task_name=name)
+                return None
             try:
                 return await func(*args, **kwargs)
             except (DBAPIError, psycopg.Error) as exc:
@@ -194,7 +226,11 @@ def task[**P, R](
             # `__context__` that a traceback could print.
             raise error
 
-        return async_shared_broker.task(task_name, **labels)(run)
+        decorated: AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R | None]] = (
+            async_shared_broker.task(task_name, **labels)(run)
+        )
+        name = decorated.task_name
+        return decorated
 
     return decorate
 

@@ -20,6 +20,7 @@ from app.core.errors import log_unexpected_error
 from app.core.logging import get_logger
 from app.core.registry import Registry, kill_switch_name
 from app.core.runtime.models import FlagOverride, FlagValue, SettingValue, SubjectType
+from app.core.tasks import set_task_gate
 
 logger = get_logger(__name__)
 
@@ -99,10 +100,13 @@ def install_runtime(
         snapshot: Values to start with instead of the defaults.
         notify: Called after each committed change; without it the other
             processes see the change with their next periodic reload.
+
+    From then on `app.core.task` skips the tasks of a switched-off module.
     """
     _runtime.registry = registry
     _runtime.snapshot = snapshot or RuntimeSnapshot()
     _runtime.notify = notify
+    set_task_gate(task_enabled)
 
 
 async def announce_change() -> None:
@@ -249,6 +253,19 @@ def module_enabled(module: str) -> bool:
         return True
     rule = _runtime.snapshot.flags.get(flag)
     return True if rule is None else rule.enabled
+
+
+def task_enabled(task_name: str) -> bool:
+    """Whether the module that defines `task_name` is on.
+
+    True for the core's own tasks and in a process that never installed the
+    runtime (a unit test calling a task): every process that runs tasks
+    installs it at startup (API lifespan, worker `WORKER_STARTUP`).
+    """
+    if _runtime.registry is None:
+        return True
+    module = _runtime.registry.task_modules.get(task_name)
+    return module is None or module_enabled(module)
 
 
 def runtime_setting[T: (bool, int, float, str)](name: str, kind: type[T]) -> T:
