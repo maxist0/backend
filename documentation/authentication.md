@@ -255,6 +255,7 @@ The sqladmin panel at `/admin` is mounted when `ADMIN_ENABLED` is true (unset me
 | Deactivate selected | ends all sessions |
 | Reactivate selected | the reverse |
 | Force password change | sets `users.password_change_required`: a restricted session until the password changes ([Forced password change](#forced-password-change)) |
+| Verify email | sets `users.is_email_verified` and closes open verification tokens; skips users verified already (audit event `auth.email_verified`, details `{"reason": "admin"}`) |
 | Revoke selected (sessions) | revokes the selected sessions |
 
 Each user or session is one transaction in the lock order above, and each writes an audit event with the actor type `admin`. The panel has one shared login, so the event names no admin; the admin session of roadmap M2.6 adds the person. A row that no longer exists is skipped. There is no create or delete; account deletion is a later GDPR flow. CSRF protection: the session cookie is `SameSite=Strict`, `HttpOnly` and `Secure` outside `dev`/`unittest` (8 hours), and a Fetch Metadata guard answers 403 to every state-changing admin request without `Sec-Fetch-Site: same-origin` (`src/app/core/admin.py`, [ADR 0006](adr/0006-slim-admin-via-services.md)).

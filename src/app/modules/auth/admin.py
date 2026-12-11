@@ -36,7 +36,7 @@ async def _run_for_selected(
 
 
 class UserAdmin(ModelView, model=User):
-    """Users, read-only; lock, unlock, deactivate and reactivate as actions."""
+    """Users, read-only; account changes such as lock or verify are actions."""
 
     name_plural = "Users"
     icon = "fa-solid fa-users"
@@ -122,6 +122,17 @@ class UserAdmin(ModelView, model=User):
         return await _run_for_selected(
             self, request, service.admin_force_password_change
         )
+
+    @action(
+        name="verify_emails",
+        label="Verify email",
+        confirmation_message=(
+            "Mark the email addresses of the selected users as verified?"
+        ),
+    )
+    async def verify_emails(self, request: Request) -> Response:
+        """Mark the selected users' email addresses as verified."""
+        return await _run_for_selected(self, request, service.admin_verify_email)
 
 
 class SessionAdmin(ModelView, model=Session):

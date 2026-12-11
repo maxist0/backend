@@ -18,6 +18,7 @@ from app.modules.auth.service.admin_actions import (
     admin_reactivate_user,
     admin_revoke_session,
     admin_unlock_user,
+    admin_verify_email,
 )
 from app.modules.auth.service.cleanup import (
     CLEANUP_BATCH_SIZE,
@@ -88,6 +89,7 @@ __all__ = [
     "admin_reactivate_user",
     "admin_revoke_session",
     "admin_unlock_user",
+    "admin_verify_email",
     "authenticate_user",
     "change_password",
     "cleanup_ended_auth_records",

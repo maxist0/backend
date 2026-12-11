@@ -279,6 +279,45 @@ class TestUserActions:
         assert audit_rows(db, "password_change_forced") == []
         assert db.scalar("SELECT password_change_required FROM users") is False
 
+    def test_verify_email_marks_verified_closes_tokens_and_audits(
+        self, client: TestClient, db: Db
+    ) -> None:
+        register_ok(client, username="alice")
+        register_ok(client, username="bob")
+        open_verify_tokens = (
+            "SELECT count(*) FROM email_tokens WHERE purpose = 'verify_email' "
+            "AND used_at IS NULL AND invalidated_at IS NULL AND user_id = :u"
+        )
+        alice = user_id_of(db, "alice")
+        assert db.scalar(open_verify_tokens, u=alice) == 1
+        admin_login(client)
+
+        r = run_action(client, "user", "verify-emails", [alice])
+
+        assert r.status_code == 303, r.text
+        rows = {
+            row["username"]: row["is_email_verified"]
+            for row in db.rows("SELECT username, is_email_verified FROM users")
+        }
+        assert rows == {"alice": True, "bob": False}
+        assert db.scalar(open_verify_tokens, u=alice) == 0
+        assert db.scalar(open_verify_tokens, u=user_id_of(db, "bob")) == 1
+        assert audit_rows(db, "email_verified") == [
+            {"user_id": alice, "actor_type": "admin", "details": {"reason": "admin"}}
+        ]
+
+    def test_verify_email_of_a_verified_user_audits_nothing(
+        self, client: TestClient, db: Db
+    ) -> None:
+        register_ok(client, username="alice")
+        db.execute("UPDATE users SET is_email_verified = true")
+        admin_login(client)
+
+        r = run_action(client, "user", "verify-emails", [user_id_of(db, "alice")])
+
+        assert r.status_code == 303
+        assert audit_rows(db, "email_verified") == []
+
     @pytest.mark.parametrize(
         ("slug", "event"),
         [
@@ -287,6 +326,7 @@ class TestUserActions:
             ("deactivate-users", "account_deactivated"),
             ("reactivate-users", "account_reactivated"),
             ("force-password-change", "password_change_forced"),
+            ("verify-emails", "email_verified"),
         ],
     )
     def test_a_user_that_no_longer_exists_is_skipped(
@@ -377,7 +417,11 @@ class TestOneTransactionPerAction:
 
     @pytest.mark.parametrize(
         ("slug", "column", "unchanged"),
-        [("lock-users", "is_locked", False), ("deactivate-users", "is_active", True)],
+        [
+            ("lock-users", "is_locked", False),
+            ("deactivate-users", "is_active", True),
+            ("verify-emails", "is_email_verified", False),
+        ],
     )
     def test_user_action_persists_nothing_when_the_audit_fails(
         self,

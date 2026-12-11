@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import ActorType, get_logger
 from app.modules.auth import crud
+from app.modules.auth.models import EmailTokenPurpose
 from app.modules.auth.service._shared import AuditEventType, audit
 from app.modules.users import User
 
@@ -183,6 +184,46 @@ async def admin_force_password_change(
     )
     await db.commit()
     logger.info("admin.password_change_forced", user_id=str(user_id))
+    return True
+
+
+async def admin_verify_email(
+    db: AsyncSession, user_id: uuid.UUID, *, ip_address: str | None = None
+) -> bool:
+    """Mark the account's current email address as verified.
+
+    Open verification tokens are closed; their mails would be pointless.
+
+    Args:
+        db: Session for this user's transaction; committed or rolled back here.
+        user_id: The account whose address is confirmed.
+        ip_address: Client IP of the admin's request, for the audit event.
+
+    Returns:
+        False if the user does not exist or is verified already (nothing
+        changed), otherwise True.
+    """
+    # email_tokens before users (lock order).
+    await crud.invalidate_tokens_for_user_purpose(
+        db, user_id, EmailTokenPurpose.VERIFY_EMAIL
+    )
+    user = await _lock_user_or_skip(db, user_id)
+    if user is None:
+        return False
+    if user.is_email_verified:
+        await db.rollback()
+        return False
+    user.is_email_verified = True
+    await audit(
+        db,
+        AuditEventType.EMAIL_VERIFIED,
+        user_id,
+        details={"reason": "admin"},
+        actor=ActorType.ADMIN,
+        ip_address=ip_address,
+    )
+    await db.commit()
+    logger.info("admin.email_verified", user_id=str(user_id))
     return True
 
 
