@@ -45,6 +45,7 @@ from app.core.config import (
     get_settings,
 )
 from app.core.outbox import relay_pending
+from app.core.runtime import RuntimeSnapshot
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -219,6 +220,19 @@ def app_of(client: TestClient) -> FastAPI:
     """The FastAPI app behind `client`."""
     assert isinstance(client.app, FastAPI)
     return client.app
+
+
+def reset_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget this process's runtime registry and snapshot until the test ends.
+
+    The state is process-wide (`install_runtime`); monkeypatch restores it.
+    """
+    for attribute, value in (
+        ("registry", None),
+        ("snapshot", RuntimeSnapshot()),
+        ("loaded_at", None),
+    ):
+        monkeypatch.setattr(f"app.core.runtime.state._runtime.{attribute}", value)
 
 
 def run_async[T](coro: Awaitable[T]) -> T:

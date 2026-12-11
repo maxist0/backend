@@ -356,6 +356,8 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
 
 ### M0.9 CLI skeleton
 
+Skeleton and `db` commands done on 2026-12-11; the commands of M0.5 and M0.6 come with those items.
+
 - [x] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
 - [x] A package `app/cli/` with one file per group, and `--env` that sets `ENVIRONMENT` for the run like `run.py dev`.
 - [x] `db bootstrap|migrate|check|setup` (owner decisions 2026-12-11, [database.md](database.md#the-db-commands)):
@@ -363,9 +365,10 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
   - the database is configured as fields, not URLs: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_APP_PASSWORD`, `DB_OWNER_PASSWORD`, `DB_READONLY_PASSWORD`; the role names are fixed in code, and each process gets only its own password (breaking change, replaces `DATABASE_URL` and `MIGRATION_DATABASE_URL`);
   - the superuser is never configured: `--superuser NAME` (default `postgres`), its password from `PGPASSWORD`, `~/.pgpass` or a prompt;
   - passwords go to the server as SCRAM verifiers hashed by libpq; `bootstrap` refuses the public dev passwords outside `dev` and `unittest`;
-  - `check` is read only and exits with 1 on any difference; `setup` is `bootstrap` plus `migrate`;
+  - `check` is read only and exits with 1 on any difference, including objects in `public` that another role owns (a database migrated as the superuser before M0.2 must be recreated); `setup` is `bootstrap` plus `migrate`;
   - no confirmation prompt outside dev; every command prints its target with a masked password. Downgrades and new revisions stay with `alembic`.
-- [ ] Commands: `audit verify` (done with M0.4), `log-level` (M0.5), `flag` and `setting` (M0.6). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
+- [x] `audit verify` (done with M0.4), moved to `app/cli/audit.py`.
+- [ ] `log-level` (M0.5), `flag` and `setting` (M0.6). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
 - [ ] The Swarm `migrate` service runs `python -m app.cli db migrate` instead of `alembic upgrade head` (deploy round).
 
 ## 5. M1: Identity and organizations

@@ -19,18 +19,29 @@ from app.core.audit.chain import (
 )
 from app.core.audit.cleanup import audit_retention_task
 from app.core.audit.models import (
+    CORE_EVENT_PREFIX,
     ActorType,
     AuditCheckpoint,
     AuditEvent,
     AuditEventPii,
     AuditSubject,
     AuditValue,
+    CoreAuditEvent,
 )
-from app.core.audit.write import USER_TARGET, audit_pseudonym, record_audit
+from app.core.audit.write import (
+    SYSTEM_ACTOR,
+    USER_TARGET,
+    Actor,
+    audit_pseudonym,
+    record_audit,
+)
 
 __all__ = [
+    "CORE_EVENT_PREFIX",
     "GENESIS_HASH",
+    "SYSTEM_ACTOR",
     "USER_TARGET",
+    "Actor",
     "ActorType",
     "AuditCheckpoint",
     "AuditEvent",
@@ -38,6 +49,7 @@ __all__ = [
     "AuditSubject",
     "AuditValue",
     "ChainProblem",
+    "CoreAuditEvent",
     "SealReport",
     "SealRound",
     "audit_pseudonym",

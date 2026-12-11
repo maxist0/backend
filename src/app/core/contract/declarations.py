@@ -64,12 +64,56 @@ class RuntimeSetting:
         description: Shown where settings are edited.
         default: The value until someone changes it.
         public: Readable by the frontend without signing in.
+        minimum: Lowest allowed value of a number setting.
+        maximum: Highest allowed value of a number setting.
+        choices: The only allowed values, when not empty.
     """
 
     name: str
     description: str
     default: RuntimeValue
     public: bool = False
+    minimum: int | float | None = None
+    maximum: int | float | None = None
+    choices: tuple[RuntimeValue, ...] = ()
+
+    def check(self, value: object) -> RuntimeValue:
+        """Return `value` as this setting's type if the setting allows it.
+
+        An `int` is accepted for a `float` setting; a `bool` never counts
+        as a number.
+
+        Raises:
+            ValueError: Another type than the default's, a number outside
+                `minimum`/`maximum`, or a value not in `choices`.
+        """
+        checked = _as_type_of(self.default, value)
+        if checked is None:
+            raise ValueError(
+                f"{self.name} takes {type(self.default).__name__}, "
+                f"not {type(value).__name__}"
+            )
+        if self.choices and checked not in self.choices:
+            raise ValueError(f"{self.name} must be one of {list(self.choices)}")
+        if isinstance(checked, int | float) and not isinstance(checked, bool):
+            if self.minimum is not None and checked < self.minimum:
+                raise ValueError(f"{self.name} must be at least {self.minimum}")
+            if self.maximum is not None and checked > self.maximum:
+                raise ValueError(f"{self.name} must be at most {self.maximum}")
+        return checked
+
+
+def _as_type_of(default: RuntimeValue, value: object) -> RuntimeValue | None:
+    """`value` converted to the type of `default`, or None if it has another."""
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else None
+    if isinstance(value, bool):
+        return None
+    if isinstance(default, int):
+        return value if isinstance(value, int) else None
+    if isinstance(default, float):
+        return float(value) if isinstance(value, int | float) else None
+    return value if isinstance(value, str) else None
 
 
 @dataclass(frozen=True, slots=True)

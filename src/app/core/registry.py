@@ -12,6 +12,7 @@ from types import MappingProxyType, ModuleType
 from sqladmin import ModelView
 from taskiq import AsyncTaskiqDecoratedTask
 
+from app.core.audit.models import CORE_EVENT_PREFIX, CoreAuditEvent
 from app.core.contract import (
     Flag,
     Module,
@@ -34,8 +35,10 @@ class Registry:
         modules: The modules in `MODULES` order.
         permissions: Permission catalogue by name.
         flags: Feature flags by name, the kill switches included.
+        kill_switches: Kill-switch flag name to its module.
         runtime_settings: Runtime settings by name.
-        audit_event_types: Every audit event type, `<module>.<value>`.
+        audit_event_types: Every audit event type, `<module>.<value>`, and
+            the core's own (`core.<value>`).
         topics: Outbox topic to the module that publishes it.
         subscriptions: Outbox topic to the tasks that run for it.
         notifications: Notification types by name.
@@ -46,6 +49,7 @@ class Registry:
     modules: tuple[Module, ...]
     permissions: Mapping[str, Permission]
     flags: Mapping[str, Flag]
+    kill_switches: Mapping[str, str]
     runtime_settings: Mapping[str, RuntimeSetting]
     audit_event_types: frozenset[str]
     topics: Mapping[str, str]
@@ -75,6 +79,8 @@ def build_registry(modules: Iterable[Module]) -> Registry:
     """
     modules = tuple(modules)
     _unique("module", [module.name for module in modules])
+    if any(module.name == CORE_EVENT_PREFIX for module in modules):
+        raise RegistryError(f"module name {CORE_EVENT_PREFIX!r} is reserved")
 
     permissions = _by_name(
         "permission",
@@ -82,6 +88,7 @@ def build_registry(modules: Iterable[Module]) -> Registry:
         separator=":",
     )
     flags = _by_name("flag", [(m, f.name, f) for m in modules for f in m.flags])
+    kill_switches: dict[str, str] = {}
     for module in modules:
         if module.can_disable:
             name = kill_switch_name(module.name)
@@ -90,10 +97,13 @@ def build_registry(modules: Iterable[Module]) -> Registry:
             flags[name] = Flag(
                 name=name, description=f"Module {module.name} is on.", default=True
             )
+            kill_switches[name] = module.name
     settings = _by_name(
         "runtime setting",
         [(m, s.name, s) for m in modules for s in m.runtime_settings],
     )
+    for setting in settings.values():
+        _check_setting(setting)
     notifications = _by_name(
         "notification type",
         [(m, n.name, n) for m in modules for n in m.notifications],
@@ -129,13 +139,15 @@ def build_registry(modules: Iterable[Module]) -> Registry:
         modules=modules,
         permissions=MappingProxyType(permissions),
         flags=MappingProxyType(flags),
+        kill_switches=MappingProxyType(kill_switches),
         runtime_settings=MappingProxyType(settings),
         audit_event_types=frozenset(
             f"{module.name}.{event.value}"
             for module in modules
             if module.audit_events is not None
             for event in module.audit_events
-        ),
+        )
+        | {event.event_type for event in CoreAuditEvent},
         topics=MappingProxyType(topics),
         subscriptions=MappingProxyType(subscriptions),
         notifications=MappingProxyType(notifications),
@@ -169,6 +181,30 @@ def _by_name[T](
             raise RegistryError(f"{kind} {name!r} is declared twice")
         result[name] = value
     return result
+
+
+def _check_setting(setting: RuntimeSetting) -> None:
+    """Bounds only on numbers, and the default within its own rules."""
+    number = isinstance(setting.default, int | float) and not isinstance(
+        setting.default, bool
+    )
+    bounded = setting.minimum is not None or setting.maximum is not None
+    if bounded and not number:
+        raise RegistryError(
+            f"runtime setting {setting.name!r} has bounds but is not a number"
+        )
+    if (
+        setting.minimum is not None
+        and setting.maximum is not None
+        and setting.minimum > setting.maximum
+    ):
+        raise RegistryError(f"runtime setting {setting.name!r} has minimum > maximum")
+    try:
+        setting.check(setting.default)
+        for choice in setting.choices:
+            setting.check(choice)
+    except ValueError as exc:
+        raise RegistryError(f"runtime setting {setting.name!r}: {exc}") from None
 
 
 def _task_modules(modules: tuple[Module, ...]) -> dict[str, str]:

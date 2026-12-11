@@ -1,0 +1,349 @@
+"""Changing flags and settings: checked against the registry, audited, committed.
+
+Each function is one use case: it locks the current row, writes, records a
+`core.*` audit event and commits. The CLI calls them today, the admin API
+with roadmap M2.2. See documentation/runtime-config.md#changing-values.
+"""
+
+import uuid
+from collections.abc import Mapping
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.audit.models import AuditValue, CoreAuditEvent
+from app.core.audit.write import Actor, record_audit
+from app.core.contract import Flag, RuntimeSetting, RuntimeValue
+from app.core.registry import Registry
+from app.core.runtime.models import FlagOverride, FlagValue, SettingValue, SubjectType
+
+
+class RuntimeConfigError(ValueError):
+    """A change the declarations do not allow; the message names the reason."""
+
+
+async def set_flag(
+    db: AsyncSession,
+    registry: Registry,
+    name: str,
+    *,
+    enabled: bool,
+    rollout_percent: int | None = None,
+    actor: Actor,
+) -> None:
+    """Switch a flag for everyone, optionally with a percentage rollout.
+
+    Args:
+        db: A session without an open transaction; committed here.
+        registry: The registry of `MODULES`.
+        name: A declared flag.
+        enabled: The value for callers outside the rollout and overrides.
+        rollout_percent: 0 to 100; that share of signed-in users gets the
+            flag on, the rest off. Not allowed on a kill switch.
+        actor: Who changes it.
+
+    Raises:
+        RuntimeConfigError: An undeclared flag, a percentage outside 0 to 100,
+            or a rollout on a kill switch.
+    """
+    _declared_flag(registry, name)
+    if rollout_percent is not None:
+        if name in registry.kill_switches:
+            raise RuntimeConfigError(f"kill switch {name!r} takes no rollout")
+        if not 0 <= rollout_percent <= 100:  # noqa: PLR2004 - a percentage
+            raise RuntimeConfigError("rollout_percent must be between 0 and 100")
+    old = await _locked_flag(db, name)
+    insert = pg_insert(FlagValue).values(
+        name=name, enabled=enabled, rollout_percent=rollout_percent
+    )
+    await db.execute(
+        insert.on_conflict_do_update(
+            index_elements=[FlagValue.name],
+            set_={
+                "enabled": insert.excluded.enabled,
+                "rollout_percent": insert.excluded.rollout_percent,
+                "updated_at": func.now(),
+            },
+        )
+    )
+    await _audit_flag(db, name, old, (enabled, rollout_percent), actor)
+    await db.commit()
+
+
+async def clear_flag(
+    db: AsyncSession, registry: Registry, name: str, *, actor: Actor
+) -> bool:
+    """Return a flag to its declared default; overrides stay.
+
+    Returns:
+        False when the flag was not switched (nothing to do, no audit event).
+
+    Raises:
+        RuntimeConfigError: An undeclared flag.
+    """
+    _declared_flag(registry, name)
+    old = (
+        await db.execute(
+            delete(FlagValue)
+            .where(FlagValue.name == name)
+            .returning(FlagValue.enabled, FlagValue.rollout_percent)
+        )
+    ).one_or_none()
+    if old is None:
+        await db.rollback()
+        return False
+    await _audit_flag(db, name, (old.enabled, old.rollout_percent), None, actor)
+    await db.commit()
+    return True
+
+
+async def set_flag_override(
+    db: AsyncSession,
+    registry: Registry,
+    name: str,
+    subject_type: SubjectType,
+    subject_id: uuid.UUID,
+    *,
+    enabled: bool,
+    actor: Actor,
+) -> None:
+    """Set a flag's value for one user or one organization.
+
+    Raises:
+        RuntimeConfigError: An undeclared flag or a kill switch.
+    """
+    _overridable_flag(registry, name)
+    key = (
+        (FlagOverride.flag == name)
+        & (FlagOverride.subject_type == subject_type)
+        & (FlagOverride.subject_id == subject_id)
+    )
+    old = await db.scalar(select(FlagOverride.enabled).where(key).with_for_update())
+    insert = pg_insert(FlagOverride).values(
+        flag=name, subject_type=subject_type, subject_id=subject_id, enabled=enabled
+    )
+    await db.execute(
+        insert.on_conflict_do_update(
+            index_elements=[
+                FlagOverride.flag,
+                FlagOverride.subject_type,
+                FlagOverride.subject_id,
+            ],
+            set_={"enabled": insert.excluded.enabled},
+        )
+    )
+    await _audit_override(db, name, subject_type, subject_id, (old, enabled), actor)
+    await db.commit()
+
+
+async def clear_flag_override(
+    db: AsyncSession,
+    registry: Registry,
+    name: str,
+    subject_type: SubjectType,
+    subject_id: uuid.UUID,
+    *,
+    actor: Actor,
+) -> bool:
+    """Remove a flag's override for one user or one organization.
+
+    Returns:
+        False when there was no override (no audit event).
+
+    Raises:
+        RuntimeConfigError: An undeclared flag or a kill switch.
+    """
+    _overridable_flag(registry, name)
+    old = await db.scalar(
+        delete(FlagOverride)
+        .where(
+            FlagOverride.flag == name,
+            FlagOverride.subject_type == subject_type,
+            FlagOverride.subject_id == subject_id,
+        )
+        .returning(FlagOverride.enabled)
+    )
+    if old is None:
+        await db.rollback()
+        return False
+    await _audit_override(db, name, subject_type, subject_id, (old, None), actor)
+    await db.commit()
+    return True
+
+
+async def set_setting(
+    db: AsyncSession, registry: Registry, name: str, value: object, *, actor: Actor
+) -> RuntimeValue:
+    """Change a runtime setting.
+
+    Returns:
+        The stored value, converted to the declared type.
+
+    Raises:
+        RuntimeConfigError: An undeclared setting, or a value the
+            declaration does not allow (type, bounds, choices).
+    """
+    declaration = _declared_setting(registry, name)
+    try:
+        checked = declaration.check(value)
+    except ValueError as exc:
+        raise RuntimeConfigError(str(exc)) from None
+    old = await db.scalar(
+        select(SettingValue.value).where(SettingValue.name == name).with_for_update()
+    )
+    insert = pg_insert(SettingValue).values(name=name, value=checked)
+    await db.execute(
+        insert.on_conflict_do_update(
+            index_elements=[SettingValue.name],
+            set_={"value": insert.excluded.value, "updated_at": func.now()},
+        )
+    )
+    await _audit_setting(db, name, old, checked, actor)
+    await db.commit()
+    return checked
+
+
+async def reset_setting(
+    db: AsyncSession, registry: Registry, name: str, *, actor: Actor
+) -> bool:
+    """Return a runtime setting to its declared default.
+
+    Returns:
+        False when the setting was not changed (no audit event).
+
+    Raises:
+        RuntimeConfigError: An undeclared setting.
+    """
+    _declared_setting(registry, name)
+    old = await db.scalar(
+        delete(SettingValue)
+        .where(SettingValue.name == name)
+        .returning(SettingValue.value)
+    )
+    if old is None:
+        await db.rollback()
+        return False
+    await _audit_setting(db, name, old, None, actor)
+    await db.commit()
+    return True
+
+
+def _declared_flag(registry: Registry, name: str) -> Flag:
+    flag = registry.flags.get(name)
+    if flag is None:
+        raise RuntimeConfigError(f"flag {name!r} is not declared")
+    return flag
+
+
+def _overridable_flag(registry: Registry, name: str) -> Flag:
+    flag = _declared_flag(registry, name)
+    if name in registry.kill_switches:
+        raise RuntimeConfigError(f"kill switch {name!r} takes no overrides")
+    return flag
+
+
+def _declared_setting(registry: Registry, name: str) -> RuntimeSetting:
+    setting = registry.runtime_settings.get(name)
+    if setting is None:
+        raise RuntimeConfigError(f"runtime setting {name!r} is not declared")
+    return setting
+
+
+async def _locked_flag(db: AsyncSession, name: str) -> tuple[bool, int | None] | None:
+    row = (
+        await db.execute(
+            select(FlagValue.enabled, FlagValue.rollout_percent)
+            .where(FlagValue.name == name)
+            .with_for_update()
+        )
+    ).one_or_none()
+    return None if row is None else (row.enabled, row.rollout_percent)
+
+
+async def _audit_flag(
+    db: AsyncSession,
+    name: str,
+    old: tuple[bool, int | None] | None,
+    new: tuple[bool, int | None] | None,
+    actor: Actor,
+) -> None:
+    """None for `old` or `new` means the declared default."""
+    await _record(
+        db,
+        CoreAuditEvent.FLAG_CHANGED,
+        actor,
+        {
+            "flag": name,
+            "old_enabled": None if old is None else old[0],
+            "old_rollout_percent": None if old is None else old[1],
+            "new_enabled": None if new is None else new[0],
+            "new_rollout_percent": None if new is None else new[1],
+        },
+    )
+
+
+async def _audit_override(
+    db: AsyncSession,
+    name: str,
+    subject_type: SubjectType,
+    subject_id: uuid.UUID,
+    change: tuple[bool | None, bool | None],
+    actor: Actor,
+) -> None:
+    """The subject is the event's target: a user as pseudonym, an org by id."""
+    user = subject_id if subject_type is SubjectType.USER else None
+    org = subject_id if subject_type is SubjectType.ORG else None
+    await _record(
+        db,
+        CoreAuditEvent.FLAG_OVERRIDE_CHANGED,
+        actor,
+        {
+            "flag": name,
+            "subject_type": subject_type.value,
+            "old": change[0],
+            "new": change[1],
+        },
+        target_user_id=user,
+        org_id=org,
+    )
+
+
+async def _audit_setting(
+    db: AsyncSession,
+    name: str,
+    old: RuntimeValue | None,
+    new: RuntimeValue | None,
+    actor: Actor,
+) -> None:
+    """None means the declared default; a float is stored as its text."""
+    await _record(
+        db,
+        CoreAuditEvent.SETTING_CHANGED,
+        actor,
+        {"setting": name, "old": _audit_value(old), "new": _audit_value(new)},
+    )
+
+
+def _audit_value(value: RuntimeValue | None) -> AuditValue:
+    return repr(value) if isinstance(value, float) else value
+
+
+async def _record(
+    db: AsyncSession,
+    event: CoreAuditEvent,
+    actor: Actor,
+    details: Mapping[str, AuditValue],
+    *,
+    target_user_id: uuid.UUID | None = None,
+    org_id: uuid.UUID | None = None,
+) -> None:
+    await record_audit(
+        db,
+        event.event_type,
+        actor_type=actor.actor_type,
+        actor_user_id=actor.user_id,
+        target_user_id=target_user_id,
+        org_id=org_id,
+        details=details,
+    )

@@ -7,6 +7,7 @@ See documentation/audit.md#writing-an-event.
 import re
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 import structlog
 from sqlalchemy import insert, select
@@ -29,6 +30,23 @@ _IP_MAX_LENGTH = 45
 _USER_AGENT_MAX_LENGTH = 512
 
 USER_TARGET = "user"
+
+
+@dataclass(frozen=True, slots=True)
+class Actor:
+    """Who causes a change that is audited.
+
+    Attributes:
+        actor_type: `SYSTEM` for the CLI and jobs, `ADMIN` or `USER` for a
+            person.
+        user_id: The person's user id; required for `USER`.
+    """
+
+    actor_type: ActorType
+    user_id: uuid.UUID | None = None
+
+
+SYSTEM_ACTOR = Actor(ActorType.SYSTEM)
 
 
 async def audit_pseudonym(db: AsyncSession, user_id: uuid.UUID) -> uuid.UUID:

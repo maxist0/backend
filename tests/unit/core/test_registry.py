@@ -21,6 +21,7 @@ from app.core import (
     Subscription,
     task,
 )
+from app.core.audit import CoreAuditEvent
 from app.core.registry import RegistryError, build_registry, kill_switch_name
 from app.modules import MODULES
 from tests.helpers import SettingsFactory, new_test_client
@@ -102,14 +103,25 @@ class TestCollection:
         assert set(registry.notifications) == {"notes.shared"}
         assert registry.topics == {"notes.created": "notes"}
         assert registry.subscriptions["notes.created"][0].task is ping_task
-        assert registry.audit_event_types == {"notes.note_created"}
+        assert registry.audit_event_types == {"notes.note_created"} | {
+            event.event_type for event in CoreAuditEvent
+        }
+
+    def test_the_core_event_types_are_always_there(self) -> None:
+        """The core writes them itself (flag and setting changes)."""
+        types = build_registry([]).audit_event_types
+
+        assert "core.flag_changed" in types
+        assert "core.setting_changed" in types
 
     def test_a_module_that_can_be_disabled_gets_a_kill_switch_on_by_default(
         self,
     ) -> None:
-        flag = build_registry([_module("notes")]).flags[kill_switch_name("notes")]
+        registry = build_registry([_module("notes")])
+        flag = registry.flags[kill_switch_name("notes")]
 
         assert flag.default is True
+        assert registry.kill_switches == {kill_switch_name("notes"): "notes"}
 
 
 class TestRefusals:
@@ -164,6 +176,66 @@ class TestRefusals:
 
         with pytest.raises(RegistryError, match="reserved for the kill switch"):
             build_registry([shadow, notes])
+
+    def test_the_module_name_core_is_reserved(self) -> None:
+        """`core.*` audit event types belong to the core."""
+        with pytest.raises(RegistryError, match="'core' is reserved"):
+            build_registry([_module("core")])
+
+    @pytest.mark.parametrize(
+        ("setting", "message"),
+        [
+            (
+                RuntimeSetting(
+                    name="notes.sort", description="probe", default="new", minimum=1
+                ),
+                "has bounds but is not a number",
+            ),
+            (
+                RuntimeSetting(
+                    name="notes.days",
+                    description="probe",
+                    default=5,
+                    minimum=10,
+                    maximum=1,
+                ),
+                "minimum > maximum",
+            ),
+            (
+                RuntimeSetting(
+                    name="notes.days", description="probe", default=0, minimum=1
+                ),
+                "at least 1",
+            ),
+            (
+                RuntimeSetting(
+                    name="notes.sort",
+                    description="probe",
+                    default="new",
+                    choices=("old",),
+                ),
+                "must be one of",
+            ),
+            (
+                RuntimeSetting(
+                    name="notes.days", description="probe", default=1, choices=(1, "2")
+                ),
+                "takes int, not str",
+            ),
+        ],
+        ids=[
+            "bounds-on-str",
+            "min-above-max",
+            "default-below-min",
+            "default-not-a-choice",
+            "choice-type",
+        ],
+    )
+    def test_a_runtime_setting_against_its_own_rules(
+        self, setting: RuntimeSetting, message: str
+    ) -> None:
+        with pytest.raises(RegistryError, match=message):
+            build_registry([_module("notes", runtime_settings=(setting,))])
 
     def test_a_subscription_to_an_undeclared_topic(self) -> None:
         listener = _module(

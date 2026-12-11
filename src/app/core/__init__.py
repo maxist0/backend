@@ -57,6 +57,7 @@ from app.core.mail import get_mailer, mail_delivery_error, send_templated_email
 from app.core.outbox import already_processed, publish, record_delivery
 from app.core.pagination import Page, Pagination, paginate
 from app.core.rate_limiting import by_ip, by_ipv6_48, hit, rate_limit
+from app.core.runtime import flag_enabled, runtime_setting
 from app.core.security import (
     TokenData,
     create_access_token,
@@ -119,6 +120,7 @@ __all__ = [
     "create_access_token",
     "decode_token",
     "equalize_password_timing",
+    "flag_enabled",
     "forget_audit_subject",
     "get_logger",
     "get_mailer",
@@ -138,6 +140,7 @@ __all__ = [
     "rate_limit",
     "record_audit",
     "record_delivery",
+    "runtime_setting",
     "selected_ids",
     "send_templated_email",
     "session_factory",

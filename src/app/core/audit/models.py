@@ -43,6 +43,23 @@ class ActorType(StrEnum):
     API_KEY = "api_key"
 
 
+# The prefix of the core's own event types; no module may take this name.
+CORE_EVENT_PREFIX = "core"
+
+
+class CoreAuditEvent(StrEnum):
+    """Event types the core writes itself, stored as `core.<value>`."""
+
+    FLAG_CHANGED = "flag_changed"
+    FLAG_OVERRIDE_CHANGED = "flag_override_changed"
+    SETTING_CHANGED = "setting_changed"
+
+    @property
+    def event_type(self) -> str:
+        """The stored type, `core.<value>`."""
+        return f"{CORE_EVENT_PREFIX}.{self.value}"
+
+
 class AuditEvent(Base):
     """One event of the trail; the sealer fills the chain columns once."""
 
