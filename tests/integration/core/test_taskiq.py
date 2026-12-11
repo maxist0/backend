@@ -15,7 +15,7 @@ from taskiq.message import BrokerMessage, TaskiqMessage
 from taskiq.result import TaskiqResult
 
 import app.core.tasks as app_tasks
-import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers the module tasks
+import app.modules  # noqa: F401 - registers the module tasks
 from app.core.config import get_settings
 from app.core.mail import MailDeliveryError, TransientMailDeliveryError
 from app.core.tasks import (
@@ -155,7 +155,7 @@ def test_listen_recovers_when_the_group_disappears(
             listener = broker.listen()
             await _ack(await _next_message(listener))
             with redis_from_env("TASKIQ_BROKER_URL") as r:
-                r.flushdb()  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of flushdb() unannotated
+                r.flushdb()
             await broker.kick(_probe(4))
             message = await asyncio.wait_for(_next_message(listener), timeout=10)
             await listener.aclose()

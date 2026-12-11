@@ -44,7 +44,7 @@ def _probe_modules(monkeypatch: pytest.MonkeyPatch) -> None:
 def control_messages() -> Iterator[PubSub]:
     """A subscriber of the control channel, as a running process has one."""
     with redis_sync.Redis(host="localhost", port=int(os.environ["CACHE_PORT"])) as r:
-        pubsub = r.pubsub()  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of pubsub() unannotated
+        pubsub = r.pubsub()
         pubsub.subscribe(CONTROL_CHANNEL)
         yield pubsub
         pubsub.close()

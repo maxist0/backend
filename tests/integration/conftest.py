@@ -196,7 +196,7 @@ def migrated_db(sync_engine: Engine) -> str:
 
 def _flushall() -> None:
     with redis_sync.Redis(host="localhost", port=int(os.environ["CACHE_PORT"])) as r:
-        r.flushall()  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of flushall() unannotated
+        r.flushall()
 
 
 @pytest.fixture(autouse=True)

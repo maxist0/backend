@@ -1004,8 +1004,7 @@ Queued messages carry task names, so renaming a task strands them: choose the na
 ```bash
 uv run ruff check src tests run.py alembic
 uv run ruff format --check src tests run.py alembic
-uv run mypy
-uv run pyright
+uv run ty check
 uv run pytest
 ```
 

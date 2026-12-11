@@ -41,7 +41,7 @@ def _tasks_module(*tasks: object) -> ModuleType:
 
 
 def _module(name: str, **declarations: object) -> Module:
-    return Module(name=name, router=APIRouter(), **declarations)  # type: ignore[arg-type]  # test helper: each test passes the fields it checks
+    return Module(name=name, router=APIRouter(), **declarations)  # ty: ignore[invalid-argument-type]  # test helper: each test passes the fields it checks
 
 
 def _permission(name: str) -> Permission:
@@ -298,7 +298,7 @@ class TestAdminRoutes:
         admin_router = APIRouter(prefix="/notes")
 
         @admin_router.get("/")
-        async def list_notes() -> list[str]:  # pyright: ignore[reportUnusedFunction] - registered by the decorator
+        async def list_notes() -> list[str]:
             return ["secret"]
 
         module = _module("notes", admin=AdminContribution(router=admin_router))

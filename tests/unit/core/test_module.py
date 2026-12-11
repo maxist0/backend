@@ -28,4 +28,4 @@ def test_module_is_frozen() -> None:
     module = Module(name="items", router=APIRouter())
 
     with pytest.raises(dataclasses.FrozenInstanceError):
-        module.name = "other"  # type: ignore[misc]
+        module.name = "other"  # ty: ignore[invalid-assignment]  # the test proves the field is read-only

@@ -28,13 +28,13 @@ def _probe_module() -> Module:
     router = APIRouter(prefix="/kill-probe", tags=["kill-probe"])
 
     @router.get("/", summary="Probe")
-    async def probe() -> list[str]:  # pyright: ignore[reportUnusedFunction] - registered by the decorator
+    async def probe() -> list[str]:
         return ["on"]
 
     admin_router = APIRouter(prefix="/items")
 
     @admin_router.get("/")
-    async def admin_items() -> list[str]:  # pyright: ignore[reportUnusedFunction] - registered by the decorator
+    async def admin_items() -> list[str]:
         return []
 
     return Module(

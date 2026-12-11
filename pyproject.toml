@@ -93,15 +93,9 @@ lint = [
     # Exact pin: ruff adds rules and changes defaults in minor releases, so a
     # new version is an explicit lint-config change, not a side effect of a relock.
     "ruff==0.17.5",
-    "mypy>=1.19.1",
-    # Second type gate next to mypy; the same checker as VS Code's Pylance, so
-    # editor and CLI agree. Exact pin for the same reason as ruff. The wrapper
-    # runs the npm package of the same version, downloaded on first use; the
-    # `nodejs` extra brings Node.js as a locked wheel instead of a runtime
-    # download (pyright-python README, checked 2026-11-18).
-    "pyright[nodejs]==1.1.414",
-    # Informational only (ADR 0011); mypy and pyright are the gates.
-    "ty>=0.0.104",
+    # The type gate (ADR 0030). Exact pin for the same reason as ruff: new
+    # releases add checks, so an upgrade is an explicit change.
+    "ty==1.4.0",
 ]
 dev = [
     { include-group = "test" },
@@ -207,24 +201,32 @@ extend-immutable-calls = ["taskiq.TaskiqDepends"]
 # SQLAlchemy's API takes the attribute value positionally.
 extend-allowed-calls = ["sqlalchemy.orm.attributes.set_committed_value"]
 
-[tool.mypy]
-python_version = "3.14"
-strict = true
-files = ["src", "tests"]
-# Beyond strict: every `# type: ignore` names its error code (house rule),
-# and calls to APIs marked deprecated (PEP 702) fail like deprecation
-# warnings do in pytest.
-enable_error_code = ["ignore-without-code", "deprecated"]
+[tool.ty.environment]
+python-version = "3.14"
 
-[tool.pyright]
-# Second type gate (`uv run pyright`), the checker behind VS Code's Pylance,
-# which reads this section. Applied migrations in alembic/versions are never
-# edited, so they are not in scope.
+[tool.ty.src]
+# Applied migrations in alembic/versions are never edited, so they are not
+# in scope.
 include = ["src", "tests", "run.py", "alembic/env.py"]
-pythonVersion = "3.14"
-typeCheckingMode = "strict"
-venvPath = "."
-venv = ".venv"
+
+[tool.ty.analysis]
+# Only `# ty: ignore[rule]` suppresses a finding, so every suppression names
+# a ty rule.
+respect-type-ignore-comments = false
+
+[tool.ty.terminal]
+# Warnings (deprecated APIs, unused suppressions, redundant casts) fail the
+# gate like errors.
+error-on-warning = true
+
+[tool.ty.rules]
+# Opt-in rules: a name that may be unbound or an attribute that may be
+# missing is a finding, and a suppression without a rule name is one too.
+possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+blanket-ignore-comment = "error"
+missing-type-argument = "error"
 
 [tool.pytest.ini_options]
 # The coverage threshold lives only in [tool.coverage.report].fail_under.

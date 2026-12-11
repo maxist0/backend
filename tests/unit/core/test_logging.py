@@ -159,4 +159,4 @@ def test_console_colours_are_off_without_a_tty(monkeypatch: pytest.MonkeyPatch) 
     """
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
 
-    assert app_logging._console_colors(sys.stdout) is False  # noqa: SLF001  # pyright: ignore[reportPrivateUsage] - the decision has no public trace on Windows
+    assert app_logging._console_colors(sys.stdout) is False  # noqa: SLF001 - the decision has no public trace on Windows

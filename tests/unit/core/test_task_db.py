@@ -44,7 +44,7 @@ def _broker_with(factory: _Factory | None) -> InMemoryBroker:
 
 
 def _run_task(broker: InMemoryBroker, func: _ProbeTask) -> TaskiqResult[None]:
-    task = broker.task(task_name=f"probe.{func.__name__}")(func)
+    task = broker.task(task_name=f"probe.{func.__name__}")(func)  # ty: ignore[missing-attribute]  # every probe is a function
 
     async def _scenario() -> TaskiqResult[None]:
         await broker.startup()

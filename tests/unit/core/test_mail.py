@@ -184,7 +184,7 @@ class TestMailer:
         ((message, template_name),) = sent
         assert template_name is None
         assert message.subtype is MessageType.html
-        body = message.body  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - fastapi-mail types the body as `str | list`
+        body = message.body
         assert isinstance(body, str)
         assert "Hi &lt;b&gt;zed&lt;/b&gt;" in body
         assert "<html" in body.lower()
@@ -195,7 +195,7 @@ def _connection_error(cause: BaseException) -> Exception:
 
     Raising inside an `except` block sets `__context__` to the handled error.
     """
-    wrapped = ConnectionErrors(f"Exception raised {cause}")  # type: ignore[no-untyped-call]  # fastapi-mail's error class is unannotated
+    wrapped = ConnectionErrors(f"Exception raised {cause}")
     wrapped.__context__ = cause
     return wrapped
 

@@ -330,7 +330,7 @@ Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches
 - [x] PostgreSQL is the source of truth. Each process keeps a snapshot and reloads it when the control channel (Redis pub/sub) announces a change, and every 30 seconds in case a message is lost (`RUNTIME_RELOAD_SECONDS`).
 - [x] `flag_enabled(name, *, user_id=None, org_id=None)` checks in this order: user override, organization override, percentage rollout (keyed by user id), global value, default. `runtime_setting(name)` returns the typed value.
 
-  Deviation: `runtime_setting(name, kind)` takes the declared type as a second argument, so the result is typed for mypy and pyright; a wrong type raises `TypeError`.
+  Deviation: `runtime_setting(name, kind)` takes the declared type as a second argument, so the result is typed for the type checker; a wrong type raises `TypeError`.
 - [x] A kill switch `module.<name>.enabled` for every module except `users` and `auth`:
   - When it is off, the module's routes answer 503 `module_disabled`.
   - Its tasks finish without work.
@@ -609,12 +609,12 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 ### Q1 Developer tooling
 
 - [ ] A `justfile`: install, dev, test, lint, typecheck, migrate, build.
-- [ ] `pre-commit` or `prek` with ruff, mypy, gitleaks and `uv lock --check`.
+- [ ] `pre-commit` or `prek` with ruff, ty, gitleaks and `uv lock --check`.
 - [ ] `.env` template complete for every new setting; decide whether a separate `.env.example` is still needed.
 
 ### Q2 CI and supply chain
 
-- [ ] CI platform (D5). Gates: `uv lock --check`, ruff, mypy, pyright, pytest with coverage, `uv audit`, `alembic check`, gitleaks, semgrep, OpenAPI lint and a diff against the previous release.
+- [ ] CI platform (D5). Gates: `uv lock --check`, ruff, ty, pytest with coverage, `uv audit`, `alembic check`, gitleaks, semgrep, OpenAPI lint and a diff against the previous release.
 - [ ] Image: build, Trivy and Grype, CycloneDX SBOM attached, cosign signature, SLSA provenance.
 - [ ] Renovate for `uv.lock`, base images and CI actions (pinned by SHA).
 - [ ] Conventional Commits enforced; changelog and version tags generated.

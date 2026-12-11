@@ -104,7 +104,7 @@ class TestControlLoop:
             assert await _until(lambda: len(calls) == 1, 5)
             publisher = await open_redis(get_settings())
             try:
-                await publisher.publish(CONTROL_CHANNEL, "nobody")  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of publish() unannotated
+                await publisher.publish(CONTROL_CHANNEL, "nobody")
                 await announce(publisher, RUNTIME_CHANGED)
                 assert await _until(lambda: len(calls) == 2, PROPAGATION_SECONDS)
             finally:

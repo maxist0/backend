@@ -29,8 +29,7 @@ uv run python run.py dev                               # API, worker and schedul
    ```bash
    uv run ruff check src tests run.py alembic
    uv run ruff format --check src tests run.py alembic
-   uv run mypy
-   uv run pyright
+   uv run ty check
    uv run pytest
    ```
 
@@ -41,7 +40,7 @@ Before a commit also run `uv audit --frozen` and `uv lock --check`. Commits foll
 
 ## Editor
 
-VS Code with Pylance reads `[tool.pyright]` in `pyproject.toml` (strict mode, `venvPath = "."`, `venv = ".venv"`), so select the interpreter in `.venv` and the editor and `uv run pyright` agree. `uv sync` creates `.venv`; never `pip install` into it by hand. If it is broken, run `uv sync --reinstall`.
+Use the ty extension for VS Code (`astral-sh.ty`; the workspace recommends it). It reads `[tool.ty]` in `pyproject.toml`, so the editor and `uv run ty check` report the same findings. The workspace turns Pylance's language server off (`python.languageServer: "None"`), so there is one set of type diagnostics. Select the interpreter in `.venv`. `uv sync` creates `.venv`; never `pip install` into it by hand. If it is broken, run `uv sync --reinstall`.
 
 ## Debugging
 

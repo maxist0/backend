@@ -628,7 +628,7 @@ class CapturedEmail:
     def from_message(cls, message: MessageSchema) -> CapturedEmail:
         """Read recipient, kind, link and token from a rendered message."""
         [recipient] = message.recipients
-        body = message.body  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - fastapi-mail types the body as `str | list`
+        body = message.body
         assert isinstance(body, str)
         match = _LINK.search(body)
         assert match, "the mail has no link"
@@ -724,12 +724,12 @@ def redis_from_env(variable: str) -> redis_sync.Redis:
     For example `TASKIQ_BROKER_URL`, the database that holds the task stream.
     """
     url = os.environ[variable]
-    return redis_sync.Redis.from_url(url)  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of from_url() unannotated
+    return redis_sync.Redis.from_url(url)
 
 
 def redis_keys(r: redis_sync.Redis, pattern: str) -> list[bytes]:
     """The keys matching `pattern` (KEYS is fine on a test database)."""
-    return cast("list[bytes]", r.keys(pattern))  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of keys() unannotated
+    return cast("list[bytes]", r.keys(pattern))
 
 
 def redis_dump() -> bytes:
@@ -739,7 +739,7 @@ def redis_dump() -> bytes:
     chunks: list[bytes | str] = []
     for db_index in range(16):
         with redis_sync.Redis(port=port, db=db_index) as r:
-            keys = cast("Iterator[bytes]", r.scan_iter())  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of scan_iter() unannotated
+            keys = cast("Iterator[bytes]", r.scan_iter())
             for key in keys:
                 chunks.append(key)
                 kind = r.type(key)
@@ -755,7 +755,7 @@ def redis_dump() -> bytes:
                 elif kind == b"set":
                     chunks.extend(r.smembers(key))
                 elif kind == b"zset":
-                    chunks.extend(cast("list[bytes]", r.zrange(key, 0, -1)))  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `score_cast_func` of zrange() untyped
+                    chunks.extend(cast("list[bytes]", r.zrange(key, 0, -1)))
                 else:
                     raise AssertionError(f"unexpected Redis type {kind!r}")
     return b"\n".join(c if isinstance(c, bytes) else c.encode() for c in chunks)
@@ -770,7 +770,7 @@ def redis_from_cache_env() -> redis_sync.Redis:
 def set_cache_redis_config(name: str, value: int | str) -> None:
     """`CONFIG SET` on the cache's Redis (the session container)."""
     with redis_from_cache_env() as r:
-        r.config_set(name, value)  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of config_set() unannotated
+        r.config_set(name, value)
 
 
 def replace_with_string(key: bytes) -> None:

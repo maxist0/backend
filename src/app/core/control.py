@@ -42,7 +42,7 @@ async def announce(client: redis.Redis, kind: str) -> None:
     still reaches every process with its next periodic reload.
     """
     try:
-        await client.publish(CONTROL_CHANNEL, kind)  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of publish() unannotated
+        await client.publish(CONTROL_CHANNEL, kind)
     except redis.RedisError as exc:
         logger.warning(
             "control.announce_failed", kind=kind, error_type=type(exc).__name__
@@ -65,7 +65,7 @@ async def run_control_loop(
     last_refresh = float("-inf")
     while True:
         try:
-            async with client.pubsub(ignore_subscribe_messages=True) as pubsub:  # pyright: ignore[reportUnknownMemberType] - redis-py leaves `**kwargs` of pubsub() unannotated
+            async with client.pubsub(ignore_subscribe_messages=True) as pubsub:
                 await pubsub.subscribe(CONTROL_CHANNEL)
                 await _run_all(handlers)
                 last_refresh = time.monotonic()

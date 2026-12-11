@@ -26,7 +26,7 @@ from taskiq.result import TaskiqResult
 from taskiq_redis import RedisAsyncResultBackend, RedisStreamBroker
 
 import app.core.tasks as app_tasks
-import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers the module tasks
+import app.modules  # noqa: F401 - registers the module tasks
 from app.core.config import get_settings
 from app.core.mail import MailDeliveryError, TransientMailDeliveryError
 from app.modules.auth.tasks import send_token_email_task

@@ -367,9 +367,8 @@ def register_error_handlers(app: FastAPI) -> None:
             components["ProblemDetail"] = definitions
         return app.openapi_schema or {}
 
-    # Assigning `app.openapi` is FastAPI's documented extension point; mypy
-    # treats it as a method assignment.
-    app.openapi = openapi  # type: ignore[method-assign]
+    # Assigning `app.openapi` is FastAPI's documented extension point.
+    app.openapi = openapi
 
 
 def _driver_error(exc: DBAPIError) -> object:

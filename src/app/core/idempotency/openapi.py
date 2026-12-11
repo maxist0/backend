@@ -137,4 +137,4 @@ def register_idempotency(app: FastAPI, settings: Settings) -> None:
         return schema
 
     # Assigning `app.openapi` is FastAPI's documented extension point.
-    app.openapi = openapi  # type: ignore[method-assign]
+    app.openapi = openapi

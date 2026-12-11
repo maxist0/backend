@@ -4,7 +4,7 @@ import enum
 
 from sqlalchemy import CheckConstraint, Enum, UniqueConstraint
 
-import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers every module's tables on Base.metadata
+import app.modules  # noqa: F401 - registers every module's tables on Base.metadata
 from app.core import Base, value_enum
 from app.core.database import NAMING_CONVENTION
 from app.modules.users.models import EMAIL_UNIQUE_CONSTRAINT, USERNAME_UNIQUE_INDEX

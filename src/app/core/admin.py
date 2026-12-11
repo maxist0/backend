@@ -108,7 +108,7 @@ def session_factory(view: ModelView) -> async_sessionmaker[AsyncSession]:
     Raises:
         TypeError: The view holds a sync factory; the panel is async only.
     """
-    factory = cast("object", view.session_maker)  # pyright: ignore[reportUnknownMemberType] - sqladmin's SESSION_MAKER alias has no type arguments
+    factory = cast("object", view.session_maker)
     if not isinstance(factory, async_sessionmaker):
         raise TypeError("the admin panel requires an async session factory")
     return cast("async_sessionmaker[AsyncSession]", factory)

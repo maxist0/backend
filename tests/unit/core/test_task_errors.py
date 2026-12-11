@@ -137,7 +137,7 @@ def _run(func: _ProbeTask, *, retry: bool = False) -> tuple[_Stored, _RecordingS
     broker = InMemoryBroker(await_inplace=True)
     broker.add_middlewares(app_tasks.build_retry_middleware(settings, source))
     labels: dict[str, Any] = {"retry_on_error": True} if retry else {}
-    decorated = task(task_name=f"probe.{func.__name__}", **labels)(func)
+    decorated = task(task_name=f"probe.{func.__name__}", **labels)(func)  # ty: ignore[missing-attribute]  # every probe is a function
 
     async def _scenario() -> _Stored:
         await broker.startup()

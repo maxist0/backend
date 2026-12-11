@@ -42,7 +42,7 @@ Versions are the locked ones in `uv.lock`.
 | Runtime config | Feature flags (per user, organization or percentage), runtime settings and a kill switch per module, changed with the CLI groups `flag` and `setting` without a restart; every process follows within a second, every change is audited ([ADR 0029](documentation/adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](documentation/runtime-config.md)) |
 | Observability | structlog JSON logs on stdout with request IDs, Prometheus metrics at `/metrics`, `/health`, `/health/startup` and `/health/ready` ([logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md)) |
 | Admin | sqladmin panel at `/admin`: read-only users, sessions and audit trail; every change is an audited action through the auth services; on by default only in `dev` |
-| Tooling | uv, ruff (strict rule set), mypy strict and pyright strict as type gates, pytest with Testcontainers, multi-stage Dockerfile |
+| Tooling | uv, ruff (strict rule set), ty as the type gate, pytest with Testcontainers, multi-stage Dockerfile |
 | Deployment | Docker Swarm stack with Traefik and a monitoring stack in `deployment/` (git-ignored in this repository) |
 
 ## Quick start
@@ -124,7 +124,7 @@ To add your own feature, follow [documentation/modules.md](documentation/modules
 ```
 backend/
 ├── run.py                     # launcher: python run.py [dev|unittest] [--host] [--port] [--reload]
-├── pyproject.toml             # dependencies, uv groups, ruff, mypy, pyright, pytest, coverage
+├── pyproject.toml             # dependencies, uv groups, ruff, ty, pytest, coverage
 ├── uv.lock                    # locked dependency graph (commit it)
 ├── compose.dev.yaml           # local Postgres 18 and Redis 7
 ├── Dockerfile                 # multi-stage build, non-root runtime
@@ -350,8 +350,7 @@ Run all commands from `backend/`. These are the gates; all of them must pass bef
 ```bash
 uv run ruff check src tests run.py alembic           # lint
 uv run ruff format --check src tests run.py alembic  # formatting
-uv run mypy                                          # types, strict (src and tests)
-uv run pyright                                       # second type gate, strict
+uv run ty check                                      # types ([tool.ty]; warnings fail too)
 uv run pytest                                        # full suite and coverage gate; needs Docker
 uv audit --frozen                                    # known vulnerabilities of the locked dependencies
 uv lock --check                                      # uv.lock matches pyproject.toml
@@ -363,7 +362,6 @@ More commands:
 uv run ruff format src tests run.py alembic          # format; pass explicit paths, ruff also formats Markdown code blocks
 uv run pytest tests/unit --no-cov                    # fast loop without Docker (a unit-only run cannot reach the coverage gate)
 uv run pytest tests/integration -k "refresh" -x      # a subset
-uv run ty check                                      # informational only (ADR 0011), not a gate
 uv run alembic upgrade head                          # apply migrations to your local database
 uv run alembic revision --autogenerate -m "add_x"    # new migration; ruff fixes and formats it, then review it
 docker build -t api:latest .                         # image
@@ -481,7 +479,7 @@ Decisions deliberately deferred. A decision that is taken gets an ADR, and its r
 | D3 | Authorization model | generic RBAC/permissions tables in the boilerplate, or leave `roles`/`permissions` placeholders | **Decided 2026-12-10:** dual-scope RBAC (platform and organization) in the database, permissions declared by modules, none in the JWT. ADR 0022 follows with [Roadmap M1.1](documentation/roadmap.md#m11-permissions) |
 | D4 | Rate limiting placement | in-app (`limits` + Redis) plus Traefik, or gateway only | **Decided 2026-11-23:** in the app, a core helper on cashews' Redis primitives (no `limits`), fail-open, keys as HMACs; Traefik's coarse per-address limit in the deploy round. See [ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md) (implemented) |
 | D5 | CI platform | GitHub Actions, GitLab CI, other | undecided |
-| D6 | Type checker | mypy strict as the gate with `ty` advisory, or pyright | **Decided 2026-11-22:** mypy strict and pyright strict are both gates, `ty` is informational. See [ADR 0011](documentation/adr/0011-type-checking-mypy-and-pyright-strict.md) |
+| D6 | Type checker | mypy strict as the gate with `ty` advisory, or pyright | **Decided 2026-11-22, revised 2026-12-11:** `ty` is the only type gate; mypy and pyright are gone. See [ADR 0030](documentation/adr/0030-type-checking-with-ty.md), which supersedes [ADR 0011](documentation/adr/0011-type-checking-mypy-and-pyright-strict.md) |
 | D7 | Repository layout | monorepo README at the root plus this file, one AGENTS.md per package | root overview and per-package files (in place) |
 | D8 | License and compliance scope | internal, or open source; whether CRA/NIS2 deliverables (SBOM, SECURITY.md, reporting process) are mandatory | treat as mandatory for an industrial product |
 | D9 | Idempotency keys | implement in the boilerplate now (the frontend blueprint requires them) or later | **Decided 2026-11-23:** now, opt-in per route with `Idempotent`; key rows in PostgreSQL in the transaction of the business write, no Redis lock; 422 on a payload mismatch, 409 while running. See [ADR 0014](documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md) (implemented) |

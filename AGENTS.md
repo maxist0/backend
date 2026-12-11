@@ -31,9 +31,7 @@ uv run python -m app.cli --env dev db setup # roles, database, migrations (URLs 
 uv run python run.py dev                    # API on :8000 + taskiq worker + scheduler, reads .env.local
 uv run ruff check src tests run.py alembic   # lint (ruff pinned in the lint group)
 uv run ruff format src tests run.py alembic  # format; explicit paths, ruff would also format Markdown code blocks
-uv run mypy                                 # types, strict, src + tests; paths come from [tool.mypy] in pyproject.toml
-uv run pyright                              # second type gate, strict ([tool.pyright]); the checker behind VS Code's Pylance
-uv run ty check                             # informational only (ADR 0011), not a gate
+uv run ty check                             # types ([tool.ty] in pyproject.toml; warnings fail too); the same checker as the VS Code extension
 uv run pytest tests/unit --no-cov           # fast loop, no Docker; the coverage gate applies only to the full run
 uv run pytest                               # full suite (unit + integration, coverage gate); needs a running Docker daemon
 uv run pytest tests/integration -k "refresh" -x
@@ -131,7 +129,7 @@ Step by step with a complete example: [documentation/modules.md](documentation/m
 
 ## Code style
 
-- Ruff for lint and format, mypy and pyright for types (both strict, `src` and `tests`). All code must pass all three. A suppression names its rule and gives the reason on the same line: `# type: ignore[code]  # reason`, `# pyright: ignore[rule] - reason`, `# noqa: CODE - reason`. No `Optional[X]` (use `X | None`), no `List`/`Dict`/`Tuple` from typing, no naive `datetime.now()` (use `utcnow()` from `app.core`), no `print`, no commented-out code, no `assert` outside tests.
+- Ruff for lint and format, ty for types (`src`, `tests`, `run.py`, `alembic/env.py`; [ADR 0030](documentation/adr/0030-type-checking-with-ty.md)). All code must pass both. A suppression names its rule and gives the reason on the same line: `# ty: ignore[rule]  # reason`, `# noqa: CODE - reason`. ty ignores `# type: ignore`. No `Optional[X]` (use `X | None`), no `List`/`Dict`/`Tuple` from typing, no naive `datetime.now()` (use `utcnow()` from `app.core`), no `print`, no commented-out code, no `assert` outside tests.
 - Type every parameter and return value. `Any` needs a comment explaining why.
 - Pydantic v2 only: `model_config = ConfigDict(...)`, `field_validator`, `model_validator`, `model_dump(mode="json")`. Request models set `extra="forbid"`. Separate create, update and response models, named `CreateXRequest`, `UpdateXRequest`, `XResponse`; never return ORM objects.
 - Naming: `snake_case` functions and modules, `PascalCase` classes, `UPPER_SNAKE` constants, schemas suffixed `Request`/`Response`, exceptions suffixed `Error`.
@@ -209,7 +207,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 ## Definition of done
 
 - [ ] `uv run ruff check src tests run.py alembic` and `uv run ruff format --check src tests run.py alembic` pass
-- [ ] `uv run mypy` and `uv run pyright` pass
+- [ ] `uv run ty check` passes
 - [ ] The OpenAPI snapshot test passes; after an intended contract change, regenerate `tests/unit/core/openapi_snapshot.json` with `UPDATE_OPENAPI_SNAPSHOT=1` and review the diff
 - [ ] `uv run pytest` passes locally with Docker running
 - [ ] `uv audit --frozen` and `uv lock --check` pass

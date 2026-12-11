@@ -239,7 +239,7 @@ class TestOverrides:
         assert removed is True
         assert db.scalar("SELECT count(*) FROM runtime_flag_overrides") == 0
         events = _events(db, "core.flag_override_changed")
-        assert [(e["details"]["old"], e["details"]["new"]) for e in events] == [  # type: ignore[index]  # details is a JSON object
+        assert [(e["details"]["old"], e["details"]["new"]) for e in events] == [  # ty: ignore[not-subscriptable]  # details is a JSON object
             (None, True),
             (True, None),
         ]

@@ -46,7 +46,7 @@ def client() -> TestClient:
     register_error_handlers(app)
 
     @app.post("/sign-in", dependencies=[SameSiteOnly])
-    async def sign_in() -> dict[str, str]:  # pyright: ignore[reportUnusedFunction] - registered by the decorator
+    async def sign_in() -> dict[str, str]:
         return {"status": "ok"}
 
     return new_test_client(app)

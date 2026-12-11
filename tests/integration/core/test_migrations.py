@@ -21,7 +21,7 @@ from alembic.config import Config
 from sqlalchemy import Engine, Enum, create_engine, text
 from sqlalchemy.exc import OperationalError
 
-import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers every module's tables on Base.metadata
+import app.modules  # noqa: F401 - registers every module's tables on Base.metadata
 from app.core import Base
 from app.core.config import DatabaseRole, database_settings
 from app.core.database import MIGRATION_LOCK_KEY, NAMING_CONVENTION

@@ -38,7 +38,7 @@ async def core_work() -> str:
 
 def _registry() -> Registry:
     tasks = ModuleType(__name__)  # the probe task's function lives in this file
-    tasks.probe_work = probe_work  # type: ignore[attr-defined]  # a stand-in for a module's tasks.py
+    tasks.probe_work = probe_work  # ty: ignore[missing-attribute]  # a stand-in for a module's tasks.py
     return build_registry(
         [
             Module(name="notes", router=APIRouter(), tasks=tasks),
@@ -103,7 +103,7 @@ def _app() -> FastAPI:
     router = APIRouter(prefix="/notes")
 
     @router.get("/")
-    async def list_notes() -> list[str]:  # pyright: ignore[reportUnusedFunction] - registered by the decorator
+    async def list_notes() -> list[str]:
         return ["a note"]
 
     app = FastAPI()

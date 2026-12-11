@@ -48,7 +48,7 @@ class TestExplicitEnvironment:
         monkeypatch.delenv("ENVIRONMENT")
 
         with pytest.raises(ValidationError):
-            Settings()  # type: ignore[call-arg]  # ENVIRONMENT is missing on purpose
+            Settings()
 
     @pytest.mark.usefixtures("fresh_settings")
     def test_environment_comes_from_the_process(self) -> None:
