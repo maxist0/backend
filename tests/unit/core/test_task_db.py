@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable, Coroutine
-from typing import Any, Never
+from typing import Any, Never, Self
 
 import pytest
 from taskiq import InMemoryBroker, TaskiqDepends, TaskiqResult, TaskiqState
@@ -19,7 +19,7 @@ class _Session:
     def __init__(self) -> None:
         self.closed = False
 
-    async def __aenter__(self) -> _Session:
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:

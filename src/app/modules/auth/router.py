@@ -421,7 +421,7 @@ async def email_verify_resend(
 )
 async def enable_2fa() -> None:
     """Not implemented yet; always answers 501."""
-    raise TwoFactorNotImplementedError()
+    raise TwoFactorNotImplementedError
 
 
 @auth_router.post(
@@ -433,7 +433,7 @@ async def enable_2fa() -> None:
 )
 async def disable_2fa() -> None:
     """Not implemented yet; always answers 501."""
-    raise TwoFactorNotImplementedError()
+    raise TwoFactorNotImplementedError
 
 
 @auth_router.post(
@@ -445,7 +445,7 @@ async def disable_2fa() -> None:
 )
 async def verify_2fa() -> None:
     """Not implemented yet; always answers 501."""
-    raise TwoFactorNotImplementedError()
+    raise TwoFactorNotImplementedError
 
 
 @me_router.put(

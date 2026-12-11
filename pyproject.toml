@@ -122,7 +122,7 @@ select = [
     "E", "W", "F", "I", "B", "UP", "S", "ASYNC", "N", "D", "ANN", "RUF", "PL",
     "PT", "SIM", "T20", "ERA", "TRY", "FAST", "C4", "DTZ", "EM", "LOG", "G",
     "PTH", "RET", "ARG", "TC", "BLE", "FBT", "A", "ISC", "PIE", "PERF", "FURB",
-    "SLF", "TID", "ICN", "INP", "PGH",
+    "SLF", "TID", "ICN", "INP", "PGH", "T10", "EXE", "FLY", "RSE", "PYI",
 ]
 
 ignore = [

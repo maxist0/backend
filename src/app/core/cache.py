@@ -103,7 +103,7 @@ async def close_cache() -> None:
 
 
 def cached[**P, R](
-    ttl: int | float | str | Callable[..., Any], key: str
+    ttl: float | str | Callable[..., Any], key: str
 ) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
     """Cache the return value of an async function in Redis.
 

@@ -108,7 +108,7 @@ async def _find_user(db: AsyncSession, username: str, password: str) -> User:
         await equalize_password_timing(password)
         LOGIN_FAILURES.labels(reason="unknown_user").inc()
         logger.warning("auth.login_attempt_unknown_user")
-        raise InvalidCredentialsError()
+        raise InvalidCredentialsError
     return user
 
 
@@ -140,7 +140,7 @@ async def _refuse_inactive(user_id: uuid.UUID, password: str) -> NoReturn:
     await equalize_password_timing(password)
     LOGIN_FAILURES.labels(reason="inactive").inc()
     logger.warning("auth.login_attempt_inactive_account", user_id=str(user_id))
-    raise InvalidCredentialsError()
+    raise InvalidCredentialsError
 
 
 async def _check_password_admitted(
@@ -170,7 +170,7 @@ async def _check_password(
     lock = await crud.get_lock_state(db, user_id)
     if lock is None:
         LOGIN_FAILURES.labels(reason="unknown_user").inc()
-        raise InvalidCredentialsError()
+        raise InvalidCredentialsError
     if lock_is_active(lock.is_locked, lock.locked_until):
         await _record_locked_login(db, user_id, lock.locked_until, request)
         return None
@@ -215,7 +215,7 @@ async def _refuse_wrong_password(
     await _record_failure(
         db, user_id, failure, request, actor=ActorType.ANONYMOUS, context="login"
     )
-    raise InvalidCredentialsError()
+    raise InvalidCredentialsError
 
 
 async def _record_login(
@@ -235,7 +235,7 @@ async def _record_login(
             )
         else:
             await _record_outdated_password_login(db, user.id, request)
-        raise InvalidCredentialsError()
+        raise InvalidCredentialsError
     # Not marked dirty, so a later flush cannot write these values again.
     set_committed_value(user, "failed_login_attempts", 0)
     set_committed_value(user, "is_locked", False)
@@ -323,7 +323,7 @@ async def _record_locked_login(
 async def _refuse_locked_login() -> NoReturn:
     """Refuse a locked account like a wrong password, without running Argon2."""
     await wait_like_password_verify()
-    raise InvalidCredentialsError()
+    raise InvalidCredentialsError
 
 
 async def _record_outdated_password_login(
@@ -405,7 +405,7 @@ async def confirm_password(
     if lock is None or lock_is_active(lock.is_locked, lock.locked_until):
         await _audit_locked_confirmation(db, user_id, request)
         await wait_like_password_verify()
-        raise WrongPasswordError()
+        raise WrongPasswordError
 
     stored = await _verified_password(db, user_id, password)
     if stored is None:
@@ -416,12 +416,12 @@ async def confirm_password(
     ):
         # Before any write: the refusal keeps no idempotency key.
         logger.info("auth.password_change_unchanged", user_id=str(user_id))
-        raise PasswordUnchangedError()
+        raise PasswordUnchangedError
 
     # A lock committed by a parallel wrong guess meanwhile still wins.
     if not await crud.reset_failed_logins(db, user_id):
         await _audit_locked_confirmation(db, user_id, request)
-        raise WrongPasswordError()
+        raise WrongPasswordError
     # Releases the user row lock before the caller hashes or locks email_tokens.
     await db.commit()
     return stored.changed_at
@@ -465,4 +465,4 @@ async def _refuse_wrong_confirmation(
         actor=ActorType.USER,
         context="password_confirmation",
     )
-    raise WrongPasswordError()
+    raise WrongPasswordError

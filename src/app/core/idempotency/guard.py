@@ -101,12 +101,12 @@ def parse_key(values: Sequence[str]) -> str | None:
     if not values:
         return None
     if len(values) > 1:
-        raise IdempotencyKeyInvalidError()
+        raise IdempotencyKeyInvalidError
     value = values[0]
     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':  # noqa: PLR2004 - the two quotes
         value = value[1:-1]
     if not _KEY.fullmatch(value):
-        raise IdempotencyKeyInvalidError()
+        raise IdempotencyKeyInvalidError
     return value
 
 
@@ -212,7 +212,7 @@ async def _claim(
         # Also undoes the SET LOCAL.
         await db.rollback()
         REQUESTS.labels(outcome="in_use").inc()
-        raise IdempotencyKeyInUseError() from None
+        raise IdempotencyKeyInUseError from None
     await db.execute(_RESET_LOCK_TIMEOUT)
     return row_id
 
@@ -237,11 +237,11 @@ async def _answer_existing(
     if row is None:
         # Deleted since the insert saw it (cleanup, or a 429 of the first).
         REQUESTS.labels(outcome="in_use").inc()
-        raise IdempotencyKeyInUseError()
+        raise IdempotencyKeyInUseError
     stored_fingerprint, status, headers, body, is_recent = row
     if not hmac.compare_digest(stored_fingerprint, fingerprint):
         REQUESTS.labels(outcome="reused").inc()
-        raise IdempotencyKeyReusedError()
+        raise IdempotencyKeyReusedError
     if status is not None and headers is not None and body is not None:
         REQUESTS.labels(outcome="replayed").inc()
         logger.info("idempotency.replayed", status=status)
@@ -252,10 +252,10 @@ async def _answer_existing(
         raise IdempotentReplayError(response)
     if is_recent:
         REQUESTS.labels(outcome="in_use").inc()
-        raise IdempotencyKeyInUseError()
+        raise IdempotencyKeyInUseError
     REQUESTS.labels(outcome="outcome_unknown").inc()
     logger.warning("idempotency.outcome_unknown")
-    raise IdempotencyOutcomeUnknownError()
+    raise IdempotencyOutcomeUnknownError
 
 
 async def _store(

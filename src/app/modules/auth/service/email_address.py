@@ -67,7 +67,7 @@ async def verify_email(
     user = await users_crud.get_user_by_id(db, user_id)
     if user is None:
         await db.rollback()
-        raise TokenInvalidError()
+        raise TokenInvalidError
     if not user.is_active or user.is_admin_locked():
         # Closed, not redeemed: `token_used` on a retry would reveal the block.
         await db.rollback()
@@ -76,12 +76,12 @@ async def verify_email(
         logger.warning(
             "auth.email_token_refused", user_id=str(user_id), reason="account_blocked"
         )
-        raise TokenInvalidError()
+        raise TokenInvalidError
 
     if purpose is EmailTokenPurpose.CHANGE_EMAIL:
         if not consumed.new_email:
             await db.rollback()
-            raise TokenInvalidError()
+            raise TokenInvalidError
         await _apply_email_change(
             db, user, consumed.token_id, consumed.new_email, request
         )
@@ -109,7 +109,7 @@ async def _apply_email_change(
     existing = await users_crud.get_user_by_email(db, new_email)
     if existing is not None and existing.id != user.id:
         await db.rollback()
-        raise EmailTakenError()
+        raise EmailTakenError
 
     # email_tokens before users (lock order).
     await crud.invalidate_tokens_for_user_purpose(
@@ -128,7 +128,7 @@ async def _apply_email_change(
             raise
         # Constraint name only: the error text contains the email.
         logger.info("auth.email_change_conflict", constraint=constraint)
-        raise EmailTakenError() from None
+        raise EmailTakenError from None
     await audit(db, AuditEventType.EMAIL_CHANGED, user.id, request)
     await publish(db, EMAIL_CHANGE_COMPLETED, token_id=str(token_id))
     await db.commit()
@@ -147,7 +147,7 @@ async def resend_verification_email(
         RateLimitedError: More than 3 mails in an hour to this address.
     """
     if user.is_email_verified:
-        raise EmailAlreadyVerifiedError()
+        raise EmailAlreadyVerifiedError
     # Per recipient as well as per user: an address freed by an email
     # change and registered again must not get a fresh allowance.
     await hit("auth.email_verify_resend.email", "3/hour", key=user.email)
@@ -190,12 +190,12 @@ async def request_email_change(
     user_id = user.id
     seen = await confirm_password(db, user_id, current_password, request)
     if new_email == user.email:
-        raise EmailUnchangedError()
+        raise EmailUnchangedError
     # Per recipient against mail bombing; before the lookup, so a 429 does
     # not tell whether the address is registered.
     await hit("auth.email_change.new_email", "3/hour", key=new_email)
     if await users_crud.get_user_by_email(db, new_email) is not None:
-        raise EmailTakenError()
+        raise EmailTakenError
 
     token_id = await open_email_token(
         db,
@@ -221,7 +221,7 @@ async def request_email_change(
         )
         await db.commit()
         logger.warning("auth.email_change_credentials_changed", user_id=str(user_id))
-        raise WrongPasswordError()
+        raise WrongPasswordError
     await audit(
         db,
         AuditEventType.EMAIL_VERIFICATION_SENT,

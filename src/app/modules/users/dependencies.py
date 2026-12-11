@@ -154,7 +154,7 @@ async def get_current_user(
     """
     # The 401 checks ran in the dependency above; only the 403 is left.
     if user.password_change_required:
-        raise PasswordChangeRequiredError()
+        raise PasswordChangeRequiredError
     return user
 
 

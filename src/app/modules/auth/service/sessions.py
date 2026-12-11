@@ -159,7 +159,7 @@ async def refresh_session(
 
     owner = await crud.get_session_owner(db, token_hash_val)
     if owner is None:
-        raise InvalidRefreshTokenError()
+        raise InvalidRefreshTokenError
     # Only a live token is counted: a rotated one must always reach the reuse
     # check. Before the user lock, so a refused refresh changes nothing.
     if owner.live:
@@ -188,7 +188,7 @@ async def refresh_session(
             )
         # Before the refusal, which would roll the revocation back.
         await db.commit()
-        raise InvalidRefreshTokenError()
+        raise InvalidRefreshTokenError
 
     successor_id = uuid.uuid7()
     family_expires_at = await crud.rotate_session(db, token_hash_val, successor_id)
@@ -200,7 +200,7 @@ async def refresh_session(
             if sess is not None and sess.revoke_reason in _REPLACED_REASONS:
                 await _revoke_reused_family(db, sess, request)
             await db.rollback()  # end the transaction: releases the user lock
-            raise InvalidRefreshTokenError()
+            raise InvalidRefreshTokenError
 
     # Commits the old and the new session together.
     tokens = await create_session_tokens(
@@ -309,12 +309,12 @@ async def logout_session(
     token_hash_val = hash_token(raw_token)
     owner = await crud.get_session_owner(db, token_hash_val)
     if owner is None:
-        raise SessionNotFoundError()
+        raise SessionNotFoundError
     await crud.lock_user(db, owner.user_id)
     sess = await crud.get_session_by_token_hash(db, token_hash_val)
     if sess is None:
         await db.rollback()
-        raise SessionNotFoundError()
+        raise SessionNotFoundError
     if sess.is_revoked:
         if sess.revoke_reason in _REPLACED_REASONS:
             await _revoke_reused_family(db, sess, request)

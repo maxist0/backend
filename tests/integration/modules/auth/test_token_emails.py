@@ -113,7 +113,7 @@ class TestRedisHoldsNothingPersonal:
         class _TimingOutMailer:
             async def send_message(self, message: MessageSchema) -> None:
                 attempted.append(CapturedEmail.from_message(message))
-                raise TimeoutError()
+                raise TimeoutError
 
         mailer = _TimingOutMailer()
         monkeypatch.setattr("app.core.mail.get_mailer", lambda: mailer)

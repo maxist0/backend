@@ -132,7 +132,7 @@ async def reset_password(
         await equalize_password_timing(new_password)
     elif await verify_password(new_password, stored.password_hash):
         logger.info("auth.password_reset_unchanged", user_id=str(state.user_id))
-        raise PasswordUnchangedError()
+        raise PasswordUnchangedError
 
     consumed = await crud.consume_email_token(
         db, token_hash, EmailTokenPurpose.RESET_PASSWORD
@@ -156,7 +156,7 @@ async def reset_password(
         logger.warning(
             "auth.email_token_refused", user_id=str(user_id), reason="account_blocked"
         )
-        raise TokenInvalidError()
+        raise TokenInvalidError
     revoked = await crud.revoke_user_sessions(db, user_id, reason="password_reset")
     await crud.mark_password_changed(db, user_id)
     await crud.update_password_hash(db, user_id, new_hash)
@@ -230,7 +230,7 @@ async def change_password(
         )
         await db.commit()
         logger.warning("auth.password_change_credentials_changed", user_id=str(user_id))
-        raise WrongPasswordError()
+        raise WrongPasswordError
     await crud.update_password_hash(db, user_id, new_hash)
     await audit(
         db,
