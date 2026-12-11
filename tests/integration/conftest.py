@@ -40,7 +40,8 @@ from taskiq import InMemoryBroker
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
 
-from app.core.config import Settings, get_settings
+from app.cli.db import bootstrap
+from app.core.config import DatabaseRole, Settings, get_settings
 from app.core.logging import setup_logging
 from app.core.tasks import add_task_db_hooks
 from app.main import create_app
@@ -48,10 +49,11 @@ from tests.helpers import (
     BACKEND_DIR,
     POSTGRES_IMAGE,
     REDIS_IMAGE,
-    ROLES_SQL,
     CapturedEmails,
     CapturingMailer,
     Db,
+    container_database,
+    container_database_settings,
     new_test_client,
     with_relay,
 )
@@ -67,29 +69,19 @@ def postgres_container() -> Iterator[PostgresContainer]:
     with PostgresContainer(POSTGRES_IMAGE, driver="psycopg").with_name(
         "testing-postgres"
     ) as container:
-        # The script the dev container runs on its first start, as the
-        # container's superuser.
-        # Through the driver without parameters, like psql: psycopg would read
-        # the script's `%I` (format()) as a placeholder otherwise.
-        superuser = create_engine(container.get_connection_url())
-        connection = superuser.raw_connection()
+        # What `python -m app.cli db bootstrap` does in dev and production.
+        superuser_url = make_url(container.get_connection_url())
+        bootstrap(superuser_url, container_database_settings(container))
+        # Tests only: the `db` helper (as the owner) watches the app's backends
+        # wait for locks in pg_stat_activity, whose wait columns are hidden
+        # from other roles without this monitoring role.
+        superuser = create_engine(superuser_url)
         try:
-            connection.cursor().execute(ROLES_SQL.read_text(encoding="utf-8"))
-            # Tests only: the `db` helper (as the owner) watches the app's
-            # backends wait for locks in pg_stat_activity, whose wait columns
-            # are hidden from other roles without this monitoring role.
-            connection.cursor().execute("GRANT pg_read_all_stats TO app_owner")
-            connection.commit()
+            with superuser.begin() as conn:
+                conn.execute(text("GRANT pg_read_all_stats TO app_owner"))
         finally:
-            connection.close()
             superuser.dispose()
         yield container
-
-
-def role_url(container: PostgresContainer, role: str) -> str:
-    """The container's database URL for one of the application roles."""
-    url = make_url(container.get_connection_url()).set(username=role, password=role)
-    return url.render_as_string(hide_password=False)
 
 
 @pytest.fixture(scope="session")
@@ -112,8 +104,8 @@ def test_environment(
     redis_port = redis_container.get_exposed_port(6379)
     with pytest.MonkeyPatch.context() as mp:
         # Like a deployment: the app without DDL rights, Alembic as the owner.
-        mp.setenv("DATABASE_URL", role_url(postgres_container, "app_rw"))
-        mp.setenv("MIGRATION_DATABASE_URL", role_url(postgres_container, "app_owner"))
+        for name, value in container_database(postgres_container).items():
+            mp.setenv(name, value)
         mp.setenv("CACHE_HOST", "localhost")
         mp.setenv("CACHE_PORT", str(redis_port))
         mp.setenv("CACHE_DB", "0")
@@ -134,9 +126,7 @@ def sync_engine(test_environment: Settings) -> Iterator[Engine]:
     prepares; the app's role may not. It never shares connections with the
     app's async engine, which lives on the TestClient's event loop.
     """
-    owner = make_url(test_environment.DATABASE_URL).set(
-        username="app_owner", password="app_owner"
-    )
+    owner = test_environment.database_url(DatabaseRole.OWNER)
     engine = create_engine(owner, pool_pre_ping=True)
     try:
         yield engine
@@ -159,7 +149,7 @@ def superuser_engine(postgres_container: PostgresContainer) -> Iterator[Engine]:
 @pytest.fixture(scope="session")
 def rw_engine(test_environment: Settings) -> Iterator[Engine]:
     """A sync engine as the application role, for tests of its privileges."""
-    engine = create_engine(test_environment.DATABASE_URL)
+    engine = create_engine(test_environment.database_url())
     try:
         yield engine
     finally:
@@ -179,7 +169,7 @@ def migrated_db(sync_engine: Engine) -> str:
     # `upgrade` needs only the script location from the ini.
     cfg = Config()
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    # alembic/env.py reads MIGRATION_DATABASE_URL from the environment.
+    # alembic/env.py reads DB_* and DB_OWNER_PASSWORD from the environment.
     command.upgrade(cfg, "head")
 
     # Like a process start: code tested outside a lifespan logs through the

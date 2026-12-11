@@ -1,7 +1,6 @@
 """The app's database layer on PostgreSQL: session factory and constraint names."""
 
 import asyncio
-import os
 import uuid
 
 import pytest
@@ -26,7 +25,9 @@ class TestPsycopgConstraintNames:
         """The register conflict mapping relies on these names (async psycopg)."""
 
         async def _duplicate_email() -> IntegrityError:
-            engine = create_async_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
+            engine = create_async_engine(
+                get_settings().database_url(), poolclass=NullPool
+            )
             try:
                 async with AsyncSession(engine) as session:
                     session.add(User(username="first_user", email="dup@example.com"))

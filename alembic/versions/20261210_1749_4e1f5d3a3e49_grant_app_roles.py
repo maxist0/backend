@@ -1,8 +1,8 @@
 """grant the application roles access to the owner's tables
 
 The roles `app_owner`, `app_rw` and `app_ro` come from
-`dev/postgres-init/10-roles.sql` (a deployment creates them the same way);
-this revision fails with "role ... does not exist" without them. Alembic
+`python -m app.cli db bootstrap`; this revision fails with "role ... does not
+exist" without them. Alembic
 connects as the owner, so every table belongs to it. Default privileges make
 each table a later revision creates readable and writable for `app_rw` and
 readable for `app_ro`, without a GRANT in every revision; the grants below

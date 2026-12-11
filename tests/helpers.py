@@ -30,18 +30,23 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_mail import MessageSchema
 from httpx2 import Response
-from sqlalchemy import Engine, RowMapping, Table, text
+from sqlalchemy import Engine, RowMapping, Table, make_url, text
 from starlette.types import ASGIApp, Receive, Scope, Send
 from taskiq import AsyncTaskiqDecoratedTask, AsyncTaskiqTask, BrokerMessage
+from testcontainers.community.postgres import PostgresContainer
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core import Base, Module
-from app.core.config import Settings, get_settings
+from app.core.config import (
+    DB_PASSWORD_VARIABLES,
+    DatabaseRole,
+    DatabaseSettings,
+    Settings,
+    get_settings,
+)
 from app.core.outbox import relay_pending
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-# The application roles, created like in the dev container (database.md#roles).
-ROLES_SQL = BACKEND_DIR / "dev" / "postgres-init" / "10-roles.sql"
 
 # Same pins as compose.dev.yaml (tests/unit/core/test_dev_compose_parity.py
 # fails when they drift): same major as production.
@@ -53,6 +58,28 @@ REDIS_IMAGE = (
     "redis:7.4.12-alpine3.22"
     "@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
 )
+
+
+def container_database(container: PostgresContainer) -> dict[str, str]:
+    """The `DB_*` variables of the container.
+
+    The passwords are not the public defaults: the variables stay set for the
+    whole session, and settings built for "prod" in a unit test must pass the
+    startup guard.
+    """
+    url = make_url(container.get_connection_url())
+    return {
+        "DB_HOST": str(url.host),
+        "DB_PORT": str(url.port),
+        "DB_NAME": str(url.database),
+        **{DB_PASSWORD_VARIABLES[role]: f"{role.value}-pw" for role in DatabaseRole},
+    }
+
+
+def container_database_settings(container: PostgresContainer) -> DatabaseSettings:
+    """`DatabaseSettings` of the container only, without the process environment."""
+    return DatabaseSettings.model_validate(container_database(container))
+
 
 PASSWORD = "Password123!"
 NEW_PASSWORD = "NewPassword456!"

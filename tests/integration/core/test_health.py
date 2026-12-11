@@ -1,6 +1,5 @@
 """`/health/ready` and `/health/startup` against the real Postgres and Redis."""
 
-import os
 from collections.abc import Iterator
 
 import pytest
@@ -9,7 +8,7 @@ from alembic.script import ScriptDirectory
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy.engine import make_url
+from pydantic import SecretStr
 
 from app.core.config import get_settings
 from app.core.database import build_engine
@@ -59,10 +58,7 @@ def test_not_ready_when_redis_is_unreachable(client: TestClient) -> None:
 def test_not_ready_when_the_database_refuses(client: TestClient) -> None:
     """A wrong password on the real server: fails fast, like an outage."""
     real = app_of(client).state.engine
-    wrong = make_url(os.environ["DATABASE_URL"]).set(password="wrong")
-    settings = get_settings().model_copy(
-        update={"DATABASE_URL": wrong.render_as_string(hide_password=False)}
-    )
+    settings = get_settings().model_copy(update={"DB_APP_PASSWORD": SecretStr("wrong")})
     broken = build_engine(settings)
     app_of(client).state.engine = broken
     try:

@@ -1,6 +1,6 @@
 """The application role `app_rw`: data access only, bounded statements.
 
-The roles come from `dev/postgres-init/10-roles.sql`, the grants from the
+The roles come from `python -m app.cli db bootstrap`, the grants from the
 revision `grant_app_roles` (documentation/database.md#roles).
 """
 

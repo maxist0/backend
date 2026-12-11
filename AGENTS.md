@@ -27,7 +27,7 @@ A **module boilerplate** on FastAPI: async SQLAlchemy 2 on PostgreSQL 18, Redis 
 ```bash
 uv python install 3.14 && uv sync          # install (creates .venv with dev group)
 docker compose -f compose.dev.yaml up -d --wait   # local Postgres and Redis
-uv run alembic upgrade head                 # migrate local DB as the owner (MIGRATION_DATABASE_URL; .env.local with ENVIRONMENT=dev)
+uv run python -m app.cli --env dev db setup # roles, database, migrations (URLs from .env.local); later: db migrate, db check
 uv run python run.py dev                    # API on :8000 + taskiq worker + scheduler, reads .env.local
 uv run ruff check src tests run.py alembic   # lint (ruff pinned in the lint group)
 uv run ruff format src tests run.py alembic  # format; explicit paths, ruff would also format Markdown code blocks

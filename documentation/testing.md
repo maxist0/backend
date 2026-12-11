@@ -33,14 +33,14 @@ uv run pytest tests/integration -k "refresh" -x
 `tests/conftest.py` runs before the first `app` import:
 
 - It sets `ENVIRONMENT=unittest` and `ADMIN_ENABLED=true`. `unittest` never reads `.env.local`.
-- It points `DATABASE_URL`, `CACHE_HOST`/`CACHE_PORT` and the `TASKIQ_*_URL` values at a closed port (`127.0.0.1:1`), so nothing imported early can reach your own Postgres or Redis. Unit tests keep these addresses for the whole run.
+- It points `DB_HOST`/`DB_PORT`, `CACHE_HOST`/`CACHE_PORT` and the `TASKIQ_*_URL` values at a closed port (`127.0.0.1:1`), so nothing imported early can reach your own Postgres or Redis. Unit tests keep these addresses for the whole run.
 
 The integration fixtures start the containers once per session and wire the real addresses:
 
 | Fixture | Scope | What it does |
 |---|---|---|
-| `postgres_container`, `redis_container` | session | Testcontainers with the images pinned in `tests/helpers.py` (the same as `compose.dev.yaml`; `test_dev_compose_parity.py` fails when they drift), named `testing-postgres` and `testing-redis`; only one integration run at a time. The Postgres container runs `dev/postgres-init/10-roles.sql`, like the dev container |
-| `test_environment` | session, autouse | points the settings at the containers (`DATABASE_URL` as `app_rw`, `MIGRATION_DATABASE_URL` as `app_owner`), clears the settings cache. The app under test therefore has the deployment's rights, and a missing grant fails a test |
+| `postgres_container`, `redis_container` | session | Testcontainers with the images pinned in `tests/helpers.py` (the same as `compose.dev.yaml`; `test_dev_compose_parity.py` fails when they drift), named `testing-postgres` and `testing-redis`; only one integration run at a time. The Postgres container gets its roles from `bootstrap` (`app.cli.db`), the function behind `python -m app.cli db bootstrap`, with the password `<role>-pw` (`container_database_settings` in `tests/helpers.py`) |
+| `test_environment` | session, autouse | points the settings at the containers (`DB_HOST`, `DB_PORT`, `DB_NAME` and the three role passwords from `container_database` in `tests/helpers.py`), clears the settings cache. The app under test therefore has the deployment's rights, and a missing grant fails a test |
 | `sync_engine`, `migrated_db` | session | schema from **Alembic** as the owner (`upgrade head`, no `create_all`), as a deployment creates it. `sync_engine` and the `db` helper connect as the owner, so a test may prepare any row and `clean_db` may truncate |
 | `rw_engine`, `superuser_engine` | session | the application role (tests of its rights) and the container's superuser (creating a scratch database) |
 | `clean_db`, `flush_redis` | function, autouse | `TRUNCATE` of every application table and `FLUSHALL`, **before** each test; the `FLUSHALL` also resets every rate-limit count, so the limits stay on in the suite |

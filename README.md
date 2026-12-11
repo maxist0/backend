@@ -69,7 +69,7 @@ uv sync
 docker compose -f compose.dev.yaml up -d --wait
 ```
 
-`compose.dev.yaml` starts Postgres 18 and Redis 7 on `127.0.0.1:5432` and `127.0.0.1:6379`, with the public development credentials that match the defaults in `Settings`. On its first start it creates the database roles `app_owner` (migrations), `app_rw` (the application) and `app_ro` ([database.md → Roles](documentation/database.md#roles)); a volume from before 2026-12-10 lacks them, so delete it once with `down -v`. Never use it outside a developer machine. If a port is taken, set `DEV_POSTGRES_PORT` or `DEV_REDIS_PORT` for the command and change `DATABASE_URL`, `CACHE_PORT` and the `TASKIQ_*_URL` values in `.env.local`. Stop with `docker compose -f compose.dev.yaml down`; add `-v` to delete the data.
+`compose.dev.yaml` starts Postgres 18 and Redis 7 on `127.0.0.1:5432` and `127.0.0.1:6379`, with the public development credentials that match the defaults in `Settings`. Postgres starts with its superuser `postgres` only; step 4 creates the database roles `app_owner` (migrations), `app_rw` (the application) and `app_ro` ([database.md → Roles](documentation/database.md#roles)). Never use it outside a developer machine. If a port is taken, set `DEV_POSTGRES_PORT` or `DEV_REDIS_PORT` for the command and change `DB_PORT`, `CACHE_PORT` and the `TASKIQ_*_URL` values in `.env.local`. Stop with `docker compose -f compose.dev.yaml down`; add `-v` to delete the data.
 
 ### 3. Configure
 
@@ -79,20 +79,20 @@ Copy the template:
 cp .env .env.local          # PowerShell: Copy-Item .env .env.local
 ```
 
-`.env` is the tracked reference of every variable. Each active line holds the default from `Settings`, which matches `compose.dev.yaml`. Commented out are `ENVIRONMENT` (process environment only), `APP_VERSION` (the installed package version), the secrets and the settings that are unset by default (Redis password, mail account). An unedited copy therefore changes nothing for `run.py dev`, and it gives Alembic the `MIGRATION_DATABASE_URL` it needs: Alembic builds no `Settings` and connects as the schema owner. `tests/unit/core/test_env_template.py` proves both.
+`.env` is the tracked reference of every variable. Each active line holds the default from `Settings`, which matches `compose.dev.yaml`. Commented out are `ENVIRONMENT` (process environment only), `APP_VERSION` (the installed package version), the secrets and the settings that are unset by default (Redis password, mail account). An unedited copy therefore changes nothing for `run.py dev`, and the `db` commands of the CLI find the database and the three role passwords in it. `tests/unit/core/test_env_template.py` proves both.
 
-`.env.local` is git-ignored and read only when `ENVIRONMENT=dev` (`python run.py dev`, or `ENVIRONMENT=dev` for Alembic). Change the values you need there. A real environment variable always wins over `.env.local`. Every other environment expects variables injected by the runtime (Docker, Swarm, CI).
+`.env.local` is git-ignored and read only when `ENVIRONMENT=dev` (`python run.py dev`, `python -m app.cli --env dev`, or `ENVIRONMENT=dev` for Alembic). Change the values you need there. A real environment variable always wins over `.env.local`. Every other environment expects variables injected by the runtime (Docker, Swarm, CI).
 
-### 4. Migrate and run
+### 4. Set up the database and run
 
 ```bash
-ENVIRONMENT=dev uv run alembic upgrade head      # PowerShell: $env:ENVIRONMENT = "dev"; uv run alembic upgrade head
-uv run python run.py dev
+uv run python -m app.cli --env dev db setup      # asks for the superuser's password: postgres
+uv run python run.py dev                         # after new revisions: db migrate first
 ```
 
-Without `ENVIRONMENT=dev`, Alembic ignores `.env.local` and stops with "MIGRATION_DATABASE_URL and DATABASE_URL are not set" unless you export one of them.
+`db setup` connects as the superuser `postgres` (`--superuser` names another; `PGPASSWORD` skips the prompt), creates the roles `app_owner`, `app_rw` and `app_ro` with the passwords `DB_OWNER_PASSWORD`, `DB_APP_PASSWORD` and `DB_READONLY_PASSWORD`, then migrates to the head. It can run again; `db check` compares the database with what it set up ([database.md → The db commands](documentation/database.md#the-db-commands)).
 
-**Database created before 2026-11-22?** The migrations were replaced by one baseline revision on that day, so an older local database is stamped with a revision that no longer exists, and Alembic stops with "Can't locate revision". Delete it with `docker compose -f compose.dev.yaml down -v` (a natively installed PostgreSQL: `DROP DATABASE` and `CREATE DATABASE`), start it again and migrate ([database.md → Revisions](documentation/database.md#revisions)). Do not `alembic stamp` it onto the baseline: its schema is not the baseline's.
+**Database created before 2026-12-11?** It got its roles from the removed `dev/postgres-init` script, with the same passwords; `db setup` adopts them. Replace the old `DATABASE_URL` and `MIGRATION_DATABASE_URL` lines of your `.env.local` with the `DB_*` lines of the template. A database stamped with a revision that no longer exists ("Can't locate revision") must be deleted: `docker compose -f compose.dev.yaml down -v` (a natively installed PostgreSQL: `DROP DATABASE`), start it again and run `db setup` ([database.md → Revisions](documentation/database.md#revisions)). Do not `alembic stamp` it onto the baseline: its schema is not the baseline's.
 
 `run.py dev` sets `ENVIRONMENT=dev` and starts three processes:
 
@@ -133,7 +133,9 @@ backend/
 │   ├── main.py                # create_app(): middleware, routers of MODULES, lifespan
 │   ├── worker.py              # taskiq worker and scheduler root (python -m app.worker)
 │   ├── relay.py               # outbox relay and audit sealer process (python -m app.relay)
-│   ├── cli.py                 # operator commands (python -m app.cli audit verify)
+│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit ...
+│   │   ├── db.py              # db bootstrap|migrate|check|setup (roles, database, schema)
+│   │   └── audit.py           # audit verify
 │   ├── core/                  # infrastructure; public facade in __init__.py (__all__)
 │   │   ├── config.py          # Settings, get_settings, SettingsDep, startup guard
 │   │   ├── database.py        # engine, session factory, DbSession, Base, utcnow
@@ -244,8 +246,14 @@ Every setting is an environment variable read by `Settings` (`src/app/core/confi
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DATABASE_URL` | `postgresql+psycopg://app_rw:app_rw@localhost:5432/api` | The application role `app_rw` (no DDL, [Roles](documentation/database.md#roles)). `postgresql://` and `postgres://` are rewritten to `postgresql+psycopg://`; any other driver, `+asyncpg` included, is refused |
-| `MIGRATION_DATABASE_URL` | unset (template: `app_owner` on the dev database) | Read by Alembic only, not by `Settings`: the schema owner that runs the migrations. Unset, Alembic uses `DATABASE_URL` |
+| `DB_HOST` | `localhost` | PostgreSQL host; the URLs are built in code with the driver `postgresql+psycopg` and the fixed role names ([Roles](documentation/database.md#roles)) |
+| `DB_PORT` | `5432` | 1..65535 |
+| `DB_NAME` | `api` | The application's database; `db bootstrap` creates it when it is missing |
+| `DB_APP_PASSWORD` | `app_rw` | Secret. The password of `app_rw` (API, worker, relay; no DDL). Outside `dev`/`unittest` the startup guard refuses the default |
+| `DB_OWNER_PASSWORD` | `app_owner` | Secret. The password of the schema owner `app_owner`: give it to the migrate job and `db bootstrap` only |
+| `DB_READONLY_PASSWORD` | `app_ro` | Secret. The password of `app_ro` (read-only tools); `db bootstrap` sets it, `db check` logs in with it |
+
+`db bootstrap` refuses the three default passwords outside `dev` and `unittest`. The superuser it runs as is never configured: `--superuser` (default `postgres`), with the password from `PGPASSWORD`, `~/.pgpass` or a prompt.
 | `DB_CONNECT_TIMEOUT` | `10` | Seconds to open one connection; `>= 2` |
 | `DB_POOL_SIZE` | `10` | Connections kept per process |
 | `DB_MAX_OVERFLOW` | `20` | Extra connections per process under load |
@@ -381,7 +389,7 @@ docker stack deploy -c deployment/docker/api/docker-compose.yml --with-registry-
 docker stack rm prod
 ```
 
-Export `JWT_SECRET_KEY` in the shell that runs `docker stack deploy`; `docker stack deploy` does not read `.env`. The compose file fails the deploy when the value is missing. Set `DB_PASSWORD` and `REDIS_PASSWORD` the same way. The stack sets `ADMIN_ENABLED=false`. These commands are untested in this documentation pass: agents never deploy.
+Export `JWT_SECRET_KEY` in the shell that runs `docker stack deploy`; `docker stack deploy` does not read `.env`. The compose file fails the deploy when the value is missing. Set `DB_PASSWORD` (the Postgres container's superuser), `DB_APP_PASSWORD`, `DB_OWNER_PASSWORD` and `REDIS_PASSWORD` the same way; the stack does not run `db bootstrap` yet (deploy round). The stack sets `ADMIN_ENABLED=false`. These commands are untested in this documentation pass: agents never deploy.
 
 ## Documentation
 
@@ -420,7 +428,7 @@ The numbers are stable: other documents and ADRs refer to them. Closed issues st
 - ~~8~~ The refresh cookie is `__Secure-refresh_token` with `Secure` outside `dev`/`unittest`, `SameSite=Strict` and a `Max-Age`; the deletion sends the same name and attributes.
 - ~~9~~ The coverage threshold exists once: `fail_under` in `[tool.coverage.report]`. `addopts` sets no `--cov-fail-under`.
 - ~~10~~ No unused settings remain, and the `MAIL_*` values are `Settings` fields (`config.py`). `REDIS_URL`, `BCRYPT_ROUNDS`, `CACHE_KEY_PREFIX`, `ROUTE_CACHE_*`, `DEBUG` and `OTLP_*` are gone.
-- ~~11~~ `alembic/env.py` never overrides an injected `DATABASE_URL`. With `ENVIRONMENT=dev` it fills a missing one from `.env.local`; the owner kept that convenience (2026-11-22). The log line `Using … (MIGRATION_DATABASE_URL|DATABASE_URL from environment|.env.local|secret)` names the variable and its source, so a shell with a global `ENVIRONMENT=dev` cannot silently migrate the wrong database.
+- ~~11~~ `alembic/env.py` never overrides an injected `DB_*` variable. With `ENVIRONMENT=dev` it fills a missing one from `.env.local`; the owner kept that convenience (2026-11-22). The log line `Using postgresql+psycopg://app_owner:***@host:port/db` names the target, so a shell with a global `ENVIRONMENT=dev` cannot silently migrate the wrong database.
 - ~~12~~ The `Dockerfile` healthcheck targets `/health`, which works with `METRICS_ENABLED=false`.
 - ~~13~~ `ruff format --check` passes.
 - ~~14~~ Not reproducible: the virtualenv runs Python 3.14.

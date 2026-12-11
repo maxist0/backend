@@ -101,7 +101,7 @@ router → service → crud → models
 
 ## Migrations
 
-Alembic uses an async `env.py` that reads `DATABASE_URL` only and builds no application settings, so a migration job needs no application secrets. Details: [database.md](database.md).
+Alembic uses an async `env.py` that reads the `DB_*` variables only (as the owner `app_owner`) and builds no application settings, so a migration job needs no application secrets. Details: [database.md](database.md).
 
 ## Related pages
 

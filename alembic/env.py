@@ -1,10 +1,10 @@
 """Alembic environment for async migrations.
 
-The database URL is `MIGRATION_DATABASE_URL` (the schema owner `app_owner`),
-else `DATABASE_URL`; each from the environment variable, then `.env.local`
-(with `ENVIRONMENT=dev` only), then the Docker secret in `/run/secrets`
-(`migration_database_url` in app.core.config). The application settings are
-not built here, so a migration job needs no application secrets.
+It connects as the schema owner `app_owner`: `DB_HOST`, `DB_PORT`, `DB_NAME`
+and `DB_OWNER_PASSWORD`, each from the environment variable, then
+`.env.local` (with `ENVIRONMENT=dev` only), then the Docker secret in
+`/run/secrets` (`database_settings` in app.core.config). The application
+settings are not built here, so a migration job needs no application secrets.
 
 A run holds the advisory lock `MIGRATION_LOCK_KEY` (app.core.database) from
 start to end, so a second `migrate` started in parallel waits and then finds
@@ -13,12 +13,9 @@ nothing to do.
 Run autogenerate:
     ENVIRONMENT=dev alembic revision --autogenerate -m "description"
 
-Apply migrations:
+Apply migrations (or `python -m app.cli --env dev db migrate`):
     ENVIRONMENT=dev alembic upgrade head
-    DATABASE_URL=postgresql+psycopg://... alembic upgrade head
-
-The URL is normalised like the application's (`postgresql://` and
-`postgres://` become `postgresql+psycopg://`; other drivers are refused).
+    DB_HOST=... DB_OWNER_PASSWORD=... alembic upgrade head
 
 Each revision runs in its own transaction, and a lock wait gives up after
 `MIGRATION_LOCK_TIMEOUT`: a revision's ACCESS EXCLUSIVE locks are held
@@ -36,8 +33,9 @@ import sys
 from logging.config import fileConfig
 
 from alembic import context
+from pydantic import ValidationError
 from sqlalchemy import pool, text
-from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 # Importing app.modules imports every registered module (MODULES), and with
@@ -45,12 +43,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 # must never see an empty metadata). It reads no settings.
 import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers every module's tables on Base.metadata
 from app.core import Base
-from app.core.config import ConfigurationError, migration_database_url
+from app.core.config import ConfigurationError, DatabaseRole, database_settings
 from app.core.database import MIGRATION_LOCK_KEY
 
 
 class MigrationConfigError(RuntimeError):
-    """The environment does not name a database to migrate."""
+    """The environment does not say how to reach the database as its owner."""
 
 
 config = context.config
@@ -64,23 +62,19 @@ if config.config_file_name is not None:
 logger = logging.getLogger("alembic.env")
 
 
-def _database_url() -> tuple[str, str]:
-    """Resolve the migration URL and name where it came from."""
+def _database_url() -> URL:
+    """The owner's URL from the database settings."""
     try:
-        return migration_database_url()
-    except (ConfigurationError, ValueError) as exc:
-        # The messages name the variable or the scheme only, never the URL.
+        return database_settings().database_url(DatabaseRole.OWNER)
+    except (ConfigurationError, ValidationError) as exc:
+        # The messages name the variable, never a value (hide_input_in_errors).
         raise MigrationConfigError(str(exc)) from None
 
 
-_url, _url_source = _database_url()
-# The source is logged so a shell with a global ENVIRONMENT=dev cannot
-# silently migrate the .env.local database instead of the intended one.
-logger.info(
-    "Using %s (%s)",
-    make_url(_url).render_as_string(hide_password=True),
-    _url_source,
-)
+_url = _database_url()
+# Logged so a shell with a global ENVIRONMENT=dev cannot silently migrate the
+# .env.local database instead of the intended one.
+logger.info("Using %s", _url.render_as_string(hide_password=True))
 
 target_metadata = Base.metadata
 

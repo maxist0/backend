@@ -5,7 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from app.core.config import Environment, Settings, get_settings
+from app.cli.db import role_urls
+from app.core.config import (
+    DatabaseRole,
+    DatabaseSettings,
+    Environment,
+    Settings,
+    database_settings,
+    get_settings,
+)
 from app.main import create_app
 from tests.helpers import BACKEND_DIR
 
@@ -55,3 +63,17 @@ class TestEnvTemplate:
         changed = sorted(k for k in defaults if from_template[k] != defaults[k])
 
         assert changed == []
+
+    def test_a_copy_as_env_local_serves_the_db_commands(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`python -m app.cli --env dev db setup` works with the template as is."""
+        for name in DatabaseSettings.model_fields:
+            monkeypatch.delenv(name, raising=False)
+
+        urls = role_urls(database_settings())
+
+        assert {url.render_as_string(hide_password=False) for url in urls.values()} == {
+            f"postgresql+psycopg://{role.value}:{role.value}@localhost:5432/api"
+            for role in DatabaseRole
+        }

@@ -8,80 +8,60 @@ import sys
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.engine import make_url
 
 from app.core import database
-from app.core.config import normalize_database_url
+from app.core.config import ConfigurationError, DatabaseRole, DatabaseSettings
 from tests.helpers import LOOP_FACTORY, SettingsFactory
 
 SECRET = "pw-must-not-leak"
 
 
-class TestDatabaseUrlNormalisation:
-    @pytest.mark.parametrize(
-        "url",
-        [
-            f"postgresql://u:{SECRET}@db:5432/api",
-            f"postgres://u:{SECRET}@db:5432/api",
-            f"POSTGRESQL://u:{SECRET}@db:5432/api",
-            f"postgresql+psycopg://u:{SECRET}@db:5432/api",
-            f"  postgresql+psycopg://u:{SECRET}@db:5432/api  ",
-        ],
-    )
-    def test_generic_and_psycopg_urls_become_psycopg(self, url: str) -> None:
-        assert (
-            normalize_database_url(url)
-            == f"postgresql+psycopg://u:{SECRET}@db:5432/api"
+class TestDatabaseUrl:
+    """The URLs are built from DB_HOST, DB_PORT, DB_NAME and the role's password."""
+
+    @pytest.mark.parametrize("role", list(DatabaseRole))
+    def test_each_role_logs_in_under_its_fixed_name(self, role: DatabaseRole) -> None:
+        settings = DatabaseSettings.model_validate(
+            {
+                "DB_HOST": "db",
+                "DB_PORT": 6432,
+                "DB_NAME": "shop",
+                "DB_APP_PASSWORD": SECRET,
+                "DB_OWNER_PASSWORD": SECRET,
+                "DB_READONLY_PASSWORD": SECRET,
+            }
         )
 
-    def test_query_parameters_are_kept(self) -> None:
-        url = f"postgres://u:{SECRET}@db/api?sslmode=require&connect_timeout=5"
+        url = settings.database_url(role)
 
-        assert normalize_database_url(url) == (
-            f"postgresql+psycopg://u:{SECRET}@db/api?sslmode=require&connect_timeout=5"
+        assert url.render_as_string(hide_password=True) == (
+            f"postgresql+psycopg://{role.value}:***@db:6432/shop"
         )
 
-    def test_asyncpg_is_refused_with_a_hint(self) -> None:
-        with pytest.raises(ValueError, match="asyncpg") as excinfo:
-            normalize_database_url(f"postgresql+asyncpg://u:{SECRET}@db/api")
+    def test_a_password_with_url_characters_needs_no_escaping(self) -> None:
+        password = "p@ss:w/rd#?%&"
+        url = DatabaseSettings.model_validate(
+            {"DB_APP_PASSWORD": password}
+        ).database_url()
 
-        assert "postgresql+psycopg://" in str(excinfo.value)
-        assert SECRET not in str(excinfo.value)
+        rendered = url.render_as_string(hide_password=False)
 
-    @pytest.mark.parametrize(
-        "url",
-        [
-            f"postgresql+psycopg2://u:{SECRET}@db/api",
-            f"mysql://u:{SECRET}@db/api",
-            f"u:{SECRET}@db/api",
-        ],
-    )
-    def test_other_drivers_and_schemeless_urls_are_refused(self, url: str) -> None:
-        with pytest.raises(ValueError, match=r"^DATABASE_URL") as excinfo:
-            normalize_database_url(url)
+        assert make_url(rendered).password == password
 
-        assert SECRET not in str(excinfo.value)
+    def test_an_empty_password_names_its_variable(self) -> None:
+        settings = DatabaseSettings.model_validate({"DB_OWNER_PASSWORD": ""})
 
-    def test_settings_normalise_the_url(
-        self, settings_factory: SettingsFactory
-    ) -> None:
-        settings = settings_factory(DATABASE_URL=f"postgres://u:{SECRET}@db/api")
+        with pytest.raises(ConfigurationError, match=r"^DB_OWNER_PASSWORD is empty$"):
+            settings.database_url(DatabaseRole.OWNER)
 
-        assert f"postgresql+psycopg://u:{SECRET}@db/api" == settings.DATABASE_URL
-
-    def test_settings_refuse_asyncpg_without_echoing_the_url(
-        self, settings_factory: SettingsFactory
-    ) -> None:
-        with pytest.raises(ValidationError, match="asyncpg") as excinfo:
-            settings_factory(DATABASE_URL=f"postgresql+asyncpg://u:{SECRET}@db/api")
+    def test_an_invalid_port_is_refused_without_echoing_secrets(self) -> None:
+        with pytest.raises(ValidationError, match="DB_PORT") as excinfo:
+            DatabaseSettings.model_validate(
+                {"DB_PORT": 70_000, "DB_APP_PASSWORD": SECRET}
+            )
 
         assert SECRET not in str(excinfo.value)
-
-    def test_code_default_uses_psycopg(
-        self, monkeypatch: pytest.MonkeyPatch, settings_factory: SettingsFactory
-    ) -> None:
-        monkeypatch.delenv("DATABASE_URL")
-
-        assert settings_factory().DATABASE_URL.startswith("postgresql+psycopg://")
 
 
 class TestEngineOptions:

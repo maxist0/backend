@@ -94,7 +94,8 @@ class TestCreateApp:
     def test_create_app_performs_no_io(self, settings_factory: SettingsFactory) -> None:
         """Unreachable DB and Redis: assembling the app must still work."""
         settings = settings_factory(
-            DATABASE_URL="postgresql+psycopg://u:p@127.0.0.1:1/none",
+            DB_HOST="127.0.0.1",
+            DB_PORT=1,
             CACHE_PORT=1,
         )
 

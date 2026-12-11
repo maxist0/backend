@@ -15,7 +15,7 @@ The versions are in `uv.lock`.
 
 ## Configuration
 
-`DATABASE_URL` and the pool settings are in [README → Configuration](../README.md#configuration). `postgresql://` and `postgres://` are rewritten to `postgresql+psycopg://`; any other driver stops startup with a message that names the scheme, never the URL.
+The connection is configured as fields, not as a URL: `DB_HOST`, `DB_PORT`, `DB_NAME` and one password per role ([README → Configuration](../README.md#configuration), with the pool settings). The role names are fixed in code (`DatabaseRole` in `app.core.config`), because the migrations grant to them. `DatabaseSettings.database_url(role)` builds the `postgresql+psycopg` URL with SQLAlchemy's `URL.create`, so a password needs no URL escaping. Only the passwords are secrets, and each process gets only its own: the API, the worker and the relay `DB_APP_PASSWORD`, the migrate job `DB_OWNER_PASSWORD`, `db bootstrap` all three. Alembic and the `db` commands build only `DatabaseSettings` (`database_settings()`), never the application's `Settings`.
 
 ### Roles
 
@@ -23,17 +23,17 @@ The application never connects as the schema owner. Three login roles separate t
 
 | Role | Used by | Rights |
 |---|---|---|
-| `app_owner` | Alembic (`MIGRATION_DATABASE_URL`) | owns the database, the schema `public` and every table; runs the DDL |
-| `app_rw` | API, worker, relay and CLI (`DATABASE_URL`) | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on every table, `USAGE` on sequences; only `SELECT` on `alembic_version`; on the audit tables no `UPDATE` or `DELETE` and on `audit_events` `INSERT` of the request columns only ([audit.md](audit.md#rights)); no `TRUNCATE`, no DDL. `statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s |
-| `app_ro` | read-only tools | `SELECT` on every table; `default_transaction_read_only`, `statement_timeout` 60 s |
+| `app_owner` | Alembic (`DB_OWNER_PASSWORD`) | owns the database, the schema `public` and every table; runs the DDL |
+| `app_rw` | API, worker, relay and CLI (`DB_APP_PASSWORD`) | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on every table, `USAGE` on sequences; only `SELECT` on `alembic_version`; on the audit tables no `UPDATE` or `DELETE` and on `audit_events` `INSERT` of the request columns only ([audit.md](audit.md#rights)); no `TRUNCATE`, no DDL. `statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s |
+| `app_ro` | read-only tools (`DB_READONLY_PASSWORD`) | `SELECT` on every table; `default_transaction_read_only`, `statement_timeout` 60 s |
 
-Roles belong to the cluster, not to one database, so Alembic does not create them:
+Roles belong to the cluster, not to one database, so Alembic does not create them. `python -m app.cli db bootstrap` does, as a superuser ([The db commands](#the-db-commands)):
 
-- `dev/postgres-init/10-roles.sql` creates them, makes `app_owner` the owner of the database and of `public`, and sets the timeouts. It runs as a superuser and can run again.
-- The dev container runs it on its first start. A volume from before the roles needs `docker compose -f compose.dev.yaml down -v` once.
-- A native install runs it by hand: `psql -U postgres -d api -f dev/postgres-init/10-roles.sql`. Tables that the old superuser setup created still belong to `postgres`, so drop and recreate the database first ([Inspecting the dev database](#inspecting-the-dev-database)).
-- The integration tests run it in their container.
-- A deployment creates the roles with its own passwords ([Roadmap I1](roadmap.md#i1-infrastructure-repository-and-provisioning)).
+- Each role gets the password of its variable. The variables are the only place a password lives; a changed value rotates the password on the next run. The defaults are the role names (public dev values); outside `dev` and `unittest` the command refuses them.
+- libpq hashes the password before it is sent (`PQencryptPasswordConn`), so the server only sees the SCRAM verifier, and a log of DDL statements never holds a password.
+- It sets `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS` and the timeouts below, creates the database when it is missing, and makes `app_owner` the owner of the database and of `public`. It can run again.
+- The superuser is never configured. `--superuser` names it (default `postgres`); it connects to the maintenance database `postgres` on `DB_HOST:DB_PORT`, and libpq finds its password in `PGPASSWORD` or `~/.pgpass`. On a terminal without either the command asks for it.
+- The integration tests run the same function in their container. A deployment runs the command with its own passwords ([Roadmap I1](roadmap.md#i1-infrastructure-repository-and-provisioning)).
 
 The revision `grant_app_roles` grants on the existing tables and sets the owner's default privileges, so a table of a later revision needs no `GRANT` of its own. A revision that must deny `app_rw` something revokes it explicitly, as `c3d81f0b6a27` does for the audit tables.
 
@@ -266,32 +266,53 @@ On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0
 ```bash
 docker compose -f compose.dev.yaml down -v
 docker compose -f compose.dev.yaml up -d --wait
-ENVIRONMENT=dev uv run alembic upgrade head
+uv run python -m app.cli --env dev db setup
 ```
 
-Against a natively installed PostgreSQL (for example the Windows service `postgresql-x64-18`) there is no volume to delete: drop and recreate the database instead, then create the [roles](#roles). This deletes all its data. Adjust the database name to your `DATABASE_URL`, and take `DATABASE_URL` and `MIGRATION_DATABASE_URL` for `.env.local` from the `.env` template:
+Against a natively installed PostgreSQL (for example the Windows service `postgresql-x64-18`) there is no volume to delete: drop the database instead, then let `db setup` create it again. This deletes all its data. Adjust the database name to your `DB_NAME`; `db setup` asks for your superuser's password:
 
 ```bash
-psql -U postgres -h localhost -d postgres -c "DROP DATABASE api WITH (FORCE);" -c "CREATE DATABASE api;"
-psql -U postgres -h localhost -d api -f dev/postgres-init/10-roles.sql
-ENVIRONMENT=dev uv run alembic upgrade head
+psql -U postgres -h localhost -d postgres -c "DROP DATABASE api WITH (FORCE);"
+uv run python -m app.cli --env dev db setup
 ```
 
 From now on applied migrations are never edited (see [Migrations](#migrations)).
 
+## The db commands
+
+`python -m app.cli [--env dev|test|prod|unittest] db <command>` sets up and checks a database. `--env` sets `ENVIRONMENT` for the run, like `run.py dev`; without it the CLI takes `ENVIRONMENT` from the process and refuses to start when it is not set. The `DB_*` variables come from the environment, then `.env.local` with `ENVIRONMENT=dev` only, then the Docker secret (`database_settings()`); the commands build no application settings, so they need no application secrets. Each prints the environment and the target URL with a masked password before it starts; there is no confirmation prompt.
+
+| Command | Connects as | Does |
+|---|---|---|
+| `db bootstrap [--superuser NAME]` | the superuser (default `postgres`) on the database `postgres` | creates the [roles](#roles) or sets their passwords and settings, creates the database when it is missing, hands the database and `public` to `app_owner`; refuses the public dev passwords outside `dev` and `unittest` |
+| `db migrate [--to REV]` | `app_owner` | `alembic upgrade` to `head` or `REV` with `alembic.ini` from the working directory |
+| `db check` | each role, then `app_owner` | read only: every role logs in, no role is superuser or bypasses RLS, the role settings, the owners of database and `public`, `USAGE` on `public`, and the revision against the head. Prints one `OK` or `FAIL` line per check; exit code 1 when one fails |
+| `db setup [--superuser NAME]` | both | `bootstrap`, then `migrate` to `head`; the one command for a new machine |
+
+```bash
+uv run python -m app.cli --env dev db setup     # fresh dev database; asks for the superuser's password
+uv run python -m app.cli --env dev db migrate   # after pulling new revisions
+uv run python -m app.cli --env dev db check
+PGPASSWORD=... uv run python -m app.cli --env prod db bootstrap --superuser admin   # no prompt (Ansible, CI)
+```
+
+The superuser's password is never stored in a file of this repository and never passed as an argument (shell history, process list): libpq reads `PGPASSWORD` or `~/.pgpass`, and on a terminal the command asks.
+
+Exit codes: 0 success, 1 a failed check or a database error (one line on stderr, no traceback), 2 a usage or configuration error (an empty password, a public password outside dev, an invalid `DB_PORT`). Run the CLI from `backend/`, like Alembic. Creating revisions, downgrades and `alembic check` stay with Alembic itself (next section).
+
 ## Migrations
 
-Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table of every registered module. It connects with `MIGRATION_DATABASE_URL`, the schema owner `app_owner` ([Roles](#roles)), or with `DATABASE_URL` when that is not set, and builds no application settings, so a migration job needs no application secrets. Each variable comes from the environment, then, with `ENVIRONMENT=dev` only, from `.env.local`, then from the Docker secret in `/run/secrets` (`migration_database_url` in `app.core.config`). Without `ENVIRONMENT=dev` the file is never read. The log line `Using ... (MIGRATION_DATABASE_URL from .env.local)` names the variable and its source.
+Alembic's `env.py` imports `app.modules`, so `Base.metadata` holds every table of every registered module. It connects as the schema owner `app_owner` ([Roles](#roles)) with `DB_HOST`, `DB_PORT`, `DB_NAME` and `DB_OWNER_PASSWORD`, and builds no application settings, so a migration job needs no application secrets. Each variable comes from the environment, then, with `ENVIRONMENT=dev` only, from `.env.local`, then from the Docker secret in `/run/secrets` (`database_settings()` in `app.core.config`). Without `ENVIRONMENT=dev` the file is never read. The log line `Using postgresql+psycopg://app_owner:***@localhost:5432/api` names the target.
 
 | Task | Command |
 |---|---|
-| Apply all migrations | `uv run alembic upgrade head` |
+| Apply all migrations | `uv run python -m app.cli --env dev db migrate` (or `uv run alembic upgrade head`) |
 | Create a revision after a model change | `uv run alembic revision --autogenerate -m "add_x"` |
 | Roll back one revision | `uv run alembic downgrade -1` |
 | Show the current revision | `uv run alembic current` |
 | Compare models and database | `uv run alembic check` |
 
-Each command needs `MIGRATION_DATABASE_URL` (or `DATABASE_URL`) in the environment, as a Docker secret, or `ENVIRONMENT=dev` and a `.env.local` that defines it. As `app_rw` a migration fails with "permission denied": the application role has no DDL rights.
+Each command needs the `DB_*` variables in the environment, as Docker secrets, or `ENVIRONMENT=dev` and a `.env.local` that defines them; unset, the public dev defaults apply. The application role never migrates: it has no DDL rights.
 
 - File names follow `alembic.ini`: `YYYYMMDD_HHMM_<revision>_<slug>.py`, timestamps in UTC.
 - After writing a revision, the post-write hooks in `alembic.ini` run ruff `--fix` and `ruff format` on it. Read the file anyway: autogenerate is a draft.

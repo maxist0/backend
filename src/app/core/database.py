@@ -13,7 +13,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 from sqlalchemy import DateTime, Enum, MetaData, Uuid, func, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -178,7 +178,7 @@ def build_engine(settings: Settings) -> AsyncEngine:
 
     Behind PgBouncer see documentation/database.md#engine-and-sessions.
     """
-    url = make_url(settings.DATABASE_URL)  # validate and parse the URL
+    url = settings.database_url()
     logger.info("db.engine_creating", url=url.render_as_string(hide_password=True))
 
     return create_async_engine(
@@ -208,13 +208,15 @@ def create_session_factory(
     )
 
 
-def _redact_db_secrets(message: str, database_url: str) -> str:
+def _redact_db_secrets(message: str, url: URL) -> str:
     """Remove the database URL and password from an error message.
 
     Driver errors can echo DSN fragments; the password must never reach logs.
     """
-    url = make_url(database_url)
-    masked = message.replace(database_url, url.render_as_string(hide_password=True))
+    masked = message.replace(
+        url.render_as_string(hide_password=False),
+        url.render_as_string(hide_password=True),
+    )
     if url.password:
         masked = masked.replace(str(url.password), "***")
     return masked
@@ -222,15 +224,13 @@ def _redact_db_secrets(message: str, database_url: str) -> str:
 
 async def init_db(engine: AsyncEngine, settings: Settings) -> None:
     """Verify the database is reachable on startup."""
+    url = settings.database_url()
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        logger.info(
-            "db.pool_init",
-            url=make_url(settings.DATABASE_URL).render_as_string(hide_password=True),
-        )
+        logger.info("db.pool_init", url=url.render_as_string(hide_password=True))
     except Exception as e:  # noqa: BLE001 - every failure is re-raised without the DSN
-        error = _redact_db_secrets(str(e), settings.DATABASE_URL)
+        error = _redact_db_secrets(str(e), url)
         logger.error("db.pool_init_failed", error_type=type(e).__name__, error=error)
         # `from None`: the chained original exception could print the raw DSN.
         raise RuntimeError(

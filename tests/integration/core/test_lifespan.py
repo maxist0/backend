@@ -1,10 +1,8 @@
 """The `create_app()` lifespan: resources are bound, released and never leaked."""
 
-import os
 from typing import Never
 
 import pytest
-from sqlalchemy.engine import make_url
 from taskiq import AsyncBroker
 
 from app import main
@@ -100,12 +98,7 @@ class TestLifespan:
         _spy(monkeypatch, "close_db", calls)
         _spy(monkeypatch, "close_redis", calls)
         # Wrong password on the real test database: fails fast.
-        wrong_password = make_url(os.environ["DATABASE_URL"]).set(password="wrong")
-        app = main.create_app(
-            build_settings(
-                DATABASE_URL=wrong_password.render_as_string(hide_password=False)
-            )
-        )
+        app = main.create_app(build_settings(DB_APP_PASSWORD="wrong"))
 
         with (
             pytest.raises(RuntimeError, match="Database connection failed"),

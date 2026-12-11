@@ -15,7 +15,6 @@ import contextlib
 
 import psycopg
 from prometheus_client import Counter, Gauge, start_http_server
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from taskiq import async_shared_broker
 
@@ -65,8 +64,8 @@ AUDIT_SEAL_BATCH_SIZE = 1000
 
 
 def _listen_conninfo(settings: Settings) -> str:
-    """The libpq URL of `DATABASE_URL` for a plain psycopg connection."""
-    url = make_url(settings.DATABASE_URL).set(drivername="postgresql")
+    """The libpq URL of the application role for a plain psycopg connection."""
+    url = settings.database_url().set(drivername="postgresql")
     return url.render_as_string(hide_password=False)
 
 

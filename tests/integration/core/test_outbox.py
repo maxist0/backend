@@ -12,7 +12,6 @@ import psycopg
 import pytest
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
-from sqlalchemy.engine import make_url
 from taskiq import Context, TaskiqDepends
 
 from app.core import (
@@ -177,9 +176,7 @@ def test_a_topic_without_subscriber_is_logged_and_does_not_block(
 
 def test_publish_notifies_the_relay_on_commit(client: TestClient) -> None:
     """The relay's LISTEN wakes at the commit, not at the poll interval."""
-    url = make_url(app_of(client).state.settings.DATABASE_URL).set(
-        drivername="postgresql"
-    )
+    url = app_of(client).state.settings.database_url().set(drivername="postgresql")
     with psycopg.connect(
         url.render_as_string(hide_password=False), autocommit=True
     ) as listener:

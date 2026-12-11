@@ -1,11 +1,10 @@
 """The auth flows log no username, email address, token or database password."""
 
 import logging
-import os
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.engine import make_url
+from pydantic import SecretStr
 
 from app.core import database
 from app.core.config import get_settings
@@ -89,9 +88,8 @@ class TestLoggingHygiene:
         # unreachable port takes minutes on Windows) and the driver error
         # is a real authentication failure.
         password = "S3cr3tPw-Zq91xx"
-        url = make_url(os.environ["DATABASE_URL"]).set(password=password)
         settings = get_settings().model_copy(
-            update={"DATABASE_URL": url.render_as_string(hide_password=False)}
+            update={"DB_APP_PASSWORD": SecretStr(password)}
         )
         caplog.set_level(logging.DEBUG)
 

@@ -27,7 +27,12 @@ os.environ["ADMIN_ENABLED"] = "true"
 # lifespan builds the taskiq broker from the wired settings; the `app`
 # fixture replaces it with an in-process broker, so tasks run in the test.
 _UNREACHABLE = "127.0.0.1:1"
-os.environ["DATABASE_URL"] = f"postgresql+psycopg://x:x@{_UNREACHABLE}/unconfigured"
+os.environ["DB_HOST"] = "127.0.0.1"
+os.environ["DB_PORT"] = "1"
+os.environ["DB_NAME"] = "unconfigured"
+# Not the public default, so settings built for "prod" pass the startup guard
+# unless a test passes the default on purpose.
+os.environ["DB_APP_PASSWORD"] = "x"
 os.environ["CACHE_HOST"] = "127.0.0.1"
 os.environ["CACHE_PORT"] = "1"
 os.environ["TASKIQ_BROKER_URL"] = f"redis://{_UNREACHABLE}/1"

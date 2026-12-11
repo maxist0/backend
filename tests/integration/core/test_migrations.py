@@ -10,7 +10,6 @@ without an ini file: the ini's logging setup would disable the loggers other
 tests assert on.
 """
 
-import os
 import re
 import threading
 import uuid
@@ -19,11 +18,12 @@ from collections.abc import Iterator
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, Enum, create_engine, make_url, text
+from sqlalchemy import Engine, Enum, create_engine, text
 from sqlalchemy.exc import OperationalError
 
 import app.modules  # noqa: F401  # pyright: ignore[reportUnusedImport] - registers every module's tables on Base.metadata
 from app.core import Base
+from app.core.config import DatabaseRole, database_settings
 from app.core.database import MIGRATION_LOCK_KEY, NAMING_CONVENTION
 from tests.helpers import BACKEND_DIR
 
@@ -50,10 +50,8 @@ def scratch_db(
     name = f"migration_{uuid.uuid4().hex[:12]}"
     with superuser_engine.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{name}" OWNER app_owner'))
-    url = make_url(os.environ["MIGRATION_DATABASE_URL"]).set(database=name)
-    rendered = url.render_as_string(hide_password=False)
-    monkeypatch.setenv("MIGRATION_DATABASE_URL", rendered)
-    engine = create_engine(rendered)
+    monkeypatch.setenv("DB_NAME", name)
+    engine = create_engine(database_settings().database_url(DatabaseRole.OWNER))
     try:
         yield engine
     finally:

@@ -7,7 +7,6 @@ database access would.
 """
 
 import logging
-import os
 import uuid
 from collections.abc import Iterator
 from datetime import date, timedelta
@@ -19,7 +18,13 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import cli
-from app.core import ActorType, forget_audit_subject, record_audit, utcnow
+from app.core import (
+    ActorType,
+    forget_audit_subject,
+    get_settings,
+    record_audit,
+    utcnow,
+)
 from app.core.audit import (
     GENESIS_HASH,
     ChainProblem,
@@ -46,8 +51,8 @@ DAY_3 = DAY_1 + timedelta(days=2)
 
 @pytest.fixture
 def app_rw() -> Iterator[Engine]:
-    """A sync engine with the application's role (`DATABASE_URL`)."""
-    engine = create_engine(os.environ["DATABASE_URL"])
+    """A sync engine with the application's role."""
+    engine = create_engine(get_settings().database_url())
     yield engine
     engine.dispose()
 

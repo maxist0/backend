@@ -41,7 +41,7 @@ The relay sends one taskiq message per subscription, with the message's ids as k
 
 A failed round (database or broker down, a lost `LISTEN` connection) is logged as `relay.round_failed`, counted in `outbox_relay_errors_total` and retried after 2 s. Its metrics endpoint is `RELAY_METRICS_HOST:RELAY_METRICS_PORT`.
 
-The `LISTEN` connection is a direct connection to PostgreSQL. pgBouncer in transaction mode cannot hold a `LISTEN`, so in a deployment with pgBouncer the relay gets a `DATABASE_URL` that points at PostgreSQL itself ([Roadmap I3](roadmap.md#i3-application-stack)). A message on a topic nobody subscribes to is marked published and logged as `outbox.no_subscriber`, so it does not block the outbox.
+The `LISTEN` connection is a direct connection to PostgreSQL. pgBouncer in transaction mode cannot hold a `LISTEN`, so in a deployment with pgBouncer the relay gets a `DB_HOST` that points at PostgreSQL itself ([Roadmap I3](roadmap.md#i3-application-stack)). A message on a topic nobody subscribes to is marked published and logged as `outbox.no_subscriber`, so it does not block the outbox.
 
 Two relays are safe (`SKIP LOCKED`), but one is enough; run one replica.
 

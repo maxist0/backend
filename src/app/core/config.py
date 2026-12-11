@@ -13,7 +13,6 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Annotated, Self
 
-from dotenv import dotenv_values
 from fastapi import Depends
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
@@ -22,6 +21,7 @@ from pydantic_settings import (
     SecretsSettingsSource,
     SettingsConfigDict,
 )
+from sqlalchemy.engine import URL
 
 # Public code defaults. They are fine for local development and the test suite,
 # but the startup guard (Settings._refuse_insecure_defaults) refuses them in
@@ -94,37 +94,30 @@ def _installed_version() -> str:
 
 
 # The only supported database driver: psycopg 3 (async).
-DATABASE_URL_SCHEME = "postgresql+psycopg"
-# Generic PostgreSQL URL schemes (libpq, Heroku-style) that mean the same server.
-_GENERIC_POSTGRES_SCHEMES = frozenset({"postgresql", "postgres"})
+DATABASE_DRIVER = "postgresql+psycopg"
 
 
-def normalize_database_url(url: str) -> str:
-    """Return `url` with the `postgresql+psycopg` scheme.
+class DatabaseRole(StrEnum):
+    """The login roles of the database (documentation/database.md#roles).
 
-    `postgresql://` and `postgres://` name no driver and are rewritten.
-
-    Raises:
-        ValueError: The URL has no scheme or names another driver, a stale
-            configuration someone should see. The message holds the scheme,
-            never the URL (it contains the password).
+    The names are fixed: the migrations grant to them.
     """
-    url = url.strip()
-    scheme, separator, rest = url.partition("://")
-    if not separator:
-        raise ValueError(f"DATABASE_URL must start with {DATABASE_URL_SCHEME}://")
-    scheme = scheme.lower()
-    if scheme == DATABASE_URL_SCHEME or scheme in _GENERIC_POSTGRES_SCHEMES:
-        return f"{DATABASE_URL_SCHEME}://{rest}"
-    if scheme == "postgresql+asyncpg":
-        raise ValueError(
-            "DATABASE_URL uses the asyncpg driver, which is no longer installed. "
-            f"Change the scheme to {DATABASE_URL_SCHEME}:// (psycopg 3)."
-        )
-    raise ValueError(
-        f"DATABASE_URL scheme {scheme!r} is not supported; "
-        f"use {DATABASE_URL_SCHEME}:// (psycopg 3)."
-    )
+
+    OWNER = "app_owner"
+    APP = "app_rw"
+    READONLY = "app_ro"
+
+
+# The public dev password of `app_rw`; the startup guard refuses it.
+_DEFAULT_DB_APP_PASSWORD = DatabaseRole.APP.value
+
+
+# The variable that holds each role's password.
+DB_PASSWORD_VARIABLES = {
+    DatabaseRole.OWNER: "DB_OWNER_PASSWORD",
+    DatabaseRole.APP: "DB_APP_PASSWORD",
+    DatabaseRole.READONLY: "DB_READONLY_PASSWORD",
+}
 
 
 class ConfigurationError(RuntimeError):
@@ -144,15 +137,83 @@ class Environment(StrEnum):
     UNITTEST = "unittest"
 
 
-class Settings(BaseSettings):
+class DatabaseSettings(BaseSettings):
+    """Where the database is and the passwords of its roles.
+
+    Alembic and the `db` commands of the CLI build only this part, so they
+    need no application secrets (`database_settings`). Each process gets only
+    the password it uses: the API, worker and relay `DB_APP_PASSWORD`, the
+    migrate job `DB_OWNER_PASSWORD`, `db bootstrap` all three.
+    """
+
+    DB_HOST: str = "localhost"
+    DB_PORT: int = Field(default=5432, ge=1, le=65_535)
+    DB_NAME: str = Field(default="api", min_length=1, max_length=63)
+    # The public dev passwords are the role names. The startup guard refuses
+    # the application's outside dev and unittest, `db bootstrap` all three.
+    DB_APP_PASSWORD: SecretStr = SecretStr(_DEFAULT_DB_APP_PASSWORD)
+    DB_OWNER_PASSWORD: SecretStr = SecretStr(DatabaseRole.OWNER.value)
+    DB_READONLY_PASSWORD: SecretStr = SecretStr(DatabaseRole.READONLY.value)
+
+    def database_url(self, role: DatabaseRole = DatabaseRole.APP) -> URL:
+        """The psycopg URL that logs in as `role`.
+
+        Raises:
+            ConfigurationError: The role's password is empty.
+        """
+        password = {
+            DatabaseRole.OWNER: self.DB_OWNER_PASSWORD,
+            DatabaseRole.APP: self.DB_APP_PASSWORD,
+            DatabaseRole.READONLY: self.DB_READONLY_PASSWORD,
+        }[role].get_secret_value()
+        if not password:
+            raise ConfigurationError(f"{DB_PASSWORD_VARIABLES[role]} is empty")
+        return URL.create(
+            DATABASE_DRIVER,
+            username=role.value,
+            password=password,
+            host=self.DB_HOST,
+            port=self.DB_PORT,
+            database=self.DB_NAME,
+        )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,  # noqa: ARG003 - pydantic-settings passes it by name; replaced by the source below
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Add the Docker secrets in `SECRETS_DIR` below every other source.
+
+        Only an existing directory: pydantic-settings warns about a missing
+        one, and most hosts (dev, CI) have none.
+        """
+        sources = (init_settings, env_settings, dotenv_settings)
+        if not SECRETS_DIR.is_dir():
+            return sources
+        return (*sources, SecretsSettingsSource(settings_cls, secrets_dir=SECRETS_DIR))
+
+    model_config = SettingsConfigDict(
+        # No dotenv file by default: `.env` is only the tracked template (a copy
+        # as .env.local keeps every default). get_settings() and
+        # database_settings() read .env.local for ENVIRONMENT=dev only.
+        env_file=None,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # Validation errors must not echo input values: they contain secrets.
+        hide_input_in_errors=True,
+    )
+
+
+class Settings(DatabaseSettings):
     """Process configuration from environment variables; see `get_settings`."""
 
     # Required, never defaulted: no silent fallback to dev.
     ENVIRONMENT: Environment
 
-    # Database (psycopg 3; postgresql:// and postgres:// are normalised). The
-    # application role `app_rw`: no DDL; Alembic uses MIGRATION_DATABASE_URL.
-    DATABASE_URL: str = "postgresql+psycopg://app_rw:app_rw@localhost:5432/api"
     # Seconds to establish one connection (psycopg's own default is 130).
     # libpq treats values below 2 as 2.
     DB_CONNECT_TIMEOUT: int = Field(default=10, ge=2)
@@ -354,11 +415,6 @@ class Settings(BaseSettings):
             return self.is_development
         return self.ADMIN_ENABLED
 
-    @field_validator("DATABASE_URL")
-    @classmethod
-    def _normalize_database_url(cls, value: str) -> str:
-        return normalize_database_url(value)
-
     @field_validator("TASKIQ_METRICS_HOST")
     @classmethod
     def _require_host(cls, value: str) -> str:
@@ -423,6 +479,11 @@ class Settings(BaseSettings):
         problems.extend(
             f"{name} is the public default"
             for name, value, default in (
+                (
+                    "DB_APP_PASSWORD",
+                    self.DB_APP_PASSWORD.get_secret_value(),
+                    _DEFAULT_DB_APP_PASSWORD,
+                ),
                 ("JWT_ISSUER", self.JWT_ISSUER, _DEFAULT_JWT_ISSUER),
                 ("JWT_AUDIENCE", self.JWT_AUDIENCE, _DEFAULT_JWT_AUDIENCE),
             )
@@ -463,39 +524,10 @@ class Settings(BaseSettings):
             )
         return self
 
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,  # noqa: ARG003 - pydantic-settings passes it by name; replaced by the source below
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Add the Docker secrets in `SECRETS_DIR` below every other source.
 
-        Only an existing directory: pydantic-settings warns about a missing
-        one, and most hosts (dev, CI) have none.
-        """
-        sources = (init_settings, env_settings, dotenv_settings)
-        if not SECRETS_DIR.is_dir():
-            return sources
-        return (*sources, SecretsSettingsSource(settings_cls, secrets_dir=SECRETS_DIR))
-
-    model_config = SettingsConfigDict(
-        # No dotenv file by default: `.env` is only the tracked template (a copy
-        # as .env.local keeps every default). get_settings() reads .env.local
-        # for ENVIRONMENT=dev only.
-        env_file=None,
-        env_file_encoding="utf-8",
-        extra="ignore",
-        # Validation errors must not echo input values: they contain secrets.
-        hide_input_in_errors=True,
-    )
-
-
-# Read by get_settings() for ENVIRONMENT=dev only (relative to the working
-# directory, i.e. backend/ when started via run.py or uv run).
+# Read by get_settings() and database_settings() for ENVIRONMENT=dev only
+# (relative to the working directory, i.e. backend/ when started via run.py
+# or uv run).
 LOCAL_ENV_FILE = Path(".env.local")
 # Where Docker (and a Kubernetes volume mount) places secrets: one file per
 # variable, named like it. Environment variables win over these files.
@@ -524,59 +556,21 @@ def environment_from_os() -> Environment:
         ) from None
 
 
-# Alembic connects as the schema owner; the application as a role without DDL
-# rights (documentation/database.md#roles). Without the first, the second.
-_MIGRATION_URL_NAMES = ("MIGRATION_DATABASE_URL", "DATABASE_URL")
+class _DevDatabaseSettings(DatabaseSettings):
+    """`DatabaseSettings` for ENVIRONMENT=dev: additionally read `.env.local`."""
+
+    model_config = SettingsConfigDict(env_file=LOCAL_ENV_FILE)
 
 
-def _variable(name: str, *, secrets_dir: Path, local_env_file: Path) -> tuple[str, str]:
-    """One variable from the environment, `.env.local` (dev) or a Docker secret."""
-    value = os.environ.get(name, "").strip()
-    if value:
-        return value, "environment"
-    is_dev = os.environ.get(_ENVIRONMENT_VARIABLE, "").strip() == Environment.DEV.value
-    if is_dev and local_env_file.is_file():
-        value = (dotenv_values(local_env_file).get(name) or "").strip()
-        if value:
-            return value, local_env_file.name
-    secret = secrets_dir / name
-    if secret.is_file():
-        return secret.read_text(encoding="utf-8").strip(), "secret"
-    return "", ""
+def database_settings() -> DatabaseSettings:
+    """Build only the database part of the settings, for Alembic and the CLI.
 
-
-def migration_database_url(
-    *, secrets_dir: Path = SECRETS_DIR, local_env_file: Path = LOCAL_ENV_FILE
-) -> tuple[str, str]:
-    """Resolve the URL Alembic migrates with, without building `Settings`.
-
-    `MIGRATION_DATABASE_URL` (the schema owner) wins over `DATABASE_URL`.
-    Each comes from the environment variable, then `.env.local` (with
-    `ENVIRONMENT=dev` only), then the Docker secret, the order of the settings.
-
-    Args:
-        secrets_dir: Directory of the Docker secrets.
-        local_env_file: The dev-only dotenv file.
-
-    Returns:
-        The normalised URL and where it came from, for example
-        `MIGRATION_DATABASE_URL from .env.local`.
-
-    Raises:
-        ConfigurationError: Neither variable is set.
-        ValueError: The URL names another driver than psycopg.
+    Same sources in the same order as `get_settings`, `.env.local` with
+    `ENVIRONMENT=dev` only. `ENVIRONMENT` itself is optional here: a
+    migrate job needs nothing but the database variables.
     """
-    for name in _MIGRATION_URL_NAMES:
-        url, source = _variable(
-            name, secrets_dir=secrets_dir, local_env_file=local_env_file
-        )
-        if url:
-            return normalize_database_url(url), f"{name} from {source}"
-    raise ConfigurationError(
-        "MIGRATION_DATABASE_URL and DATABASE_URL are not set. Export one, "
-        f"provide it as a Docker secret in {secrets_dir}, or set ENVIRONMENT=dev "
-        "to read it from .env.local."
-    )
+    is_dev = os.environ.get(_ENVIRONMENT_VARIABLE, "").strip() == Environment.DEV.value
+    return _DevDatabaseSettings() if is_dev else DatabaseSettings()
 
 
 class _DevSettings(Settings):

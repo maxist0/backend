@@ -237,11 +237,11 @@ Where this section deviates from the first draft, the item says so.
   - `app_rw` is what the API, the worker, the relay and the CLI use;
   - `app_ro` is for read-only tools.
 
-  Roles belong to the cluster, so a script creates them, not Alembic: `dev/postgres-init/` for `compose.dev.yaml` (a dev reset with `down -v` is needed once), the same SQL in the test harness, and Ansible in production (I1).
+  Roles belong to the cluster, so Alembic does not create them. Since M0.9 `python -m app.cli db bootstrap` does, in dev, in the test harness and in production (I1 calls it); it replaced the initdb script `dev/postgres-init/`.
 - [x] A migration (`4e1f5d3a3e49`) sets the owner's default privileges, so that new tables need no manual grant, and grants on the existing tables.
 - [x] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events` (done with M0.4, on every audit table; `TRUNCATE` and DDL are denied on every table).
 - [x] `ALTER ROLE app_rw SET statement_timeout`, `idle_in_transaction_session_timeout`. This is the app-side request bound of M0.8; an asyncio timeout middleware would cancel transactions half-way.
-- [x] Alembic reads `MIGRATION_DATABASE_URL` (as `app_owner`) and falls back to `DATABASE_URL`. The app keeps `DATABASE_URL` (as `app_rw`).
+- [x] Alembic connects as `app_owner`, the app as `app_rw`. Since M0.9 both from `DB_HOST`, `DB_PORT`, `DB_NAME` and the role's own password (`DB_OWNER_PASSWORD`, `DB_APP_PASSWORD`) instead of one URL each.
 - [x] Alembic takes a session-level `pg_advisory_lock` on its own direct connection (not through pgBouncer) before it migrates, so two `migrate` runs never overlap. The lock is taken with a longer `lock_timeout` than the 5 s that the revisions keep. The per-revision transactions stay.
 - [x] The test harness creates the same roles: it migrates as the owner, and the app under test runs as `app_rw`, so a missing grant fails a test.
 - *A second migrate run started in parallel waits and then finds nothing to do. The API cannot change or delete an audit row (integration test with the `app_rw` role).*
@@ -337,7 +337,7 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
 ### M0.7 Settings from Docker secrets
 
 - [x] `Settings` reads Docker secrets through pydantic-settings' `secrets_dir` (`/run/secrets`, used when it exists). Today `Settings` reads neither secrets nor `*_FILE` variables (README Phase 6). Environment variables still win.
-- [x] Alembic reads `DATABASE_URL` from `/run/secrets` as well (`MIGRATION_DATABASE_URL` follows with M0.2).
+- [x] Alembic reads its database variables from `/run/secrets` as well (since M0.9 `database_settings()`, the same sources as `Settings`).
 - [ ] Deviation: the startup-guard entries for the ALTCHA HMAC key, the Garage keys, the AI provider keys, the IMAP password and the Web Push VAPID key come with the items that add those settings (M1.3, M2.4, M3.x).
 - *The stack file contains no credential in plain text.*
 
@@ -357,7 +357,16 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
 ### M0.9 CLI skeleton
 
 - [x] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
-- [ ] Commands: `audit verify` (done with M0.4), `log-level`, `flag` and `setting`. M1.5 adds `superadmin` and `seed`.
+- [x] A package `app/cli/` with one file per group, and `--env` that sets `ENVIRONMENT` for the run like `run.py dev`.
+- [x] `db bootstrap|migrate|check|setup` (owner decisions 2026-12-11, [database.md](database.md#the-db-commands)):
+  - `bootstrap` replaces `dev/postgres-init/10-roles.sql`: as a superuser it creates the roles or sets their passwords, creates the database when it is missing and hands it to `app_owner`;
+  - the database is configured as fields, not URLs: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_APP_PASSWORD`, `DB_OWNER_PASSWORD`, `DB_READONLY_PASSWORD`; the role names are fixed in code, and each process gets only its own password (breaking change, replaces `DATABASE_URL` and `MIGRATION_DATABASE_URL`);
+  - the superuser is never configured: `--superuser NAME` (default `postgres`), its password from `PGPASSWORD`, `~/.pgpass` or a prompt;
+  - passwords go to the server as SCRAM verifiers hashed by libpq; `bootstrap` refuses the public dev passwords outside `dev` and `unittest`;
+  - `check` is read only and exits with 1 on any difference; `setup` is `bootstrap` plus `migrate`;
+  - no confirmation prompt outside dev; every command prints its target with a masked password. Downgrades and new revisions stay with `alembic`.
+- [ ] Commands: `audit verify` (done with M0.4), `log-level` (M0.5), `flag` and `setting` (M0.6). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
+- [ ] The Swarm `migrate` service runs `python -m app.cli db migrate` instead of `alembic upgrade head` (deploy round).
 
 ## 5. M1: Identity and organizations
 

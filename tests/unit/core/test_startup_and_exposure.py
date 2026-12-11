@@ -31,6 +31,7 @@ DEFAULTS = {
     "JWT_SECRET_KEY": "your-super-secret-jwt-key-change-in-production",
     "ADMIN_PASSWORD": "admin",
     "ADMIN_SECRET_KEY": "admin-secret-key-change-in-production",
+    "DB_APP_PASSWORD": "app_rw",
 }
 
 
@@ -80,7 +81,8 @@ class TestStartupGuard:
             settings_factory(ENVIRONMENT=env, ADMIN_ENABLED=False)
 
     @pytest.mark.parametrize(
-        "unset", ["JWT_SECRET_KEY", "ADMIN_PASSWORD", "ADMIN_SECRET_KEY"]
+        "unset",
+        ["JWT_SECRET_KEY", "ADMIN_PASSWORD", "ADMIN_SECRET_KEY", "DB_APP_PASSWORD"],
     )
     def test_explicitly_passing_the_default_value_is_also_refused(
         self, settings_factory: SettingsFactory, unset: str

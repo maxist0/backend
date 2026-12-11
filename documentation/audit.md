@@ -9,7 +9,7 @@ How security-relevant events are recorded so that a later change or deletion is 
 | Tables, `record_audit`, sealer, verification, retention | core, `src/app/core/audit/` | every module writes events, `users` and `auth` included, which may not import a module to their right; the trail must work when the `audit` module is removed |
 | SQL functions (`audit_seal`, `audit_verify`, ...) | migration `c3d81f0b6a27` | they run as the table owner, so the application role needs no write rights on the chain |
 | Sealer loop | relay process, `python -m app.relay` | one process, one replica; see [The sealer](#the-sealer) |
-| `python -m app.cli audit verify` | `src/app/cli.py` | the operator's check |
+| `python -m app.cli audit verify` | `src/app/cli/audit.py` | the operator's check |
 | sqladmin views (events, subjects, client data) | module `audit`, `src/app/modules/audit/` | what people look at; roadmap M2.3 adds the search API and the chain status there |
 
 ## Writing an event

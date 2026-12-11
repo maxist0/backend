@@ -14,7 +14,7 @@ from app.modules import MODULES
 from tests.helpers import BACKEND_DIR, module_tables
 
 # What alembic/env.py does, in a fresh interpreter without ENVIRONMENT (like
-# the deployed migrate job, which gets only DATABASE_URL), so no other import
+# the deployed migrate job, which gets only the DB_* variables), so no other import
 # of this test session can have registered the models or built the settings.
 _ALEMBIC_IMPORTS = (
     "import app.modules\n"

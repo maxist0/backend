@@ -6,11 +6,11 @@ Daily work on the backend: run it, change it, check it. Form: how-to. The first 
 
 ```bash
 docker compose -f compose.dev.yaml up -d --wait        # Postgres 18 and Redis 7
-ENVIRONMENT=dev uv run alembic upgrade head            # PowerShell: $env:ENVIRONMENT = "dev"; ...
+uv run python -m app.cli --env dev db migrate         # first time: db setup (roles and database)
 uv run python run.py dev                               # API, worker and scheduler
 ```
 
-- Alembic needs `DATABASE_URL` in `.env.local` (with `ENVIRONMENT=dev`) or in the environment ([environment.md](environment.md)).
+- The `db` commands read their URLs from `.env.local` with `--env dev`, or from the environment ([database.md → The db commands](database.md#the-db-commands)).
 - `run.py dev --port 8001` changes the port; `--host` and `--reload` exist too. `--reload` is untested with the worker and scheduler children.
 - `fastapi dev` also works through `[tool.fastapi] entrypoint`; it needs `ENVIRONMENT` and starts no worker. Untested in this documentation pass.
 - Stop the stack with Ctrl+C; stop the containers with `docker compose -f compose.dev.yaml down`.
@@ -55,13 +55,12 @@ VS Code with Pylance reads `[tool.pyright]` in `pyproject.toml` (strict mode, `v
 | Symptom | Cause and fix |
 |---|---|
 | `ENVIRONMENT is not set` | There is no default. Start with `python run.py dev`, or export `ENVIRONMENT` |
-| `DATABASE_URL is not set` from Alembic | Alembic ignores `.env.local` unless `ENVIRONMENT=dev` is set; export `DATABASE_URL` or set `ENVIRONMENT=dev` |
-| `Database connection failed` at startup | Postgres is not running or the URL is wrong: `docker compose -f compose.dev.yaml up -d --wait`, then check `DATABASE_URL` |
+| Alembic or `db migrate` fails with "password authentication failed for user app_owner" | Without `ENVIRONMENT=dev` (or `--env dev`) `.env.local` is not read and the public defaults apply; or the roles do not exist yet: run `db setup` |
+| `Database connection failed` at startup | Postgres is not running, the roles do not exist, or `DB_*` is wrong: `docker compose -f compose.dev.yaml up -d --wait`, `uv run python -m app.cli --env dev db check` |
 | The startup guard names variables | `ENVIRONMENT` is not `dev` or `unittest`, and a secret is a default or too short ([environment.md](environment.md#startup-guard)) |
 | The app stops at import with "A title must be provided" | `APP_NAME` is empty, in `.env.local` or the environment (a copy of a `.env` template from before 2026-11-22 has `APP_NAME=`). Set a value or remove the line |
-| `DATABASE_URL uses the asyncpg driver` | The driver is psycopg 3: use `postgresql+psycopg://` (or `postgresql://`) |
 | `The database driver (psycopg) cannot run on Windows' ProactorEventLoop` | Start the API with `python run.py dev` or `fastapi dev`, and the worker with `python -m app.worker` |
-| Port 8000, 5432 or 6379 is taken | `--port` for the API; `DEV_POSTGRES_PORT` and `DEV_REDIS_PORT` for the containers, with matching URLs in `.env.local` |
+| Port 8000, 5432 or 6379 is taken | `--port` for the API; `DEV_POSTGRES_PORT` and `DEV_REDIS_PORT` for the containers, with matching `DB_PORT`, `CACHE_PORT` and `TASKIQ_*_URL` in `.env.local` |
 | A failed task is never retried | The scheduler is not running; `run.py dev` starts it ([redis.md](redis.md)) |
 | Integration tests fail at fixture setup | The Docker daemon is not running; start Docker and retry |
 | Imports or the editor look broken | `uv sync --reinstall`, then select `.venv` as the interpreter |
