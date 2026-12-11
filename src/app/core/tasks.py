@@ -337,6 +337,16 @@ async def get_task_db(
     Raises:
         RuntimeError: The process is not a worker (no `WORKER_STARTUP`).
     """
+    async with task_session_factory(state)() as session:
+        yield session
+
+
+def task_session_factory(state: TaskiqState) -> async_sessionmaker[AsyncSession]:
+    """The worker's session factory, opened by `open_task_db`.
+
+    Raises:
+        RuntimeError: The process is not a worker (no `WORKER_STARTUP`).
+    """
     session_factory: async_sessionmaker[AsyncSession] | None = state.get(
         _STATE_SESSION_FACTORY
     )
@@ -345,8 +355,7 @@ async def get_task_db(
             "TaskDbSession needs a worker process: the database is opened at "
             "WORKER_STARTUP."
         )
-    async with session_factory() as session:
-        yield session
+    return session_factory
 
 
 TaskDbSession = Annotated[AsyncSession, TaskiqDepends(get_task_db)]

@@ -4,7 +4,8 @@
 and metrics routes, the routers of every module in `MODULES` under
 `API_PREFIX`, the problem-details error handlers, optional admin) without
 any I/O. The lifespan opens the resources (logging, DB engine, Redis, cache,
-taskiq broker) and closes them again, also when startup fails half-way.
+runtime flags and the control loop, taskiq broker) and closes them again,
+also when startup fails half-way.
 `app = create_app()` is the entrypoint for uvicorn, `fastapi run` and
 `run.py`; importing this module requires `ENVIRONMENT` to be set.
 """
@@ -24,6 +25,7 @@ from app.core.admin import create_admin
 from app.core.cache import close_cache, close_redis, open_redis, setup_cache
 from app.core.config import Settings, get_settings
 from app.core.contract import admin_access
+from app.core.control import start_control, stop_control
 from app.core.database import (
     build_engine,
     close_db,
@@ -109,6 +111,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         stack.push_async_callback(close_redis, app.state.redis)
         setup_cache(settings)
         stack.push_async_callback(close_cache)
+
+        # Runtime flags and settings: first load, then follow every change.
+        control = await start_control(
+            app.state.registry, session_factory, app.state.redis, settings
+        )
+        stack.push_async_callback(stop_control, control)
 
         # Taskiq broker for enqueueing. Shared tasks (`app.core.task`) send
         # to the default broker; a later lifespan replaces it.

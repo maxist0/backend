@@ -279,6 +279,7 @@ Every setting is an environment variable read by `Settings` (`src/app/core/confi
 | `OUTBOX_RETENTION_HOURS` | `168` | `24..8760`. Sent outbox rows and inbox rows older than this are deleted daily |
 | `RELAY_METRICS_HOST` | `127.0.0.1` | Address of the relay's Prometheus endpoint; a container sets `0.0.0.0` |
 | `RELAY_METRICS_PORT` | `9001` | Port of the relay's Prometheus endpoint |
+| `RUNTIME_RELOAD_SECONDS` | `30.0` | `1..300`. Every process reloads runtime flags and settings on an announced change and at least this often ([runtime-config.md](documentation/runtime-config.md)) |
 | `AUDIT_SEAL_SECONDS` | `5.0` | `0.5..60`. How often the relay's sealer chains new audit events ([audit.md](documentation/audit.md)) |
 | `AUDIT_RETENTION_DAYS` | `365` | `365..3650`. Closed audit chains older than this are deleted daily; the SQL function refuses less than 365 |
 | `AUDIT_PII_RETENTION_DAYS` | `90` | `1..365`. Client IP and user agent of audit events are deleted after this |

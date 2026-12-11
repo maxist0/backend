@@ -57,7 +57,8 @@ KILL_SWITCH = kill_switch_name("notes")
 
 
 @pytest.fixture(autouse=True)
-def _probe_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+def _probe_runtime(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001 - `client` only orders the fixtures: its lifespan installs first
+    """The probe registry, installed after the app's lifespan installed its own."""
     reset_runtime(monkeypatch)
     install_runtime(REGISTRY)
 
@@ -88,13 +89,12 @@ def _events(db: Db, event_type: str) -> list[dict[str, object]]:
 
 
 async def _set_undeclared(s: AsyncSession) -> None:
-    await set_flag(s, REGISTRY, "notes.unknown", enabled=True, actor=SYSTEM_ACTOR)
+    await set_flag(s, "notes.unknown", enabled=True, actor=SYSTEM_ACTOR)
 
 
 async def _set_percent_above_100(s: AsyncSession) -> None:
     await set_flag(
         s,
-        REGISTRY,
         "notes.pinning",
         enabled=True,
         rollout_percent=101,
@@ -103,15 +103,12 @@ async def _set_percent_above_100(s: AsyncSession) -> None:
 
 
 async def _roll_out_kill_switch(s: AsyncSession) -> None:
-    await set_flag(
-        s, REGISTRY, KILL_SWITCH, enabled=True, rollout_percent=50, actor=SYSTEM_ACTOR
-    )
+    await set_flag(s, KILL_SWITCH, enabled=True, rollout_percent=50, actor=SYSTEM_ACTOR)
 
 
 async def _override_kill_switch(s: AsyncSession) -> None:
     await set_flag_override(
         s,
-        REGISTRY,
         KILL_SWITCH,
         SubjectType.USER,
         uuid.uuid4(),
@@ -128,7 +125,6 @@ class TestFlags:
             client,
             lambda s: set_flag(
                 s,
-                REGISTRY,
                 "notes.pinning",
                 enabled=False,
                 rollout_percent=25,
@@ -137,9 +133,7 @@ class TestFlags:
         )
         _in_session(
             client,
-            lambda s: set_flag(
-                s, REGISTRY, "notes.pinning", enabled=True, actor=SYSTEM_ACTOR
-            ),
+            lambda s: set_flag(s, "notes.pinning", enabled=True, actor=SYSTEM_ACTOR),
         )
 
         row = db.one("SELECT enabled, rollout_percent FROM runtime_flags")
@@ -147,11 +141,11 @@ class TestFlags:
 
         cleared = _in_session(
             client,
-            lambda s: clear_flag(s, REGISTRY, "notes.pinning", actor=SYSTEM_ACTOR),
+            lambda s: clear_flag(s, "notes.pinning", actor=SYSTEM_ACTOR),
         )
         again = _in_session(
             client,
-            lambda s: clear_flag(s, REGISTRY, "notes.pinning", actor=SYSTEM_ACTOR),
+            lambda s: clear_flag(s, "notes.pinning", actor=SYSTEM_ACTOR),
         )
 
         assert (cleared, again) == (True, False)
@@ -211,9 +205,7 @@ class TestFlags:
     ) -> None:
         _in_session(
             client,
-            lambda s: set_flag(
-                s, REGISTRY, KILL_SWITCH, enabled=False, actor=SYSTEM_ACTOR
-            ),
+            lambda s: set_flag(s, KILL_SWITCH, enabled=False, actor=SYSTEM_ACTOR),
         )
 
         assert db.scalar("SELECT enabled FROM runtime_flags") is False
@@ -230,7 +222,6 @@ class TestOverrides:
             client,
             lambda s: set_flag_override(
                 s,
-                REGISTRY,
                 "notes.pinning",
                 SubjectType.USER,
                 user,
@@ -241,7 +232,7 @@ class TestOverrides:
         removed = _in_session(
             client,
             lambda s: clear_flag_override(
-                s, REGISTRY, "notes.pinning", SubjectType.USER, user, actor=admin
+                s, "notes.pinning", SubjectType.USER, user, actor=admin
             ),
         )
 
@@ -263,7 +254,6 @@ class TestOverrides:
             client,
             lambda s: set_flag_override(
                 s,
-                REGISTRY,
                 "notes.pinning",
                 SubjectType.ORG,
                 org,
@@ -282,7 +272,6 @@ class TestOverrides:
             client,
             lambda s: clear_flag_override(
                 s,
-                REGISTRY,
                 "notes.pinning",
                 SubjectType.ORG,
                 uuid.uuid4(),
@@ -300,11 +289,11 @@ class TestSettings:
     ) -> None:
         stored = _in_session(
             client,
-            lambda s: set_setting(s, REGISTRY, "notes.ratio", 1, actor=SYSTEM_ACTOR),
+            lambda s: set_setting(s, "notes.ratio", 1, actor=SYSTEM_ACTOR),
         )
         reset = _in_session(
             client,
-            lambda s: reset_setting(s, REGISTRY, "notes.ratio", actor=SYSTEM_ACTOR),
+            lambda s: reset_setting(s, "notes.ratio", actor=SYSTEM_ACTOR),
         )
 
         assert stored == 1.0
@@ -323,7 +312,7 @@ class TestSettings:
             _in_session(
                 client,
                 lambda s: set_setting(
-                    s, REGISTRY, "notes.max_length", 10_001, actor=SYSTEM_ACTOR
+                    s, "notes.max_length", 10_001, actor=SYSTEM_ACTOR
                 ),
             )
 
@@ -335,15 +324,12 @@ class TestSnapshot:
         user = uuid.uuid4()
         _in_session(
             client,
-            lambda s: set_flag(
-                s, REGISTRY, "notes.pinning", enabled=True, actor=SYSTEM_ACTOR
-            ),
+            lambda s: set_flag(s, "notes.pinning", enabled=True, actor=SYSTEM_ACTOR),
         )
         _in_session(
             client,
             lambda s: set_flag_override(
                 s,
-                REGISTRY,
                 "notes.pinning",
                 SubjectType.USER,
                 user,
@@ -353,9 +339,7 @@ class TestSnapshot:
         )
         _in_session(
             client,
-            lambda s: set_setting(
-                s, REGISTRY, "notes.max_length", 42, actor=SYSTEM_ACTOR
-            ),
+            lambda s: set_setting(s, "notes.max_length", 42, actor=SYSTEM_ACTOR),
         )
         assert flag_enabled("notes.pinning") is False
 

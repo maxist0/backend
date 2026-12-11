@@ -1,8 +1,10 @@
 """Changing flags and settings: checked against the registry, audited, committed.
 
 Each function is one use case: it locks the current row, writes, records a
-`core.*` audit event and commits. The CLI calls them today, the admin API
-with roadmap M2.2. See documentation/runtime-config.md#changing-values.
+`core.*` audit event, commits and then announces the change to every process.
+The declarations come from the registry `install_runtime` set. The CLI calls
+them today, the admin API with roadmap M2.2. See
+documentation/runtime-config.md#changing-values.
 """
 
 import uuid
@@ -15,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit.models import AuditValue, CoreAuditEvent
 from app.core.audit.write import Actor, record_audit
 from app.core.contract import Flag, RuntimeSetting, RuntimeValue
-from app.core.registry import Registry
 from app.core.runtime.models import FlagOverride, FlagValue, SettingValue, SubjectType
+from app.core.runtime.state import announce_change, installed_registry
 
 
 class RuntimeConfigError(ValueError):
@@ -25,7 +27,6 @@ class RuntimeConfigError(ValueError):
 
 async def set_flag(
     db: AsyncSession,
-    registry: Registry,
     name: str,
     *,
     enabled: bool,
@@ -36,7 +37,6 @@ async def set_flag(
 
     Args:
         db: A session without an open transaction; committed here.
-        registry: The registry of `MODULES`.
         name: A declared flag.
         enabled: The value for callers outside the rollout and overrides.
         rollout_percent: 0 to 100; that share of signed-in users gets the
@@ -46,10 +46,11 @@ async def set_flag(
     Raises:
         RuntimeConfigError: An undeclared flag, a percentage outside 0 to 100,
             or a rollout on a kill switch.
+        RuntimeNotReadyError: `install_runtime` has not run in this process.
     """
-    _declared_flag(registry, name)
+    _declared_flag(name)
     if rollout_percent is not None:
-        if name in registry.kill_switches:
+        if name in installed_registry().kill_switches:
             raise RuntimeConfigError(f"kill switch {name!r} takes no rollout")
         if not 0 <= rollout_percent <= 100:  # noqa: PLR2004 - a percentage
             raise RuntimeConfigError("rollout_percent must be between 0 and 100")
@@ -69,11 +70,10 @@ async def set_flag(
     )
     await _audit_flag(db, name, old, (enabled, rollout_percent), actor)
     await db.commit()
+    await announce_change()
 
 
-async def clear_flag(
-    db: AsyncSession, registry: Registry, name: str, *, actor: Actor
-) -> bool:
+async def clear_flag(db: AsyncSession, name: str, *, actor: Actor) -> bool:
     """Return a flag to its declared default; overrides stay.
 
     Returns:
@@ -82,7 +82,7 @@ async def clear_flag(
     Raises:
         RuntimeConfigError: An undeclared flag.
     """
-    _declared_flag(registry, name)
+    _declared_flag(name)
     old = (
         await db.execute(
             delete(FlagValue)
@@ -95,12 +95,12 @@ async def clear_flag(
         return False
     await _audit_flag(db, name, (old.enabled, old.rollout_percent), None, actor)
     await db.commit()
+    await announce_change()
     return True
 
 
 async def set_flag_override(
     db: AsyncSession,
-    registry: Registry,
     name: str,
     subject_type: SubjectType,
     subject_id: uuid.UUID,
@@ -113,7 +113,7 @@ async def set_flag_override(
     Raises:
         RuntimeConfigError: An undeclared flag or a kill switch.
     """
-    _overridable_flag(registry, name)
+    _overridable_flag(name)
     key = (
         (FlagOverride.flag == name)
         & (FlagOverride.subject_type == subject_type)
@@ -135,11 +135,11 @@ async def set_flag_override(
     )
     await _audit_override(db, name, subject_type, subject_id, (old, enabled), actor)
     await db.commit()
+    await announce_change()
 
 
 async def clear_flag_override(
     db: AsyncSession,
-    registry: Registry,
     name: str,
     subject_type: SubjectType,
     subject_id: uuid.UUID,
@@ -154,7 +154,7 @@ async def clear_flag_override(
     Raises:
         RuntimeConfigError: An undeclared flag or a kill switch.
     """
-    _overridable_flag(registry, name)
+    _overridable_flag(name)
     old = await db.scalar(
         delete(FlagOverride)
         .where(
@@ -169,11 +169,12 @@ async def clear_flag_override(
         return False
     await _audit_override(db, name, subject_type, subject_id, (old, None), actor)
     await db.commit()
+    await announce_change()
     return True
 
 
 async def set_setting(
-    db: AsyncSession, registry: Registry, name: str, value: object, *, actor: Actor
+    db: AsyncSession, name: str, value: object, *, actor: Actor
 ) -> RuntimeValue:
     """Change a runtime setting.
 
@@ -184,7 +185,7 @@ async def set_setting(
         RuntimeConfigError: An undeclared setting, or a value the
             declaration does not allow (type, bounds, choices).
     """
-    declaration = _declared_setting(registry, name)
+    declaration = _declared_setting(name)
     try:
         checked = declaration.check(value)
     except ValueError as exc:
@@ -201,12 +202,11 @@ async def set_setting(
     )
     await _audit_setting(db, name, old, checked, actor)
     await db.commit()
+    await announce_change()
     return checked
 
 
-async def reset_setting(
-    db: AsyncSession, registry: Registry, name: str, *, actor: Actor
-) -> bool:
+async def reset_setting(db: AsyncSession, name: str, *, actor: Actor) -> bool:
     """Return a runtime setting to its declared default.
 
     Returns:
@@ -215,7 +215,7 @@ async def reset_setting(
     Raises:
         RuntimeConfigError: An undeclared setting.
     """
-    _declared_setting(registry, name)
+    _declared_setting(name)
     old = await db.scalar(
         delete(SettingValue)
         .where(SettingValue.name == name)
@@ -226,25 +226,26 @@ async def reset_setting(
         return False
     await _audit_setting(db, name, old, None, actor)
     await db.commit()
+    await announce_change()
     return True
 
 
-def _declared_flag(registry: Registry, name: str) -> Flag:
-    flag = registry.flags.get(name)
+def _declared_flag(name: str) -> Flag:
+    flag = installed_registry().flags.get(name)
     if flag is None:
         raise RuntimeConfigError(f"flag {name!r} is not declared")
     return flag
 
 
-def _overridable_flag(registry: Registry, name: str) -> Flag:
-    flag = _declared_flag(registry, name)
-    if name in registry.kill_switches:
+def _overridable_flag(name: str) -> Flag:
+    flag = _declared_flag(name)
+    if name in installed_registry().kill_switches:
         raise RuntimeConfigError(f"kill switch {name!r} takes no overrides")
     return flag
 
 
-def _declared_setting(registry: Registry, name: str) -> RuntimeSetting:
-    setting = registry.runtime_settings.get(name)
+def _declared_setting(name: str) -> RuntimeSetting:
+    setting = installed_registry().runtime_settings.get(name)
     if setting is None:
         raise RuntimeConfigError(f"runtime setting {name!r} is not declared")
     return setting

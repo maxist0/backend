@@ -13,6 +13,7 @@ import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import pytest
 import redis.exceptions
@@ -288,6 +289,7 @@ import asyncio, json
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.multiprocess import MultiProcessCollector
 from taskiq.message import TaskiqMessage
+from taskiq import TaskiqEvents
 from taskiq.middlewares import PrometheusMiddleware, SmartRetryMiddleware
 
 import app.worker as w
@@ -319,6 +321,12 @@ print(json.dumps({
     "metrics_dir": str(w.METRICS_DIR),
     "probe_counted": 'received_tasks_total{task_name="probe"} 1.0' in metrics,
     "selector_loop": seen["loop_factory"] is asyncio.SelectorEventLoop,
+    "startup_hooks": [
+        h.__name__ for h in w.broker.event_handlers[TaskiqEvents.WORKER_STARTUP]
+    ],
+    "shutdown_hooks": [
+        h.__name__ for h in w.broker.event_handlers[TaskiqEvents.WORKER_SHUTDOWN]
+    ],
 }))
 """
     env = {
@@ -371,6 +379,14 @@ class TestWorkerRoot:
         """The metrics server reads only these files; in-memory values are lost."""
         assert worker_root["metrics_dir"] == worker_root["expected_metrics_dir"]
         assert worker_root["probe_counted"] is True
+
+    def test_each_worker_process_follows_runtime_flags(
+        self, worker_root: dict[str, object]
+    ) -> None:
+        """The control loop starts after the task database it loads from."""
+        startup = cast("list[str]", worker_root["startup_hooks"])
+        assert startup.index("start_worker_control") > startup.index("open_task_db")
+        assert "stop_worker_control" in cast("list[str]", worker_root["shutdown_hooks"])
 
     def test_entry_point_runs_on_a_selector_event_loop(
         self, worker_root: dict[str, object]

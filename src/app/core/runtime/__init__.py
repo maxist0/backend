@@ -18,15 +18,16 @@ from app.core.runtime.state import (
     FlagRule,
     RuntimeNotReadyError,
     RuntimeSnapshot,
+    announce_change,
     flag_enabled,
     install_runtime,
     installed_registry,
     module_enabled,
     read_snapshot,
+    refresh_runtime,
     reload_runtime,
     rollout_bucket,
     runtime_setting,
-    snapshot_age,
 )
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "RuntimeSnapshot",
     "SettingValue",
     "SubjectType",
+    "announce_change",
     "clear_flag",
     "clear_flag_override",
     "flag_enabled",
@@ -45,6 +47,7 @@ __all__ = [
     "installed_registry",
     "module_enabled",
     "read_snapshot",
+    "refresh_runtime",
     "reload_runtime",
     "reset_setting",
     "rollout_bucket",
@@ -52,5 +55,4 @@ __all__ = [
     "set_flag",
     "set_flag_override",
     "set_setting",
-    "snapshot_age",
 ]

@@ -6,16 +6,17 @@ or Redis. See documentation/runtime-config.md.
 """
 
 import hashlib
-import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from prometheus_client import Counter, Gauge
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.contract import RuntimeValue
+from app.core.errors import log_unexpected_error
 from app.core.logging import get_logger
 from app.core.registry import Registry, kill_switch_name
 from app.core.runtime.models import FlagOverride, FlagValue, SettingValue, SubjectType
@@ -56,28 +57,58 @@ class RuntimeNotReadyError(RuntimeError):
     """A flag or setting was read before `install_runtime` ran in this process."""
 
 
+type Notify = Callable[[], Awaitable[None]]
+
+
 @dataclass(slots=True)
 class _Runtime:
     registry: Registry | None = None
     snapshot: RuntimeSnapshot = field(default_factory=RuntimeSnapshot)
-    # `time.monotonic()` of the last successful load; None before the first.
-    loaded_at: float | None = None
+    # Tells every process that a value changed (`app.core.control.announce`).
+    notify: Notify | None = None
 
 
 _runtime = _Runtime()
 
+# In a worker, prometheus_client keeps one value per process; "min" reports
+# the oldest snapshot of them, which is what an alert must see.
+SNAPSHOT_LOADED = Gauge(
+    "runtime_snapshot_loaded_timestamp_seconds",
+    "Unix time of the last successful load of runtime flags and settings.",
+    multiprocess_mode="min",
+)
+RELOAD_ERRORS = Counter(
+    "runtime_reload_errors_total",
+    "Reloads of runtime flags and settings that failed; the old values stay.",
+)
+
 
 def install_runtime(
-    registry: Registry, snapshot: RuntimeSnapshot | None = None
+    registry: Registry,
+    snapshot: RuntimeSnapshot | None = None,
+    *,
+    notify: Notify | None = None,
 ) -> None:
     """Make `registry` and `snapshot` (default: no changes) this process's state.
 
-    Composition roots call it at startup before the first load; tests call
-    it to set values without a database.
+    Composition roots call it at startup (through `app.core.control`) before
+    the first load; tests call it to set values without a database.
+
+    Args:
+        registry: The registry of `MODULES`.
+        snapshot: Values to start with instead of the defaults.
+        notify: Called after each committed change; without it the other
+            processes see the change with their next periodic reload.
     """
     _runtime.registry = registry
     _runtime.snapshot = snapshot or RuntimeSnapshot()
-    _runtime.loaded_at = None if snapshot is None else time.monotonic()
+    _runtime.notify = notify
+
+
+async def announce_change() -> None:
+    """Tell every process to reload; call it after the commit of a change."""
+    if _runtime.notify is not None:
+        await _runtime.notify()
 
 
 def installed_registry() -> Registry:
@@ -92,13 +123,6 @@ def installed_registry() -> Registry:
             "(install_runtime)"
         )
     return _runtime.registry
-
-
-def snapshot_age() -> float | None:
-    """Seconds since the last successful load; None before the first."""
-    if _runtime.loaded_at is None:
-        return None
-    return time.monotonic() - _runtime.loaded_at
 
 
 async def read_snapshot(db: AsyncSession, registry: Registry) -> RuntimeSnapshot:
@@ -155,7 +179,19 @@ async def reload_runtime(session_factory: async_sessionmaker[AsyncSession]) -> N
     async with session_factory() as db:
         snapshot = await read_snapshot(db, registry)
     _runtime.snapshot = snapshot
-    _runtime.loaded_at = time.monotonic()
+    SNAPSHOT_LOADED.set_to_current_time()
+
+
+async def refresh_runtime(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """`reload_runtime` for the control loop: a failure is counted and logged.
+
+    The old values stay until a later reload succeeds.
+    """
+    try:
+        await reload_runtime(session_factory)
+    except Exception as exc:  # noqa: BLE001 - the process keeps serving with the last values
+        RELOAD_ERRORS.inc()
+        log_unexpected_error(logger, "runtime.reload_failed", exc)
 
 
 def rollout_bucket(flag: str, user_id: uuid.UUID) -> int:

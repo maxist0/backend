@@ -7,8 +7,9 @@
 Importing this module builds the broker from `get_settings()` (so
 `ENVIRONMENT` must be set) and makes it the default broker of the shared
 tasks. Importing `app.modules` registers every module's tasks
-(`Module.tasks`); the core's own tasks come with `app.core.tasks`. Logging
-is configured per worker process in the `WORKER_STARTUP` hook, not here.
+(`Module.tasks`); the core's own tasks come with `app.core.tasks`. Logging,
+the task database and the runtime flags (with their control loop) are set up
+per worker process in the `WORKER_STARTUP` hooks, not here.
 
 The worker broker carries the retry and Prometheus middlewares; the API
 builds its own broker without them. `python -m app.worker` exists for
@@ -22,7 +23,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from taskiq import AcknowledgeType, async_shared_broker
+from taskiq import AcknowledgeType, TaskiqEvents, TaskiqState, async_shared_broker
 from taskiq.api import run_receiver_task
 
 # prometheus_client decides once, when it is first imported, whether metric
@@ -40,19 +41,55 @@ METRICS_DIR = Path(
 METRICS_DIR.mkdir(parents=True, exist_ok=True)
 
 from app.core import get_settings  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
+from app.core.cache import close_redis, open_redis  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
+from app.core.control import start_control, stop_control  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
 from app.core.registry import build_registry  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
 from app.core.tasks import (  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
     build_retry_source,
     build_scheduler,
     build_worker_broker,
+    task_session_factory,
 )
 from app.modules import MODULES  # noqa: E402 - after the env var; registers every module's tasks
+
+_STATE_CONTROL_REDIS = "control_redis"
+_STATE_CONTROL_TASK = "control_task"
+
+
+async def start_worker_control(state: TaskiqState) -> None:
+    """Load runtime flags and follow their changes in a worker (`WORKER_STARTUP`).
+
+    Runs after `open_task_db`, which registered its hook first.
+    """
+    settings = get_settings()
+    client = await open_redis(settings)
+    try:
+        state[_STATE_CONTROL_TASK] = await start_control(
+            registry, task_session_factory(state), client, settings
+        )
+    except BaseException:
+        await close_redis(client)
+        raise
+    state[_STATE_CONTROL_REDIS] = client
+
+
+async def stop_worker_control(state: TaskiqState) -> None:
+    """Stop the control loop and close its Redis client (`WORKER_SHUTDOWN`)."""
+    task = state.pop(_STATE_CONTROL_TASK, None)
+    if task is not None:
+        await stop_control(task)
+    client = state.pop(_STATE_CONTROL_REDIS, None)
+    if client is not None:
+        await close_redis(client)
+
 
 # The same checks as the API's: a broken module declaration stops the worker.
 registry = build_registry(MODULES)
 _settings = get_settings()
 retry_source = build_retry_source(_settings)
 broker = build_worker_broker(_settings, retry_source, METRICS_DIR)
+broker.add_event_handler(TaskiqEvents.WORKER_STARTUP, start_worker_control)
+broker.add_event_handler(TaskiqEvents.WORKER_SHUTDOWN, stop_worker_control)
 async_shared_broker.default_broker(broker)
 scheduler = build_scheduler(broker, retry_source)
 

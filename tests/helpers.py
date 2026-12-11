@@ -230,7 +230,7 @@ def reset_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     for attribute, value in (
         ("registry", None),
         ("snapshot", RuntimeSnapshot()),
-        ("loaded_at", None),
+        ("notify", None),
     ):
         monkeypatch.setattr(f"app.core.runtime.state._runtime.{attribute}", value)
 

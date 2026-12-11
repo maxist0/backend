@@ -259,6 +259,10 @@ class Settings(DatabaseSettings):
     RELAY_METRICS_HOST: str = "127.0.0.1"
     RELAY_METRICS_PORT: int = Field(default=9001, ge=1, le=65_535)
 
+    # Runtime flags and settings. Every process reloads them on an announced
+    # change and at least this often, in case an announcement was lost.
+    RUNTIME_RELOAD_SECONDS: float = Field(default=30.0, ge=1, le=300)
+
     # Audit trail. The relay's sealer chains new events this often.
     AUDIT_SEAL_SECONDS: float = Field(default=5.0, ge=0.5, le=60)
     # Closed chains older than this are deleted daily. The SQL function

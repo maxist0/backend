@@ -7,7 +7,8 @@ needs a direct connection, never one through pgBouncer in transaction mode.
 See documentation/outbox.md#the-relay.
 
 The same process runs the audit sealer every `AUDIT_SEAL_SECONDS`
-(documentation/audit.md#the-sealer).
+(documentation/audit.md#the-sealer) and follows runtime flags and settings
+through the control loop (documentation/runtime-config.md).
 """
 
 import asyncio
@@ -19,7 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from taskiq import async_shared_broker
 
 from app.core.audit import oldest_unsealed_age, seal_pending
+from app.core.cache import close_redis, open_redis
 from app.core.config import Settings, get_settings
+from app.core.control import start_control, stop_control
 from app.core.database import (
     build_engine,
     close_db,
@@ -99,6 +102,8 @@ async def run_relay() -> None:
     broker = build_broker(settings)
     await broker.startup()
     async_shared_broker.default_broker(broker)
+    redis_client = await open_redis(settings)
+    control = await start_control(registry, session_factory, redis_client, settings)
     start_http_server(settings.RELAY_METRICS_PORT, settings.RELAY_METRICS_HOST)
     logger.info("relay.startup", topics=sorted(registry.subscriptions))
     sealer = asyncio.create_task(run_sealer(session_factory, settings))
@@ -131,6 +136,8 @@ async def run_relay() -> None:
         sealer.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sealer
+        await stop_control(control)
+        await close_redis(redis_client)
         await broker.shutdown()
         await close_db(engine)
 
