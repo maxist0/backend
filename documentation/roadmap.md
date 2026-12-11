@@ -46,9 +46,9 @@ A module imports only modules to its left. `config`, `audit` and `jobs` import n
 | Module | Responsibility | Milestone |
 |---|---|---|
 | `users` | profile, preferences, onboarding tracker, data export, account deletion with a 30-day grace period | built, extended in M1.4 |
-| `auth` | register, login, tokens, sessions, TOTP, passkeys, API keys, step-up, ALTCHA | built, extended in M1.3 |
-| `permissions` | dual-scope RBAC: platform roles and organization roles, `require_permission` | M1.1 |
-| `organizations` | organizations, memberships, invitations, custom organization roles | M1.2 |
+| `auth` | register, login, tokens, sessions, TOTP, passkeys, API keys, step-up, ALTCHA | built, extended in M1.0 and M1.3 |
+| `permissions` | permission catalogue and closure, fixed platform roles with time ranges, `require_platform_permission` | M1.1 |
+| `organizations` | organizations, memberships, invitations, default and custom roles, several roles per member, groups, resource grants, `require_org_permission` | M1.2, M1.6 |
 | `notification` | email, in-app bell, Web Push, digests, opt-out matrix, editable templates | M2.4 |
 | `storage` | Garage (S3), presigned URLs, file metadata, virus scan, thumbnails | M3.1 |
 | `legal` | versioned terms, privacy policy, imprint, cookie consent, acceptance tracking | M2.5 |
@@ -175,8 +175,8 @@ Owner decisions taken while planning. Each gets an ADR when its item starts; the
 | 0019 | Default module set and layers ([1.2](#12-layers-and-import-order)); the core may still change during development | amends 0001 and 0008 |
 | 0020 | Module contract v2 with admin contributions ([1.4](#14-module-contract-v2)) | amends 0001, supersedes 0006 |
 | 0021 | Admin plane behind WireGuard, one SPA on two hosts, sqladmin in an iframe behind ForwardAuth, writes in `prod` only on an allowlist | D2 |
-| 0022 | Dual-scope RBAC in the database, permissions declared by modules, none in the JWT | D3 |
-| 0023 | Organizations are optional; a user can be in none, one or many; shared schema with `org_id` and row-level security as a safety net | |
+| 0022 | Dual-scope RBAC in the database, permissions declared by modules, none in the JWT; refined 2026-12-11: fixed role sets, `implies`/`own`/`sensitive`, platform roles with time ranges and 2FA, impersonation ([proposed](adr/0022-permissions-platform-roles-and-declared-permissions.md)) | D3 |
+| 0023 | Organizations are optional; a user can be in none, one or many; shared schema with `org_id` and row-level security as a safety net; refined 2026-12-11: several roles per member, groups, custom roles with holder limits, resource grants with a restricted mode ([proposed](adr/0023-organizations-roles-groups-and-resource-access.md)) | |
 | 0024 | Transactional outbox and an inbox for deduplication | |
 | 0025 | Tamper-evident audit trail: pseudonymised hash chain, external checkpoints, 365-day retention | README Phase 7 audit retention |
 | 0026 | One server, Swarm, Traefik v3, one PostgreSQL, two Valkey instances | D11 for now |
@@ -186,14 +186,14 @@ Owner decisions taken while planning. Each gets an ADR when its item starts; the
 
 Other decisions of the day: no SSO; account deletion is a soft delete with a 30-day grace period, then anonymisation; feature flags are built in, no external service; support reads inbound mail over IMAP; deployment files move to their own infrastructure repository.
 
-AGENTS.md rules that change when the items land: "Roles and permissions (D3) ... are deferred; do not build them" (M1.1), the `admin_views` field (M0.1), the 2FA stubs (M1.3), the audit table `auth_audit_log` (M0.4).
+AGENTS.md rules that change when the items land: "Roles and permissions (D3) ... are deferred; do not build them" (M1.1), the `admin_views` field (M0.1), the 2FA stubs (M1.0), the audit table `auth_audit_log` (M0.4).
 
 ## 3. Milestones
 
 | Milestone | Goal | Items | Needs |
 |---|---|---|---|
 | M0 Foundation | the primitives every module builds on | M0.1–M0.9 | readability refactor done |
-| M1 Identity and organizations | who may do what, where | M1.1–M1.5 | M0 |
+| M1 Identity and organizations | who may do what, where | M1.0–M1.6 | M0 |
 | M2 Operations | run and support the product | M2.1–M2.6 | M1 |
 | M3 Features | storage, support, news, AI | M3.1–M3.4 | M2 (storage needs only M1) |
 | Track I | one hardened server, admin plane, backups | I1–I8 | runs in parallel; I4 before M2.6 is used outside dev |
@@ -391,38 +391,65 @@ Skeleton, `db`, `flag`, `setting` and `log-level` commands done on 2026-12-11.
   - no confirmation prompt outside dev; every command prints its target with a masked password. Downgrades and new revisions stay with `alembic`.
 - [x] `audit verify` (done with M0.4), moved to `app/cli/audit.py`.
 - [x] `flag` and `setting` (M0.6, [runtime-config.md](runtime-config.md#the-cli)). Both log to stderr, so stdout carries only the results.
-- [x] `log-level` (M0.5, [logging.md](logging.md#runtime-log-levels)). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
+- [x] `log-level` (M0.5, [logging.md](logging.md#runtime-log-levels)). M1.1 adds `superadmin`, M1.5 `seed` (application data such as default flags; `db bootstrap` is the cluster part).
 - [ ] The Swarm `migrate` service runs `python -m app.cli db migrate` instead of `alembic upgrade head` (deploy round).
 
 ## 5. M1: Identity and organizations
 
+Refined on 2026-12-11 with the owner ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)): PostgreSQL only, no authorization package or service; fixed role sets, modules add permissions but never roles; several roles per member, to users and groups; time ranges, scheduled starts, reasons and history on every assignment; resource grants with a restricted mode. The order of work is M1.0, M1.1, M1.2, M1.6, M1.3, M1.4, M1.5.
+
+### M1.0 TOTP (pulled forward from M1.3)
+
+- [ ] TOTP with recovery codes (hashed, single use); the three `/auth/2fa/*` stubs go away. Evaluate `pyotp` (maintained as of 2026-12-10).
+- [ ] Tokens carry `amr`, so a session can prove a second factor. Platform roles (M1.1) depend on it.
+- *An account with TOTP cannot sign in without the second factor or a recovery code; a used recovery code fails the second time.*
+
 ### M1.1 `permissions`
 
-- [ ] ADR 0022. Tables `roles` (scope `platform` or `organization`, `org_id` for custom organization roles), `role_permissions`, `platform_role_assignments`. Organization memberships carry their role (M1.2).
-- [ ] Built-in roles: platform `superadmin`, `admin`, `support`; organization `owner`, `admin`, `member`. A custom organization role may hold only organization-scope permissions.
-- [ ] `require_permission("support:ticket.reply")` as a route dependency, deny by default, listed before `Idempotent`. Organization routes resolve the organization from the path.
-- [ ] Permission checks read a per-user permission set cached in Redis and keyed by a permission version that every role change increments. The JWT carries no permissions.
-- [ ] `GET /users/me/permissions` replaces the placeholders `roles` and `permissions` in `UserResponse` (known issue 40).
-- [ ] Admin contribution: roles page, assignment, audit of every change, step-up for platform roles.
-- *A user without the permission gets 403 on every route that names it; a role change takes effect on the next request.*
+- [ ] ADR 0022 accepted. `Permission` gains `implies`, `own`, `sensitive`, `default_roles`, `default_roles_own` ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#declaring-permissions)); [modules.md](modules.md#what-a-module-declares) and the contract docstrings follow.
+- [ ] Fixed role sets in the core: platform `superadmin`, `admin`, `support`; organization `owner`, `admin`, `member`, `guest`. A module cannot declare a role. `superadmin` and `owner` hold every permission of their scope.
+- [ ] Registry: unknown `implies` targets, cycles, cross-module or cross-scope implications, unknown or wrong-scope default roles, `own` on a platform permission all stop the startup with `RegistryError`. The closure is computed once.
+- [ ] Table `platform_role_assignments` (user, role, `valid` as `tstzrange`, granted by, grant reason, revoke columns). Several roles per user; scheduled starts; rows never deleted; audit events for grant and revoke.
+- [ ] A platform role needs an active second factor; a holder cannot switch it off; platform permissions count only in a session whose `amr` shows a second factor.
+- [ ] `require_platform_permission(...)` as a route dependency, deny by default, before `Idempotent`; `create_app()` refuses a route naming an undeclared permission or one of the other scope.
+- [ ] Per-user permission set in Redis, keyed by a per-user version incremented in the assigning transaction, expiring at the next validity boundary; computed from PostgreSQL when Redis is down. The JWT carries no permissions. Metric `authz_denied_total{permission}`.
+- [ ] Stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission.
+- [ ] Platform catalogue (grouped by module and resource, `implies`, `own`, `sensitive`, default roles); `UserResponse` drops the placeholders `roles` and `permissions` (known issue 40) and the frontend contract names the replacement endpoints.
+- [ ] CLI `superadmin set <email>` (pulled forward from M1.5): refuses an unverified account or one without a second factor.
+- [ ] Admin contribution: platform role assignments with time range and reason, history, step-up.
+- *A user without the permission gets 403 on every route that names it; a revoked or ended role takes effect on the next request, a scheduled one at its start, without a job.*
 
 ### M1.2 `organizations`
 
-- [ ] ADR 0023. Tables `organizations`, `memberships` (user, organization, role), `invitations`. A user can be in none, one or many organizations; signing up without one is the default.
-- [ ] Organization-scoped routes live under `/orgs/{org_id}/...`. Organization tables carry `org_id` and a row-level security policy on `current_setting('app.org_id')`, which the dependency sets with `SET LOCAL` per transaction (works with pgBouncer in transaction mode).
-- [ ] Invitations: frontend [task 1](../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new) (`POST /auth/invitations/lookup` and `/accept`): token only in the body, stored as SHA-256, single use, expiring, bound to the email address; an accepted invitation creates a verified user and the membership in one transaction; rate limits, no enumeration, audit events. The email link `/user/einladung?token=` comes from `Settings`.
-- [ ] The last owner cannot leave or be demoted. Deleting an organization follows the same grace period as an account.
-- *A query that forgets the `org_id` filter still returns only the current organization's rows (RLS test).*
+- [ ] ADR 0023 accepted. Tables `organizations`, `memberships` (with `valid`), `invitations`. A user can be in none, one or many organizations; signing up without one is the default.
+- [ ] Organization-scoped routes live under `/orgs/{org_id}/...`. Organization tables carry `org_id` and a row-level security policy on `current_setting('app.org_id')`, which the dependency sets with `SET LOCAL` per transaction (works with pgBouncer in transaction mode). A non-member gets 404, a member without the permission 403.
+- [ ] Roles: `org_roles` with four immutable default rows per organization and custom roles (`org_role_permissions` holds only ticked permissions), `max_holders`, soft delete; `org_role_changes` for every edit.
+- [ ] `org_role_assignments` to users and groups, with `valid`, reasons and revoke columns; several roles per member; effective permissions are the closure of the union.
+- [ ] Groups: `org_groups`, `org_group_members` (with `valid`).
+- [ ] Rules: no escalation beyond the caller's own permissions (owners exempt), no change of one's own assignments, step-up for `sensitive` permissions, only owners grant the owner role, at least one open-ended owner assignment to a user, holder limit over overlapping ranges under a row lock, roles with a limit not assignable to groups, transfer endpoint (now or scheduled).
+- [ ] `require_org_permission(...)`; cache per (user, organization) keyed by the organization's and the user's version.
+- [ ] Endpoints: catalogue for the role matrix, `members/me/permissions`, explain, preview of a role edit.
+- [ ] Invitations: frontend [task 1](../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new) (`POST /auth/invitations/lookup` and `/accept`): token only in the body, stored as SHA-256, single use, expiring, bound to the email address; an accepted invitation creates a verified user, the membership and its role assignments in one transaction; rate limits, no enumeration, audit events. The email link `/user/einladung?token=` comes from `Settings`.
+- [ ] Bounds on custom roles, groups and grants per organization as runtime settings. Deleting an organization follows the same grace period as an account.
+- *A query that forgets the `org_id` filter still returns only the current organization's rows (RLS test). A user with `photos:photo.upload` in organization 1 gets 403 for it in organization 2. The last open-ended owner assignment cannot be revoked.*
+
+### M1.6 Resource access
+
+- [ ] `Module.resource_types` (`ResourceType` with parent and levels), validated by the registry.
+- [ ] Table `resource_grants` (to users, groups or roles, with level, `valid`, reasons, revoke columns); the resource-table convention: `org_id`, ancestor ids, owner column, `restricted`.
+- [ ] `authorize(...)` for one object and `visible_to(stmt, ...)` for lists, both following the four-branch rule of [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md#resource-access); the `own` variants checked against the owner column.
+- [ ] A registry test proves that every module with resource types revokes grants when it deletes a resource.
+- [ ] A test module (photos and albums) under `tests/` exercises it; [database.md](database.md) documents the convention.
+- *A restricted album shared with group B is listed for B's members and for owners, and for nobody else, in one query; a member with `photo.delete.own` deletes their own photo and gets 403 on another's.*
 
 ### M1.3 `auth` extensions
 
-- [ ] TOTP with recovery codes (hashed, single use); the three `/auth/2fa/*` stubs go away.
 - [ ] Passkeys (WebAuthn): register, sign in, list, remove; a passkey counts as two factors.
 - [ ] Step-up: tokens carry `auth_time` and `amr`; `require_recent_auth(minutes)` for sensitive routes.
 - [ ] API keys for users and organizations: a visible prefix plus a secret stored as a hash, scopes as permission names, expiry, last use, revocation, own rate limits. The idempotency scope learns the API-key principal before an API-key route may be `Idempotent`.
 - [ ] ALTCHA proof of work on register, forgot password, login after failed attempts and the public contact form; verified server-side with an HMAC key through the official `altcha` package (MIT). The widget's `humanInteractionSignature` is switched off, so no interaction data is collected.
-- [ ] Libraries to evaluate: `webauthn` (py_webauthn) for passkeys, `pyotp` for TOTP; both maintained as of 2026-12-10.
-- [ ] Impersonation tokens for the admin (M2.6) with an `act` claim (RFC 8693) naming the admin.
+- [ ] Libraries to evaluate: `webauthn` (py_webauthn) for passkeys; maintained as of 2026-12-10.
+- [ ] Impersonation tokens for the admin (M2.6) with an `act` claim (RFC 8693) naming the admin ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#impersonation-built-with-m13-and-m26)): `superadmin` and `admin` read-write, `support` read-only (only `GET` and `HEAD`); never a target holding a platform role; reason and step-up required; short-lived; every request audited; no notification to the user; password, email, second factor, API keys, deletion and role changes refused.
 - *A platform account without a second factor cannot sign in on the admin host.*
 
 ### M1.4 `users` extensions
@@ -438,8 +465,8 @@ Skeleton, `db`, `flag`, `setting` and `log-level` commands done on 2026-12-11.
 ### M1.5 CLI
 
 - [ ] `python -m app.cli` exists since M0.9 (`argparse`, no new dependency until the commands outgrow it); M1.5 adds the commands below.
-- [ ] `superadmin set <email>`: grants the `superadmin` role; refuses an unverified account.
-- [ ] `seed`: idempotent; built-in roles, default flags, legal document drafts, mail templates; `seed --demo` adds demo users and organizations and refuses to run in `prod`.
+- `superadmin set <email>` moved to M1.1. Built-in roles need no seed: they are code, and an organization's default role rows are created with it.
+- [ ] `seed`: idempotent; default flags, legal document drafts, mail templates; `seed --demo` adds demo users and organizations and refuses to run in `prod`.
 - *Running `seed` twice changes nothing the second time.*
 
 ## 6. M2: Operations
@@ -659,7 +686,7 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 | 37 idempotent responses with personal data | M1.4 |
 | 38 login holds a pooled connection during Argon2 | M1.3 |
 | 39 `display_name` cannot be cleared | M1.4 |
-| 40 placeholder roles, permissions, preferences, 2FA stubs | M1.1, M1.3, M1.4 |
+| 40 placeholder roles, permissions, preferences, 2FA stubs | M1.1, M1.0, M1.4 |
 | 41 sqladmin export of the user list | M2.6 |
 | 42 non-ASCII email addresses | M2.4 |
 

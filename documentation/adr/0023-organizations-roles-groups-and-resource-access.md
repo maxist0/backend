@@ -1,0 +1,134 @@
+---
+status: proposed
+date: 2026-12-11
+decision-makers: project owner
+---
+
+# Organizations: memberships, several roles per member, groups, custom roles with limits, resource access
+
+Builds on [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md) (declared permissions, fixed role sets). Roadmap items M1.2 and M1.6. The status changes to accepted when M1.2 is built; until then details may still be refined.
+
+## Context and Problem Statement
+
+Users found organizations, invite others, create roles and assign them. The roadmap of 2026-12-10 decided that organizations are optional (a user is in none, one or many) and live in the shared schema with `org_id` and row-level security. The owner added on 2026-12-11:
+
+* A member can hold **several roles**. Roles are given to single users **and to groups**.
+* Default roles (`owner`, `admin`, `member`, `guest`) are the same everywhere and not editable; organizations create their own roles.
+* A role can be limited to a number of holders (for example one); then the holder must hand it over.
+* Assignments can be time-limited ("member for one year") and can start in the future; reasons are optional; the history stays readable, and after an account deletion it keeps the anonymised account.
+* Permissions on single objects: a member who may only upload may still delete the photos they uploaded; an album can be visible only to group B. Owners see restricted objects.
+
+## Decision Drivers
+
+* One model for everything an organization grants: roles to users and groups, and grants on objects.
+* List queries stay one SQL statement ("albums this user may see"), no per-row check.
+* No escalation: nobody grants more than they hold.
+* The organization can never be left without an owner.
+* PostgreSQL only ([ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md)).
+
+## Considered Options
+
+* One role per membership, stored on the membership.
+* Role assignments as their own rows, to users and groups, with validity ranges.
+* For objects: per-object access lists only, without a restricted mode.
+* For objects: grants that extend the organization's roles, plus a per-object restricted mode.
+
+## Decision Outcome
+
+Chosen options: "role assignments as their own rows" and "grants plus a restricted mode", because several roles per member and roles for groups are owner requirements, and the restricted mode is what makes "only group B sees this album" possible without a deny rule.
+
+### Organizations and memberships
+
+* Tables `organizations`, `memberships` (organization, user, `valid` as `tstzrange` with an optional end, joined at), `invitations`. Signing up without an organization is the default.
+* A membership grants nothing by itself; it says the user belongs to the organization. Its end ends every right in the organization.
+* Organization routes live under `/orgs/{org_id}/...`. Organization tables carry `org_id` and a row-level security policy on `current_setting('app.org_id')`, set with `SET LOCAL` per transaction (works with pgBouncer in transaction mode).
+* A caller without an active membership gets 404 for the organization, not 403, so the organization's existence is not revealed. A member without the permission gets 403.
+
+### Roles
+
+* Table `org_roles`: id, organization, `builtin_key` (`owner`, `admin`, `member`, `guest` or empty), name, description, `max_holders` (empty is unlimited), deleted at. Creating an organization creates its four default rows. Default rows are immutable; their permissions come from code ([ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md#fixed-role-sets)), so every assignment points to a row of one table.
+* Custom roles: `org_role_permissions` (role, permission name) holds only ticked organization-scope permissions; the closure from `implies` and `own` is applied when resolving. Names are unique per organization, case-insensitive. Deleting a custom role is a soft delete and is refused while it has active or scheduled assignments.
+* Every change to a custom role (permissions, name, limit) writes a row to `org_role_changes` (role, actor, diff, reason, at) and an audit event.
+
+### Role assignments
+
+* Table `org_role_assignments`: id, organization, role, principal type (`user` or `group`), principal id, `valid` (`tstzrange`, start now by default or in the future, end optional), granted by, grant reason, revoked at, revoked by, revoke reason.
+* A user's effective permissions in an organization are the closure of the union of every active assignment to the user and to every group the user is an active member of, while the membership is active.
+* Rows are never deleted; revoking ends the range and fills the revoke columns. The rows are kept as long as the organization exists; account deletion (M1.4) leaves them pointing to the anonymised account.
+
+### Groups
+
+* Tables `org_groups` (organization, name, description) and `org_group_members` (group, user, `valid`, added by, removed at, removed by). A group member must be a member of the organization.
+* Groups receive role assignments and resource grants. Group membership rows are history like assignments.
+
+### Rules
+
+* **No escalation.** A caller may assign, edit or grant only roles and levels whose permission closure is a subset of their own effective permissions. Owners are exempt. Nobody changes their own assignments.
+* **Sensitive permissions.** Assigning a role or editing a custom role that holds a `sensitive` permission requires holding it and a step-up.
+* **Owners.** Only an owner assigns or revokes the owner role. At least one owner assignment to a **user** without an end must exist at all times; the last one cannot be revoked, ended or left.
+* **Holder limit.** `max_holders` counts assignments whose ranges overlap the new one, checked under a row lock on the role in the assigning transaction; a full role answers 409 `role_limit_reached`. A role with a limit cannot be assigned to a group, because group changes would change the count. Default roles have no limit.
+* **Transfer.** `POST /orgs/{org_id}/roles/{role_id}/transfer` with from, to and an optional time ends the giver's assignment and starts the receiver's in one transaction, now or at the given time.
+* **Bounds.** Custom roles, groups and grants per organization are bounded by runtime settings.
+
+### Checking and caching
+
+* `require_org_permission("photos:photo.upload")` is a route dependency of the `organizations` module: resolves the organization from the path, requires an active membership, deny by default, listed before `Idempotent`. `create_app()` refuses a route that names a platform permission here.
+* The effective set per (user, organization) is cached in Redis under a key carrying the organization's version (incremented by role edits) and the user's version (incremented by membership, group and assignment changes); the entry expires at the next validity boundary.
+* `GET /orgs/{org_id}/members/me/permissions` returns the caller's effective set for the frontend.
+* `GET /orgs/{org_id}/members/{user_id}/permissions/explain?permission=...` returns where a permission comes from: a role directly, a role through a group, the `own` variant, a resource grant, or ownership of the organization.
+* A role edit can be previewed: which members gain or lose which permission.
+
+### Catalogue for the role matrix
+
+`GET /orgs/{org_id}/permissions/catalog` returns the organization-scope permissions of the enabled modules, grouped by module and resource, with `implies`, `own`, `sensitive` and the default roles' columns. The frontend renders default roles read-only and custom roles editable, and ticks implied permissions automatically.
+
+### Resource access
+
+Built in roadmap item M1.6, tested with a test module; the first real consumer is the first module that needs it.
+
+* A module declares resource types: `ResourceType(name="photos:album", parent="organization", levels={"view": (...), "contribute": (...), "manage": (...)})`. A parent is the organization or another resource type of the same module. A level is an ordered bundle of the module's own organization permissions; the registry validates it.
+* A resource table carries `org_id`, the ids of its resource ancestors (`album_id` on a photo), an optional owner column and `restricted` (boolean, default false).
+* Table `resource_grants`: organization, resource type, resource id, principal type (`user`, `group` or `role`), principal id, level, `valid`, granted by, grant reason, revoked columns. Row-level security as for every organization table.
+* A permission P on resource R is granted when one of these holds:
+  1. Neither R nor an ancestor is restricted, and the caller's organization permissions contain P.
+  2. The caller holds `P.own` and owns R.
+  3. An active grant on R or an ancestor, to the caller, one of the caller's groups or one of the caller's roles, has a level containing P. Grants extend the organization roles: a guest given `contribute` on one album can upload there.
+  4. The caller holds the owner role of the organization (owner decision: owners see restricted objects).
+* `authorize(...)` checks one object; the module passes the loaded resource's ids, ancestors and owner, so the permissions code never reads module tables. `visible_to(stmt, ...)` adds the same rule to a list query as one `EXISTS` over `resource_grants` (index on type and id), with the caller's roles and groups as parameters from the cache.
+* A module that deletes a resource revokes its grants in the same transaction; a registry test checks every module that declares resource types.
+* Not built: deny rules, roles inheriting roles, field-level permissions, sharing across organizations.
+
+### Consequences
+
+* Good, because one table shape (assignment with principal, range, reasons, revoke columns) serves roles, groups and grants, and it is the history.
+* Good, because "only group B sees this album" and "members delete their own photos" need no code beyond declarations and the module's owner column.
+* Good, because list queries stay one statement.
+* Bad, because a resource table must carry its ancestors' ids; moving a photo to another album updates the photo row.
+* Bad, because several roles, groups and grants make a decision harder to follow; the explain endpoint is therefore part of the scope, not an extra.
+* Bad, because organization owners always see restricted objects; a "private even from the owner" mode would be a new decision.
+
+## Pros and Cons of the Options
+
+### One role per membership
+
+* Good, because simplest matrix and check.
+* Bad, because the owner requires several roles per member and roles for groups.
+
+### Separate role assignments
+
+* Good, because several roles, groups, time ranges and history fall out of one row shape.
+* Bad, because the escalation and limit rules must reason over unions.
+
+### Per-object access lists only
+
+* Good, because explicit.
+* Bad, because every object would need a list; objects without one would be unreachable or open, which needs a default rule anyway.
+
+### Grants plus restricted mode
+
+* Good, because objects follow the organization's roles by default and only special ones carry grants.
+* Bad, because the rule has four branches to test.
+
+## More Information
+
+Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new).
