@@ -1,9 +1,11 @@
 """Operator commands: `python -m app.cli [--env ENV] <group> <command>`.
 
 Groups: `db` (bootstrap, migrate, check, setup;
-documentation/database.md#the-db-commands) and `audit` (verify;
-documentation/audit.md). Exit code 0 means success, 1 a failed check or
-command, 2 a usage or configuration error.
+documentation/database.md#the-db-commands), `audit` (verify;
+documentation/audit.md), `flag` (list, set, clear, override) and `setting`
+(list, set, reset; documentation/runtime-config.md#the-cli). Exit code 0
+means success, 1 a failed check or a refused change, 2 a usage or
+configuration error.
 """
 
 import argparse
@@ -13,7 +15,7 @@ from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 
-from app.cli import audit, db
+from app.cli import audit, db, flag, setting
 from app.core.config import ConfigurationError, Environment, environment_from_os
 
 
@@ -27,6 +29,8 @@ def _parser() -> argparse.ArgumentParser:
     groups = parser.add_subparsers(dest="group", required=True)
     db.add_commands(groups.add_parser("db", help="database roles and migrations"))
     audit.add_commands(groups.add_parser("audit", help="the audit trail"))
+    flag.add_commands(groups.add_parser("flag", help="feature flags and kill switches"))
+    setting.add_commands(groups.add_parser("setting", help="runtime settings"))
     return parser
 
 

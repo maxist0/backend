@@ -6,7 +6,10 @@ import pytest
 
 from app import cli
 from app.cli.db import refuse_public_passwords
+from app.cli.setting import parse_value
+from app.core import RuntimeSetting
 from app.core.config import ConfigurationError, DatabaseSettings
+from app.core.runtime import RuntimeConfigError
 
 
 @pytest.fixture(autouse=True)
@@ -95,3 +98,39 @@ def test_refusal_names_only_the_public_variables(
         ConfigurationError, match=r"^DB_APP_PASSWORD, DB_READONLY_PASSWORD:"
     ):
         refuse_public_passwords(settings)
+
+
+_INT = RuntimeSetting(name="notes.days", description="probe", default=7)
+_FLOAT = RuntimeSetting(name="notes.ratio", description="probe", default=0.5)
+_BOOL = RuntimeSetting(name="notes.public", description="probe", default=False)
+_STR = RuntimeSetting(name="notes.sort", description="probe", default="newest")
+
+
+@pytest.mark.parametrize(
+    ("declaration", "text", "expected"),
+    [
+        (_INT, "42", 42),
+        (_FLOAT, "2", 2.0),
+        (_BOOL, "On", True),
+        (_BOOL, "0", False),
+        (_STR, "oldest", "oldest"),
+    ],
+)
+def test_a_setting_value_is_read_as_the_declared_type(
+    declaration: RuntimeSetting, text: str, expected: object
+) -> None:
+    value = parse_value(declaration, text)
+
+    assert value == expected
+    assert type(value) is type(expected)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "text"),
+    [(_INT, "4.5"), (_FLOAT, "half"), (_BOOL, "maybe")],
+)
+def test_a_value_of_another_type_names_the_setting(
+    declaration: RuntimeSetting, text: str
+) -> None:
+    with pytest.raises(RuntimeConfigError, match=f"{declaration.name} takes"):
+        parse_value(declaration, text)

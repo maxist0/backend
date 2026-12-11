@@ -1,4 +1,4 @@
-"""Structured logging with structlog, written to stdout.
+"""Structured logging with structlog, written to stdout (the CLI: stderr).
 
 Pipeline and fixed adjustments: documentation/logging.md#pipeline.
 """
@@ -7,6 +7,7 @@ import importlib.util
 import logging
 import socket
 import sys
+from typing import TextIO
 
 import structlog
 from structlog.typing import EventDict, Processor, WrappedLogger
@@ -14,9 +15,9 @@ from structlog.typing import EventDict, Processor, WrappedLogger
 from app.core.config import Settings
 
 
-def _console_colors() -> bool:
+def _console_colors(stream: TextIO) -> bool:
     """Colour the console renderer only on a TTY that can show colours."""
-    if not sys.stdout.isatty():
+    if not stream.isatty():
         return False
     if sys.platform == "win32":
         # structlog raises without colorama there.
@@ -36,11 +37,17 @@ def _static_fields(environment: str) -> Processor:
     return add_fields
 
 
-def setup_logging(settings: Settings) -> None:
+def setup_logging(settings: Settings, *, stream: TextIO | None = None) -> None:
     """Configure structlog and stdlib logging from `settings`, once per process.
 
     A second call (tests, reload) replaces the handler and its settings.
+
+    Args:
+        settings: The process settings (`LOG_LEVEL`, `ENVIRONMENT`).
+        stream: Where records go; stdout by default. The CLI passes stderr,
+            so its results on stdout stay readable for people and scripts.
     """
+    out: TextIO = stream or sys.stdout
     level = logging.getLevelNamesMapping().get(settings.LOG_LEVEL.upper(), logging.INFO)
     shared: list[Processor] = [
         structlog.contextvars.merge_contextvars,
@@ -51,11 +58,11 @@ def setup_logging(settings: Settings) -> None:
         structlog.processors.ExceptionRenderer(),
     ]
     renderer: Processor = (
-        structlog.dev.ConsoleRenderer(colors=_console_colors())
+        structlog.dev.ConsoleRenderer(colors=_console_colors(out))
         if settings.is_development
         else structlog.processors.JSONRenderer()
     )
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(out)
     handler.setFormatter(
         structlog.stdlib.ProcessorFormatter(
             foreign_pre_chain=shared,
