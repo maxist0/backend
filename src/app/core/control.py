@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import log_unexpected_error
+from app.core.log_levels.state import install_log_levels, refresh_log_levels
 from app.core.logging import get_logger
 from app.core.registry import Registry
 from app.core.runtime.state import install_runtime, refresh_runtime, reload_runtime
@@ -28,6 +29,7 @@ logger = get_logger(__name__)
 CONTROL_CHANNEL = "app:control"
 # The kinds of change; a process ignores a kind it has no handler for.
 RUNTIME_CHANGED = "runtime"
+LOG_LEVELS_CHANGED = "log_levels"
 
 # Wait before subscribing again after Redis was unreachable.
 _RETRY_SECONDS = 2.0
@@ -124,7 +126,8 @@ async def start_control(
 
     Installs the registry for runtime flags and settings, loads their
     snapshot (a failure stops the startup, like an unreachable database)
-    and starts `run_control_loop` as a background task.
+    and starts `run_control_loop` as a background task. The loop's first
+    round applies the runtime log levels.
 
     Returns:
         The loop's task; pass it to `stop_control` at shutdown.
@@ -132,9 +135,11 @@ async def start_control(
     install_runtime(
         registry, notify=functools.partial(announce, client, RUNTIME_CHANGED)
     )
+    install_log_levels(notify=functools.partial(announce, client, LOG_LEVELS_CHANGED))
     await reload_runtime(session_factory)
     handlers: dict[str, ControlHandler] = {
         RUNTIME_CHANGED: functools.partial(refresh_runtime, session_factory),
+        LOG_LEVELS_CHANGED: functools.partial(refresh_log_levels, client),
     }
     return asyncio.create_task(
         run_control_loop(

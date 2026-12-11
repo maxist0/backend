@@ -53,6 +53,7 @@ class CoreAuditEvent(StrEnum):
     FLAG_CHANGED = "flag_changed"
     FLAG_OVERRIDE_CHANGED = "flag_override_changed"
     SETTING_CHANGED = "setting_changed"
+    LOG_LEVEL_CHANGED = "log_level_changed"
 
     @property
     def event_type(self) -> str:

@@ -2,8 +2,9 @@
 
 Groups: `db` (bootstrap, migrate, check, setup;
 documentation/database.md#the-db-commands), `audit` (verify;
-documentation/audit.md), `flag` (list, set, clear, override) and `setting`
-(list, set, reset; documentation/runtime-config.md#the-cli). Exit code 0
+documentation/audit.md), `flag` (list, set, clear, override), `setting`
+(list, set, reset; documentation/runtime-config.md#the-cli) and `log-level`
+(list, set, clear; documentation/logging.md#runtime-log-levels). Exit code 0
 means success, 1 a failed check or a refused change, 2 a usage or
 configuration error.
 """
@@ -15,7 +16,7 @@ from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 
-from app.cli import audit, db, flag, setting
+from app.cli import audit, db, flag, log_level, setting
 from app.core.config import ConfigurationError, Environment, environment_from_os
 
 
@@ -31,6 +32,9 @@ def _parser() -> argparse.ArgumentParser:
     audit.add_commands(groups.add_parser("audit", help="the audit trail"))
     flag.add_commands(groups.add_parser("flag", help="feature flags and kill switches"))
     setting.add_commands(groups.add_parser("setting", help="runtime settings"))
+    log_level.add_commands(
+        groups.add_parser("log-level", help="log levels per module at runtime")
+    )
     return parser
 
 

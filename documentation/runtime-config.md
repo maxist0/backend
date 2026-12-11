@@ -157,6 +157,11 @@ Handlers run one at a time, so two reloads of one process never overlap. A messa
 
 `start_control(registry, session_factory, client, settings)` installs the runtime, does the first load and starts the loop; `stop_control(task)` ends it. The API calls them in its lifespan, the worker in `WORKER_STARTUP` and `WORKER_SHUTDOWN`, the relay around its loops. A new kind of shared state adds a constant beside `RUNTIME_CHANGED` and a handler in `start_control`.
 
+| Kind | Source of truth | Handler |
+|---|---|---|
+| `runtime` | PostgreSQL (`runtime_flags`, `runtime_flag_overrides`, `runtime_settings`) | `refresh_runtime`: reloads the snapshot |
+| `log_levels` | the Redis hash `app:log_levels` | `refresh_log_levels`: applies the runtime log levels ([logging.md](logging.md#runtime-log-levels)) |
+
 ## Kill switches
 
 Every module with `can_disable=True` (the default) gets the flag `module.<name>.enabled`, default on. `users` and `auth` set `can_disable=False`: everything else needs them. While the switch is off:

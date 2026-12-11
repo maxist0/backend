@@ -108,11 +108,12 @@ class TestCollection:
         }
 
     def test_the_core_event_types_are_always_there(self) -> None:
-        """The core writes them itself (flag and setting changes)."""
+        """The core writes them itself (flag, setting and log-level changes)."""
         types = build_registry([]).audit_event_types
 
         assert "core.flag_changed" in types
         assert "core.setting_changed" in types
+        assert "core.log_level_changed" in types
 
     def test_a_module_that_can_be_disabled_gets_a_kill_switch_on_by_default(
         self,

@@ -44,6 +44,7 @@ from app.core.config import (
     Settings,
     get_settings,
 )
+from app.core.log_levels import LOG_LEVELS_KEY, decode_override
 from app.core.outbox import relay_pending
 from app.core.runtime import RuntimeSnapshot
 
@@ -765,6 +766,25 @@ def redis_from_cache_env() -> redis_sync.Redis:
     """A sync client for the cache database of the test environment."""
     port = int(os.environ["CACHE_PORT"])
     return redis_sync.Redis(port=port, db=int(os.environ.get("CACHE_DB", "0")))
+
+
+def stored_log_levels() -> tuple[dict[str, tuple[str, int]], int]:
+    """The runtime log-level overrides in Redis and the hash's own TTL.
+
+    Returns:
+        Target to (level, milliseconds left on the Redis clock), and the
+        key's TTL in seconds (-2 when the hash does not exist).
+    """
+    with redis_from_cache_env() as r:
+        seconds, microseconds = r.time()
+        now_ms = int(seconds) * 1000 + int(microseconds) // 1000
+        fields = r.hgetall(LOG_LEVELS_KEY)
+        key_ttl = int(r.ttl(LOG_LEVELS_KEY))
+    overrides: dict[str, tuple[str, int]] = {}
+    for field, value in fields.items():
+        level, expires_at_ms = decode_override(value)
+        overrides[field.decode()] = (level, expires_at_ms - now_ms)
+    return overrides, key_ttl
 
 
 def set_cache_redis_config(name: str, value: int | str) -> None:

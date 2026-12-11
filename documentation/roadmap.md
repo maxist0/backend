@@ -306,16 +306,23 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
 
 ### M0.5 Logging per module at runtime
 
-- [ ] Logger names are already hierarchical (`get_logger(__name__)` gives `app.modules.auth.service.login`), so a level on `app.modules.<name>` covers the whole module. The core logs as `app.core.<area>`.
-- [ ] `set_log_level(target, level, ttl)` works like this:
+Done on 2026-12-11 ([logging.md](logging.md#runtime-log-levels)).
+
+- [x] Logger names are already hierarchical (`get_logger(__name__)` gives `app.modules.auth.service.login`), so a level on `app.modules.<name>` covers the whole module. The core logs as `app.core.<area>`.
+- [x] `set_log_level(target, level, ttl)` works like this:
   - It stores the override as a Redis key with that TTL, at most 1 hour. Until I3 splits Redis, the key is on the cache instance.
   - It announces the change on the control channel (M0.6).
   - Every API, worker and relay process applies the override and reverts it when the TTL ends.
   - A process that starts during an override reads it on startup.
   - `taskiq` never goes below INFO.
-- [ ] `python -m app.cli log-level list|set|clear`. The admin page follows in M2.6.
-- [ ] Every change is an audit event. DEBUG output follows the same rules as INFO: no personal data, no secrets.
-- *Setting `storage` to DEBUG for 10 minutes changes the level in all processes within a second and reverts it on time (integration test with two processes).*
+- [x] `python -m app.cli log-level list|set|clear`. The admin page follows in M2.6.
+- [x] Every change is an audit event. DEBUG output follows the same rules as INFO: no personal data, no secrets.
+- [x] Owner decisions of the implementation (2026-12-11), beyond the draft:
+  - targets are `<module>`, `core` and `core.<area>` only; third-party loggers (`sqlalchemy`, `httpx`, `taskiq`) are refused, because they log parameters and payloads at DEBUG;
+  - the CLI takes `--ttl 30s|10m|1h`, default 15 minutes;
+  - the overrides are fields of one hash `app:log_levels`, not one key each, so a read needs no scan of the cache keyspace; each field holds `<LEVEL>:<expiry>` on the Redis server's clock instead of a field TTL (`HEXPIRE`), because that needs Redis 7.4 and Ubuntu's packaged Redis is 7.0; no minimum Redis version;
+  - each process reverts on its own timer, without Redis; a failed commit of the audit event undoes the Redis write.
+- *Setting `storage` to DEBUG for 10 minutes changes the level in all processes within a second and reverts it on time (integration test with two processes).* `tests/integration/core/test_control_processes.py` proves it with a second operating-system process, for `audit` with a 2-second TTL, because `storage` does not exist yet.
 
 ### M0.6 Runtime settings, feature flags and kill switches
 
@@ -347,7 +354,7 @@ Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches
   - the control channel is generic, so M0.5 reuses it;
   - overrides have no foreign key; M1.4 deletes a user's overrides;
   - a switched-off module's tasks are skipped and their messages dropped, with a log line and a metric; its admin routes stay reachable.
-- *Switching a module off takes effect in every process within a second, and switching it on again restores it without a restart.* An integration test proves it for the API process through Redis; a test with two operating-system processes follows with the one M0.5 needs.
+- *Switching a module off takes effect in every process within a second, and switching it on again restores it without a restart.* An integration test proves it for the API process through Redis, and `tests/integration/core/test_control_processes.py` for a second operating-system process (with M0.5).
 
 ### M0.7 Settings from Docker secrets
 
@@ -371,7 +378,7 @@ Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches
 
 ### M0.9 CLI skeleton
 
-Skeleton, `db`, `flag` and `setting` commands done on 2026-12-11; the commands of M0.5 come with that item.
+Skeleton, `db`, `flag`, `setting` and `log-level` commands done on 2026-12-11.
 
 - [x] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
 - [x] A package `app/cli/` with one file per group, and `--env` that sets `ENVIRONMENT` for the run like `run.py dev`.
@@ -384,7 +391,7 @@ Skeleton, `db`, `flag` and `setting` commands done on 2026-12-11; the commands o
   - no confirmation prompt outside dev; every command prints its target with a masked password. Downgrades and new revisions stay with `alembic`.
 - [x] `audit verify` (done with M0.4), moved to `app/cli/audit.py`.
 - [x] `flag` and `setting` (M0.6, [runtime-config.md](runtime-config.md#the-cli)). Both log to stderr, so stdout carries only the results.
-- [ ] `log-level` (M0.5). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
+- [x] `log-level` (M0.5, [logging.md](logging.md#runtime-log-levels)). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
 - [ ] The Swarm `migrate` service runs `python -m app.cli db migrate` instead of `alembic upgrade head` (deploy round).
 
 ## 5. M1: Identity and organizations

@@ -37,6 +37,11 @@ def _static_fields(environment: str) -> Processor:
     return add_fields
 
 
+def root_level(settings: Settings) -> int:
+    """The root logger's level from `LOG_LEVEL`; an unknown name means INFO."""
+    return logging.getLevelNamesMapping().get(settings.LOG_LEVEL.upper(), logging.INFO)
+
+
 def setup_logging(settings: Settings, *, stream: TextIO | None = None) -> None:
     """Configure structlog and stdlib logging from `settings`, once per process.
 
@@ -48,7 +53,7 @@ def setup_logging(settings: Settings, *, stream: TextIO | None = None) -> None:
             so its results on stdout stay readable for people and scripts.
     """
     out: TextIO = stream or sys.stdout
-    level = logging.getLevelNamesMapping().get(settings.LOG_LEVEL.upper(), logging.INFO)
+    level = root_level(settings)
     shared: list[Processor] = [
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,

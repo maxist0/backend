@@ -1,9 +1,9 @@
-"""Shared by the `flag` and `setting` commands: a session with the runtime installed."""
+"""Shared by `flag`, `setting` and `log-level`: a session with the runtime installed."""
 
 import asyncio
 import functools
 import sys
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import close_redis, open_redis
 from app.core.config import get_settings
-from app.core.control import RUNTIME_CHANGED, announce
+from app.core.control import LOG_LEVELS_CHANGED, RUNTIME_CHANGED, announce
 from app.core.database import build_engine, close_db, create_session_factory
+from app.core.log_levels import LogLevelError, install_log_levels
 from app.core.logging import setup_logging
 from app.core.registry import Registry, build_registry
 from app.core.runtime import RuntimeConfigError, install_runtime
@@ -23,12 +24,21 @@ from app.modules import MODULES
 def run(command: Coroutine[Any, Any, int]) -> int:
     """Run one command on a SelectorEventLoop (psycopg refuses the Proactor loop).
 
-    A change the declarations refuse prints its reason and exits with 1.
+    A change the rules refuse prints its reason and exits with 1, as does
+    a command that needs Redis while it is unreachable.
     """
     try:
         return asyncio.run(command, loop_factory=asyncio.SelectorEventLoop)
-    except RuntimeConfigError as exc:
+    except (RuntimeConfigError, LogLevelError) as exc:
         sys.stderr.write(f"error: {exc}\n")
+        return 1
+    except (redis.ConnectionError, redis.TimeoutError) as exc:
+        sys.stderr.write(f"error: Redis is unreachable ({type(exc).__name__})\n")
+        return 1
+    except redis.RedisError as exc:
+        # The server answered but refused the command (an old version, a
+        # wrong type); its text holds command and key names, no secrets.
+        sys.stderr.write(f"error: Redis refused a command: {exc}\n")
         return 1
 
 
@@ -40,6 +50,33 @@ async def runtime_session() -> AsyncGenerator[tuple[AsyncSession, Registry]]:
     count; the processes see them with their next periodic reload.
     """
     settings = get_settings()
+    async with _session(require_redis=False) as (db, registry, client):
+        if client is None:
+            sys.stderr.write(
+                "warning: Redis is unreachable; running processes apply the change "
+                f"within {settings.RUNTIME_RELOAD_SECONDS:g} s\n"
+            )
+        yield db, registry
+
+
+@asynccontextmanager
+async def control_session() -> AsyncGenerator[tuple[AsyncSession, redis.Redis]]:
+    """Like `runtime_session`, for state that lives in Redis (log levels).
+
+    Raises:
+        redis.RedisError: Redis is unreachable.
+    """
+    async with _session(require_redis=True) as (db, _registry, client):
+        if client is None:  # pragma: no cover - require_redis raised instead
+            raise redis.ConnectionError("no Redis client")
+        yield db, client
+
+
+@asynccontextmanager
+async def _session(
+    *, require_redis: bool
+) -> AsyncGenerator[tuple[AsyncSession, Registry, redis.Redis | None]]:
+    settings = get_settings()
     setup_logging(settings, stream=sys.stderr)
     registry = build_registry(MODULES)
     engine = build_engine(settings)
@@ -48,19 +85,19 @@ async def runtime_session() -> AsyncGenerator[tuple[AsyncSession, Registry]]:
         try:
             client = await open_redis(settings)
         except redis.RedisError:
-            sys.stderr.write(
-                "warning: Redis is unreachable; running processes apply the change "
-                f"within {settings.RUNTIME_RELOAD_SECONDS:g} s\n"
-            )
-        notify = (
-            functools.partial(announce, client, RUNTIME_CHANGED)
-            if client is not None
-            else None
-        )
-        install_runtime(registry, notify=notify)
+            if require_redis:
+                raise
+        install_runtime(registry, notify=_announcer(client, RUNTIME_CHANGED))
+        install_log_levels(notify=_announcer(client, LOG_LEVELS_CHANGED))
         async with create_session_factory(engine)() as db:
-            yield db, registry
+            yield db, registry, client
     finally:
         if client is not None:
             await close_redis(client)
         await close_db(engine)
+
+
+def _announcer(
+    client: redis.Redis | None, kind: str
+) -> Callable[[], Awaitable[None]] | None:
+    return None if client is None else functools.partial(announce, client, kind)

@@ -13,7 +13,7 @@ The application writes logs to **stdout only**. A collector (Alloy and Loki in t
 | `dev` | coloured console renderer (colour only on a TTY; on Windows only when `colorama` is installed) |
 | everything else | one JSON object per line |
 
-Each process calls it once: the API in its lifespan, a worker process in the `WORKER_STARTUP` hook, the scheduler in `CLIENT_STARTUP`. Importing a module configures nothing. The `flag` and `setting` commands of the CLI pass `stream=sys.stderr`, so their log lines stay out of the results on stdout.
+Each process calls it once: the API in its lifespan, a worker process in the `WORKER_STARTUP` hook, the scheduler in `CLIENT_STARTUP`. Importing a module configures nothing. The `flag`, `setting` and `log-level` commands of the CLI pass `stream=sys.stderr`, so their log lines stay out of the results on stdout.
 
 Level and switches:
 
@@ -23,6 +23,56 @@ Level and switches:
 | `ACCESS_LOG_ENABLED` | `true` | One `http.access` event per request |
 
 Fixed adjustments: uvicorn's own handlers are removed and its access log is replaced by `http.access`; `sqlalchemy` and `python_multipart` stay at `WARNING`; the `taskiq` logger never goes below `INFO`, whatever `LOG_LEVEL` says, because taskiq logs whole task messages at DEBUG.
+
+## Runtime log levels
+
+An operator can change the level of one module, or of the core, in every API, worker and relay process for up to one hour, without a restart. The level reverts on its own. Code in `src/app/core/log_levels/`; roadmap M0.5.
+
+```bash
+uv run python -m app.cli --env dev log-level set audit DEBUG --ttl 10m
+uv run python -m app.cli --env dev log-level list
+uv run python -m app.cli --env dev log-level list --active
+uv run python -m app.cli --env dev log-level clear audit
+```
+
+`list` prints every target you can choose, with its effective level and where that comes from. The order is the modules of `MODULES`, then `core`, then the core areas. `--active` prints only the overrides:
+
+```
+users        INFO     LOG_LEVEL
+auth         INFO     LOG_LEVEL
+audit        DEBUG    override, 9m 58s left
+core         WARNING  override, 4m 12s left
+core.admin   WARNING  from core
+core.outbox  DEBUG    override, 1m 3s left
+```
+
+A core area without its own override inherits the override of `core`, because its logger is a child of `app.core`. `LOG_LEVEL` is shown as the CLI's environment sets it, which is the same `.env` the processes read.
+
+| Target | Logger | Covers |
+|---|---|---|
+| `<module>` (a name in `MODULES`) | `app.modules.<module>` | the whole module, because loggers are named after the file (`get_logger(__name__)`) |
+| `core` | `app.core` | the whole core |
+| `core.<area>` | `app.core.<area>` | one top-level file or package of the core, such as `core.outbox` |
+
+- Levels are `DEBUG`, `INFO`, `WARNING` and `ERROR`. The TTL is 1 s to 1 h. The CLI takes `30s`, `10m` or `1h`, and defaults to `15m`.
+- No other logger can be a target: not the root, not `taskiq`, `sqlalchemy` or `httpx`. At DEBUG these log task messages, SQL parameters and URLs. The `taskiq` logger therefore never goes below `INFO`.
+- DEBUG output follows the same rules as INFO: no personal data, no secrets ([Writing log events](#writing-log-events)). A module that writes DEBUG lines must be safe to switch on in production.
+
+How it works:
+
+1. `set_log_level` checks the change, records the audit event `core.log_level_changed` (with `target`, `old_level`, `new_level`, `ttl_seconds`; actor `system` from the CLI) and writes the field `<target>` = `<LEVEL>:<expiry>` to the Redis hash `app:log_levels` on the cache instance. The expiry is in Unix milliseconds on the Redis server's clock (`TIME`), so hosts whose clocks differ still agree on it. The write also sets the hash's own TTL to 1 hour; every live field ends before that, so the key TTL only removes leftovers. It then commits, and announces `log_levels` on the [control channel](runtime-config.md#the-control-channel). If the commit fails, it puts the previous Redis state back, so a level is never live without its audit event. `clear_log_level` deletes the field the same way. A clear with no override has nothing to do and records nothing.
+2. Every process reads the hash on the announcement, after each (re)subscribe (a process that starts during an override picks it up) and every `RUNTIME_RELOAD_SECONDS`. It sets the levels on its stdlib loggers and resets loggers without an override to `NOTSET`, so they inherit `LOG_LEVEL`.
+3. Each process reverts each override with its own timer when the TTL ends. This needs neither Redis nor an announcement. An expired field may stay in the hash until the key's TTL ends; readers skip it.
+
+| Situation | Outcome |
+|---|---|
+| Redis is down when the change is made | nothing changes; the CLI prints "Redis is unreachable" and exits with 1 |
+| Redis is down for a running process | its current levels stay and still revert on time; `logging.overrides_unavailable` (WARNING) |
+| Redis refuses a command (for example a key of another type) | nothing changes; the CLI prints "Redis refused a command" and exits with 1 |
+| A field that `set_log_level` did not write (unknown target, malformed value, expiry more than 1 h away) | ignored; `logging.invalid_override_ignored` or `logging.override_without_bound_ignored` (ERROR) |
+| An evicting Redis (`allkeys-lru`) drops the hash | the processes revert at their next refresh, before the TTL ends; never longer than set |
+
+The commands used (`TIME`, `HGET`, `HGETALL`, `HSET`, `HDEL`, `EXPIRE`, `MULTI`) work on every Redis version the boilerplate runs on, 7.0 included. Expiry per hash field (`HEXPIRE`) would have needed 7.4; owner decision 2026-12-11.
 
 ## Writing log events
 
@@ -68,6 +118,7 @@ The names that exist in the code (extracted from `src/app` on 2026-11-22; run `g
 | Mail | `mail.configured`, `mail.not_configured`, `email.sent`, `email.not_sent` (with `reason`), `email.send_failed` |
 | Tasks | `taskiq.heartbeat`, `taskiq.broker_unavailable`, `taskiq.broker_reconnected`, `task.skipped_module_disabled` (with `task_name`; warning) |
 | Runtime flags and control channel | `runtime.reload_failed` (error), `runtime.invalid_setting_ignored`, `runtime.kill_switch_rollout_ignored`, `runtime.kill_switch_override_ignored` (with `setting` or `flag`; error), `control.announce_failed`, `control.channel_unavailable`, `control.unknown_kind` (warning), `control.handler_failed` (error) ([runtime-config.md](runtime-config.md)) |
+| Runtime log levels | `logging.level_applied` (with `target`, `new_level`, `expires_in_seconds`), `logging.level_reverted` (with `target`), `logging.overrides_unavailable` (warning), `logging.invalid_override_ignored`, `logging.override_without_bound_ignored`, `logging.override_restore_failed` (error) ([Runtime log levels](#runtime-log-levels)) |
 
 ## Reading logs in development
 

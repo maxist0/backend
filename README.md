@@ -134,11 +134,12 @@ backend/
 │   ├── main.py                # create_app(): middleware, routers of MODULES, lifespan
 │   ├── worker.py              # taskiq worker and scheduler root (python -m app.worker)
 │   ├── relay.py               # outbox relay and audit sealer process (python -m app.relay)
-│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit|flag|setting ...
+│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit|flag|setting|log-level ...
 │   │   ├── db.py              # db bootstrap|migrate|check|setup (roles, database, schema)
 │   │   ├── audit.py           # audit verify
 │   │   ├── flag.py            # flag list|set|clear|override
-│   │   └── setting.py         # setting list|set|reset
+│   │   ├── setting.py         # setting list|set|reset
+│   │   └── log_level.py       # log-level list|set|clear
 │   ├── core/                  # infrastructure; public facade in __init__.py (__all__)
 │   │   ├── config.py          # Settings, get_settings, SettingsDep, startup guard
 │   │   ├── database.py        # engine, session factory, DbSession, Base, utcnow
@@ -150,6 +151,7 @@ backend/
 │   │   ├── outbox/            # publish, relay batch, inbox, cleanup (tables outbox, inbox)
 │   │   ├── audit/             # audit trail: models, record_audit, sealer, verify, retention
 │   │   ├── runtime/           # flags, settings, kill switches: tables, snapshot, changes, guard
+│   │   ├── log_levels/        # runtime log levels per module: Redis hash, apply and revert, changes
 │   │   ├── control.py         # control channel: Redis pub/sub announcements, reload loop
 │   │   ├── health.py          # /health, /health/startup, /health/ready, /metrics
 │   │   ├── cache.py           # RedisDep, cached, invalidate
@@ -336,7 +338,7 @@ The worker also reads `PROMETHEUS_MULTIPROC_DIR` (not a setting; default `<tmp>/
 
 | Variable | Default | Notes |
 |---|---|---|
-| `LOG_LEVEL` | `INFO` | Logs go to stdout only. taskiq's loggers never go below `INFO` |
+| `LOG_LEVEL` | `INFO` | Logs go to stdout only. taskiq's loggers never go below `INFO`. One module's level can change for up to an hour at runtime: `python -m app.cli log-level` ([logging.md](documentation/logging.md#runtime-log-levels)) |
 | `ACCESS_LOG_ENABLED` | `true` | The `http.access` event |
 | `METRICS_ENABLED` | `true` | Mounts `GET /metrics` and records the HTTP metrics |
 | `READINESS_TIMEOUT_SECONDS` | `2.0` | `> 0`, `<= 30`. Bound for each check of `GET /health/ready` |
