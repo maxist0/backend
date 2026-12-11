@@ -1,13 +1,16 @@
-"""Admin panel actions: one audited transaction per user or session."""
+"""Admin panel actions: one audited transaction per user or session.
+
+The audit events name the actor type `admin` only: the panel has one shared
+login until the admin session of roadmap M2.6.
+"""
 
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import get_logger
+from app.core import ActorType, get_logger
 from app.modules.auth import crud
-from app.modules.auth.models import AuditEventType
-from app.modules.auth.service._shared import audit
+from app.modules.auth.service._shared import AuditEventType, audit
 from app.modules.users import User
 
 logger = get_logger(__name__)
@@ -25,19 +28,14 @@ async def _lock_user_or_skip(db: AsyncSession, user_id: uuid.UUID) -> User | Non
 
 
 async def admin_lock_user(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    *,
-    actor: str,
-    ip_address: str | None = None,
+    db: AsyncSession, user_id: uuid.UUID, *, ip_address: str | None = None
 ) -> bool:
     """Lock an account indefinitely and end all its sessions and email tokens.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account to lock.
-        actor: Username of the acting admin, recorded in the audit detail.
-        ip_address: Client IP of the admin's request, for the audit row.
+        ip_address: Client IP of the admin's request, for the audit event.
 
     Returns:
         False if the user does not exist (nothing changed), otherwise True.
@@ -53,7 +51,8 @@ async def admin_lock_user(
         db,
         AuditEventType.ACCOUNT_LOCKED,
         user_id,
-        detail=f"Locked by admin {actor}, revoked {revoked} session(s)",
+        details={"reason": "admin", "revoked_sessions": revoked},
+        actor=ActorType.ADMIN,
         ip_address=ip_address,
     )
     await db.commit()
@@ -62,19 +61,14 @@ async def admin_lock_user(
 
 
 async def admin_unlock_user(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    *,
-    actor: str,
-    ip_address: str | None = None,
+    db: AsyncSession, user_id: uuid.UUID, *, ip_address: str | None = None
 ) -> bool:
     """Lift any lock and reset the failed-login counter.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account to unlock.
-        actor: Username of the acting admin, recorded in the audit detail.
-        ip_address: Client IP of the admin's request, for the audit row.
+        ip_address: Client IP of the admin's request, for the audit event.
 
     Returns:
         False if the user does not exist (nothing changed), otherwise True.
@@ -89,7 +83,8 @@ async def admin_unlock_user(
         db,
         AuditEventType.ACCOUNT_UNLOCKED,
         user_id,
-        detail=f"Unlocked by admin {actor}",
+        details={"reason": "admin"},
+        actor=ActorType.ADMIN,
         ip_address=ip_address,
     )
     await db.commit()
@@ -98,19 +93,14 @@ async def admin_unlock_user(
 
 
 async def admin_deactivate_user(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    *,
-    actor: str,
-    ip_address: str | None = None,
+    db: AsyncSession, user_id: uuid.UUID, *, ip_address: str | None = None
 ) -> bool:
     """Deactivate an account and end all its sessions and email tokens.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account to deactivate.
-        actor: Username of the acting admin, recorded in the audit detail.
-        ip_address: Client IP of the admin's request, for the audit row.
+        ip_address: Client IP of the admin's request, for the audit event.
 
     Returns:
         False if the user does not exist (nothing changed), otherwise True.
@@ -125,7 +115,8 @@ async def admin_deactivate_user(
         db,
         AuditEventType.ACCOUNT_DEACTIVATED,
         user_id,
-        detail=f"Deactivated by admin {actor}, revoked {revoked} session(s)",
+        details={"revoked_sessions": revoked},
+        actor=ActorType.ADMIN,
         ip_address=ip_address,
     )
     await db.commit()
@@ -134,19 +125,14 @@ async def admin_deactivate_user(
 
 
 async def admin_reactivate_user(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    *,
-    actor: str,
-    ip_address: str | None = None,
+    db: AsyncSession, user_id: uuid.UUID, *, ip_address: str | None = None
 ) -> bool:
     """Reactivate a deactivated account. A lock, if any, stays.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account to reactivate.
-        actor: Username of the acting admin, recorded in the audit detail.
-        ip_address: Client IP of the admin's request, for the audit row.
+        ip_address: Client IP of the admin's request, for the audit event.
 
     Returns:
         False if the user does not exist (nothing changed), otherwise True.
@@ -159,7 +145,7 @@ async def admin_reactivate_user(
         db,
         AuditEventType.ACCOUNT_REACTIVATED,
         user_id,
-        detail=f"Reactivated by admin {actor}",
+        actor=ActorType.ADMIN,
         ip_address=ip_address,
     )
     await db.commit()
@@ -168,11 +154,7 @@ async def admin_reactivate_user(
 
 
 async def admin_force_password_change(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    *,
-    actor: str,
-    ip_address: str | None = None,
+    db: AsyncSession, user_id: uuid.UUID, *, ip_address: str | None = None
 ) -> bool:
     """Force a password change: the account becomes a restricted session.
 
@@ -181,8 +163,7 @@ async def admin_force_password_change(
     Args:
         db: Session for this user's transaction; committed or rolled back here.
         user_id: The account whose password must change.
-        actor: Username of the acting admin, recorded in the audit detail.
-        ip_address: Client IP of the admin's request, for the audit row.
+        ip_address: Client IP of the admin's request, for the audit event.
 
     Returns:
         False if the user or its password credential does not exist
@@ -197,7 +178,7 @@ async def admin_force_password_change(
         db,
         AuditEventType.PASSWORD_CHANGE_FORCED,
         user_id,
-        detail=f"Password change forced by admin {actor}",
+        actor=ActorType.ADMIN,
         ip_address=ip_address,
     )
     await db.commit()
@@ -206,11 +187,7 @@ async def admin_force_password_change(
 
 
 async def admin_revoke_session(
-    db: AsyncSession,
-    session_id: uuid.UUID,
-    *,
-    actor: str,
-    ip_address: str | None = None,
+    db: AsyncSession, session_id: uuid.UUID, *, ip_address: str | None = None
 ) -> bool:
     """Revoke one refresh session (reason `admin`) under its owner's user lock.
 
@@ -220,8 +197,7 @@ async def admin_revoke_session(
     Args:
         db: Session for this transaction; committed or rolled back here.
         session_id: The session to revoke.
-        actor: Username of the acting admin, recorded in the audit detail.
-        ip_address: Client IP of the admin's request, for the audit row.
+        ip_address: Client IP of the admin's request, for the audit event.
 
     Returns:
         False if the session does not exist or was already revoked (nothing
@@ -239,7 +215,8 @@ async def admin_revoke_session(
         db,
         AuditEventType.SESSION_REVOKED,
         user_id,
-        detail=f"Session {session_id} revoked by admin {actor}",
+        details={"reason": "admin", "session_id": str(session_id)},
+        actor=ActorType.ADMIN,
         ip_address=ip_address,
     )
     await db.commit()

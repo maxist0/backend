@@ -150,6 +150,16 @@ async def clear_expired_lock(db: AsyncSession, user_id: uuid.UUID) -> bool:
     return result.first() is not None
 
 
+async def mark_lock_notice_sent(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Record that the account-locked mail went out now; it throttles the next."""
+    await db.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(lock_notice_sent_at=func.now(), updated_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def register_failed_login(
     db: AsyncSession, user_id: uuid.UUID, max_attempts: int, lock_seconds: int
 ) -> FailedLogin | None:

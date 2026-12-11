@@ -56,6 +56,7 @@ from tests.helpers import (
     Db,
     active_session_count,
     audit_count,
+    audit_events,
     bearer,
     change_email,
     change_password,
@@ -612,14 +613,9 @@ class TestAccountDisabledRefresh:
         client.cookies.clear()
         assert retry.status_code == 401
 
-        assert (
-            db.scalar(
-                "SELECT count(*) FROM auth_audit_log "
-                "WHERE lower(event_type::text) = 'session_revoked' "
-                "AND lower(detail) LIKE '%reuse%'"
-            )
-            == 0
-        )
+        assert [
+            e["details"]["reason"] for e in audit_events(db, "session_revoked")
+        ] == ["account_disabled"]
         assert "auth.token_reuse_detected" not in log_text(caplog)
 
     @pytest.mark.usefixtures("captured_emails")
@@ -631,7 +627,7 @@ class TestAccountDisabledRefresh:
         monkeypatch: pytest.MonkeyPatch,
         disable_sql: str,
     ) -> None:
-        """The denied refresh commits the revocation, audit row or not.
+        """The denied refresh commits the revocation, audit event or not.
 
         `audit` is stubbed, so no audit insert is part of the commit.
         """
@@ -653,7 +649,7 @@ class TestAccountDisabledRefresh:
 
     @pytest.mark.usefixtures("captured_emails")
     @pytest.mark.parametrize("disable_sql", _DISABLE.values(), ids=_DISABLE.keys())
-    def test_denied_refresh_commits_the_revocation_with_its_audit_row(
+    def test_denied_refresh_commits_the_revocation_with_its_audit_event(
         self, client: TestClient, db: Db, disable_sql: str
     ) -> None:
         register_ok(client, username="alice")
@@ -665,11 +661,10 @@ class TestAccountDisabledRefresh:
 
         assert r.status_code == 401
         assert db.scalar("SELECT count(*) FROM sessions WHERE NOT is_revoked") == 0
-        assert (
-            db.scalar(
-                "SELECT detail FROM auth_audit_log WHERE event_type = 'session_revoked'"
-            )
-            == "Refresh denied: account inactive or locked, revoked 1 session(s)"
+        [event] = audit_events(db, "session_revoked", "alice")
+        assert (event["actor_type"], event["details"]) == (
+            "system",
+            {"reason": "account_disabled", "revoked_sessions": 1},
         )
 
 

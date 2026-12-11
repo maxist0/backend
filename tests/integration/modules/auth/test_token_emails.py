@@ -43,6 +43,7 @@ from tests.helpers import (
     Db,
     app_of,
     assert_nothing_personal_in_redis,
+    audit_events,
     bearer,
     break_broker,
     call_in_app,
@@ -357,9 +358,7 @@ class TestNothingToSend:
 
         async def _admin_lock() -> None:
             async with app_of(client).state.session_factory() as session:
-                assert await service.admin_lock_user(
-                    session, uuid.UUID(user_id), actor="admin"
-                )
+                assert await service.admin_lock_user(session, uuid.UUID(user_id))
 
         call_in_app(client, _admin_lock)
         run_task(
@@ -522,8 +521,8 @@ class TestForgotPasswordForBlockedAccounts:
     @pytest.mark.parametrize(
         ("block", "detail"),
         [
-            ("is_active = false", "No email sent: account inactive"),
-            ("is_locked = true, locked_until = NULL", "No email sent: account locked"),
+            ("is_active = false", "account_inactive"),
+            ("is_locked = true, locked_until = NULL", "account_locked"),
         ],
     )
     def test_answers_202_without_token_or_mail(
@@ -546,11 +545,11 @@ class TestForgotPasswordForBlockedAccounts:
         assert r.content == b""
         assert captured_emails == []
         assert _open_tokens(db, "alice", "reset_password") == []
-        row = db.one(
-            "SELECT detail FROM auth_audit_log "
-            "WHERE lower(event_type::text) = 'password_reset_requested'"
+        [event] = audit_events(db, "password_reset_requested", "alice")
+        assert (event["actor_type"], event["details"]) == (
+            "anonymous",
+            {"email_sent": False, "reason": detail},
         )
-        assert row["detail"] == detail
 
     def test_timed_lock_still_gets_a_reset_link(
         self, client: TestClient, captured_emails: CapturedEmails, db: Db

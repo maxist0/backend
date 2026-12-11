@@ -24,6 +24,7 @@ from tests.helpers import (
     Tokens,
     admin_login,
     audit_count,
+    audit_events,
     bearer,
     change_email,
     change_password,
@@ -249,13 +250,9 @@ class TestPasswordConfirmationLockout:
 
         # Locked: the correct password is refused too, here and at login.
         assert confirm(client, alice.access, PASSWORD).status_code == 400
-        assert (
-            db.scalar(
-                "SELECT count(*) FROM auth_audit_log "
-                "WHERE detail = 'Password confirmation, account locked'"
-            )
-            == 1
-        )
+        assert {"context": "password_confirmation", "reason": "account_locked"} in [
+            e["details"] for e in audit_events(db, "login_failed", "alice")
+        ]
         assert login(client, username="alice").status_code == 401
         # Like a login lockout, the timed lock does not end the sessions.
         assert (

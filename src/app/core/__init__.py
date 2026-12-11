@@ -5,6 +5,15 @@ settings and opens no connection.
 """
 
 from app.core.admin import back_to_list, selected_ids, session_factory
+from app.core.audit import (
+    ActorType,
+    AuditEvent,
+    AuditEventPii,
+    AuditSubject,
+    AuditValue,
+    forget_audit_subject,
+    record_audit,
+)
 from app.core.cache import RedisDep, cached, invalidate
 from app.core.config import Settings, SettingsDep, get_settings
 from app.core.contract import (
@@ -63,10 +72,15 @@ from app.core.security import (
 from app.core.tasks import TaskDbSession, TransientTaskError, task
 
 __all__ = [
+    "ActorType",
     "AdminContribution",
     "AdminJob",
     "AdminNavItem",
     "AppError",
+    "AuditEvent",
+    "AuditEventPii",
+    "AuditSubject",
+    "AuditValue",
     "BadRequest",
     "Base",
     "Conflict",
@@ -105,6 +119,7 @@ __all__ = [
     "create_access_token",
     "decode_token",
     "equalize_password_timing",
+    "forget_audit_subject",
     "get_logger",
     "get_mailer",
     "get_settings",
@@ -121,6 +136,7 @@ __all__ = [
     "problem_responses",
     "publish",
     "rate_limit",
+    "record_audit",
     "record_delivery",
     "selected_ids",
     "send_templated_email",

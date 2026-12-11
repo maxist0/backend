@@ -198,6 +198,14 @@ class Settings(BaseSettings):
     RELAY_METRICS_HOST: str = "127.0.0.1"
     RELAY_METRICS_PORT: int = Field(default=9001, ge=1, le=65_535)
 
+    # Audit trail. The relay's sealer chains new events this often.
+    AUDIT_SEAL_SECONDS: float = Field(default=5.0, ge=0.5, le=60)
+    # Closed chains older than this are deleted daily. The SQL function
+    # audit_prune() refuses less than 365, so only a migration can lower it.
+    AUDIT_RETENTION_DAYS: int = Field(default=365, ge=365, le=3_650)
+    # Client address and user agent of an event are deleted after this.
+    AUDIT_PII_RETENTION_DAYS: int = Field(default=90, ge=1, le=365)
+
     # JWT Authentication (the algorithm is pinned in code: app.core.security)
     JWT_SECRET_KEY: SecretStr = SecretStr(_DEFAULT_JWT_SECRET_KEY)
     # Claims `iss` and `aud` of every access token, required and compared

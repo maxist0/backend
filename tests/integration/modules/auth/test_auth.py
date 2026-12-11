@@ -118,7 +118,7 @@ class TestRegister:
             db.scalar("SELECT id FROM users"),
             db.scalar("SELECT id FROM password_credentials"),
             db.scalar("SELECT id FROM email_tokens"),
-            db.scalar("SELECT id FROM auth_audit_log LIMIT 1"),
+            db.scalar("SELECT id FROM audit_events LIMIT 1"),
             db.scalar("SELECT id FROM sessions"),
             db.scalar("SELECT family_id FROM sessions"),
         ]
@@ -126,13 +126,15 @@ class TestRegister:
 
     @pytest.mark.usefixtures("captured_emails")
     def test_enum_columns_store_the_values(self, client: TestClient, db: Db) -> None:
-        """`login_success`, not the member name `LOGIN_SUCCESS`."""
+        """`user`, not the member name `USER`; event types carry the module."""
         register(client, username="alice")
 
-        events = db.rows("SELECT event_type FROM auth_audit_log ORDER BY event_type")
-        assert [row["event_type"] for row in events] == [
-            "email_verification_sent",
-            "register",
+        events = db.rows(
+            "SELECT event_type, actor_type FROM audit_events ORDER BY event_type"
+        )
+        assert [(row["event_type"], row["actor_type"]) for row in events] == [
+            ("auth.email_verification_sent", "user"),
+            ("auth.register", "user"),
         ]
         assert db.scalar("SELECT purpose FROM email_tokens") == "verify_email"
 
@@ -144,7 +146,11 @@ class TestRegister:
 
     @pytest.mark.parametrize(
         "failing_step",
-        ["create_password_credential", "create_email_token", "create_audit_log"],
+        [
+            "app.modules.auth.crud.create_password_credential",
+            "app.modules.auth.crud.create_email_token",
+            "app.modules.auth.service._shared.record_audit",
+        ],
     )
     def test_a_failing_later_step_leaves_no_account_behind(
         self,
@@ -154,19 +160,19 @@ class TestRegister:
         monkeypatch: pytest.MonkeyPatch,
         failing_step: str,
     ) -> None:
-        """User, credential, verification token and audit rows commit together."""
+        """User, credential, verification token and audit events commit together."""
 
         async def _fail(*_args: object, **_kwargs: object) -> Never:
             raise RuntimeError("store down")
 
-        monkeypatch.setattr(f"app.modules.auth.crud.{failing_step}", _fail)
+        monkeypatch.setattr(failing_step, _fail)
 
         assert register(client, username="alice").status_code == 500
 
         assert db.scalar("SELECT count(*) FROM users") == 0
         assert db.scalar("SELECT count(*) FROM password_credentials") == 0
         assert db.scalar("SELECT count(*) FROM email_tokens") == 0
-        assert db.scalar("SELECT count(*) FROM auth_audit_log") == 0
+        assert db.scalar("SELECT count(*) FROM audit_events") == 0
         assert captured_emails == []
         monkeypatch.undo()
         assert register(client, username="alice").status_code == 201

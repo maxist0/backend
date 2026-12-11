@@ -15,6 +15,7 @@ from tests.helpers import (
     Db,
     active_session_count,
     assert_nothing_personal_in_redis,
+    audit_events,
     login,
     login_tokens,
     refresh_with,
@@ -47,7 +48,7 @@ class TestRefreshGate:
         assert active_session_count(db, "alice") == 0
 
     @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
-    def test_reuse_detection_writes_session_revoked_audit_row(
+    def test_reuse_detection_writes_session_revoked_audit_event(
         self, client: TestClient, db: Db
     ) -> None:
         """Audit side effect of reuse detection."""
@@ -56,12 +57,10 @@ class TestRefreshGate:
         refresh_with(client, t0.refresh)
         refresh_with(client, t0.refresh)
 
-        detail = db.scalar(
-            "SELECT detail FROM auth_audit_log WHERE lower(event_type::text) = "
-            "'session_revoked' ORDER BY created_at DESC LIMIT 1"
-        )
-        assert detail
-        assert "reuse" in detail.lower()
+        [event] = audit_events(db, "session_revoked", "alice")
+        assert event["actor_type"] == "system"
+        assert event["details"]["reason"] == "reuse_detected"
+        assert event["details"]["revoked_sessions"] >= 1
 
     @pytest.mark.usefixtures("captured_emails", "reuse_interval_off")
     def test_rotation_clears_the_client_data_of_the_consumed_session(

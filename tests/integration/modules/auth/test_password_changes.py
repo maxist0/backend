@@ -54,6 +54,7 @@ from tests.helpers import (
     active_session_count,
     app_of,
     audit_count,
+    audit_events,
     bearer,
     call_in_app,
     change_email,
@@ -591,13 +592,9 @@ class TestLockRace:
 
         assert r.status_code == 400
         assert r.json()["code"] == "wrong_password"
-        assert (
-            db.scalar(
-                "SELECT count(*) FROM auth_audit_log "
-                "WHERE detail = 'Password confirmation, account locked'"
-            )
-            == 1
-        )
+        assert [e["details"] for e in audit_events(db, "login_failed", "alice")] == [
+            {"context": "password_confirmation", "reason": "account_locked"}
+        ]
 
 
 class TestLocksAreReleasedBeforeArgon2:

@@ -136,7 +136,7 @@ Rules for the service and the route behind the marker:
 - **No rollback on the success path.** A `db.rollback()` discards the key row with everything else. End a read transaction, for example before Argon2, with `await db.commit()`. A rollback right before raising an error is fine: the error leaves no key, and a retry runs again.
 - **No uncommitted writes left on purpose.** The guard commits after the route (for a route that wrote nothing, that commits the key row and the stored response). A route that leaves pending ORM changes gets no stored response, and the guard logs `idempotency.response_not_stored`.
 - **`hit()` before the work.** A 429 is never stored: the guard deletes the key so the retry runs again. That is only correct if the limit refuses before the use case wrote anything, which the rate-limit rules already require.
-- **Errors are stored once something was committed.** A refusal after an early commit (a failure counter, an audit row) is replayed to a retry instead of running again. A 5xx is never stored; a retry then gets 409 `idempotency_outcome_unknown`.
+- **Errors are stored once something was committed.** A refusal after an early commit (a failure counter, an audit event) is replayed to a retry instead of running again. A 5xx is never stored; a retry then gets 409 `idempotency_outcome_unknown`.
 - **JSON or no body.** The fingerprint covers the raw body; a form body is not supported.
 - Responses up to 64 KiB are stored; a larger one is sent but not stored.
 

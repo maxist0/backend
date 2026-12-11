@@ -9,6 +9,7 @@ from app.modules.auth.service._shared import (
     EMAIL_CHANGE_REQUESTED,
     EMAIL_TOKEN_ISSUED,
     TOPICS,
+    AuditEventType,
 )
 from app.modules.auth.service.admin_actions import (
     admin_deactivate_user,
@@ -75,6 +76,7 @@ __all__ = [
     "REFRESH_TOKEN_REUSE_TOLERATED",
     "TOPICS",
     "AccountLockedNotice",
+    "AuditEventType",
     "CleanupResult",
     "EmailChangeNotice",
     "SessionFamily",

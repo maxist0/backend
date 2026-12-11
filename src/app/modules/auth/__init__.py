@@ -1,6 +1,7 @@
-"""Built-in auth module: credentials, sessions, email tokens and the audit log.
+"""Built-in auth module: credentials, sessions and email tokens.
 
-It depends on the users module; see `documentation/authentication.md`.
+It depends on the users module; see `documentation/authentication.md`. Its
+audit events go into the core audit trail (`audit_events`).
 """
 
 from app.core import AdminContribution, Module, Subscription
@@ -15,6 +16,7 @@ module = Module(
     tasks=tasks,
     # Without it no one can sign in, the admin included.
     can_disable=False,
+    audit_events=service.AuditEventType,
     topics=service.TOPICS,
     subscriptions=(
         Subscription(service.EMAIL_TOKEN_ISSUED, tasks.send_token_email_task),

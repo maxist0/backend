@@ -15,12 +15,12 @@ from app.modules.auth.errors import (
     TokenInvalidError,
     WrongPasswordError,
 )
-from app.modules.auth.models import AuditEventType, EmailTokenPurpose
+from app.modules.auth.models import EmailTokenPurpose
 from app.modules.auth.service._shared import (
     EMAIL_CHANGE_COMPLETED,
     EMAIL_CHANGE_REQUESTED,
     EMAIL_TOKEN_LIFETIME,
-    VERIFICATION_REQUESTED,
+    AuditEventType,
     audit,
     open_email_token,
     publish_token_email,
@@ -160,7 +160,7 @@ async def resend_verification_email(
         AuditEventType.EMAIL_VERIFICATION_SENT,
         user.id,
         request,
-        VERIFICATION_REQUESTED,
+        {"purpose": EmailTokenPurpose.VERIFY_EMAIL.value},
     )
     await publish_token_email(db, token_id)
     await db.commit()
@@ -214,7 +214,10 @@ async def request_email_change(
             AuditEventType.LOGIN_FAILED,
             user_id,
             request,
-            "Password confirmation, password changed meanwhile",
+            {
+                "context": "password_confirmation",
+                "reason": "password_changed_meanwhile",
+            },
         )
         await db.commit()
         logger.warning("auth.email_change_credentials_changed", user_id=str(user_id))
@@ -224,7 +227,7 @@ async def request_email_change(
         AuditEventType.EMAIL_VERIFICATION_SENT,
         user_id,
         request,
-        "Email change requested",
+        {"purpose": EmailTokenPurpose.CHANGE_EMAIL.value},
     )
     await publish_token_email(db, token_id)
     await publish(db, EMAIL_CHANGE_REQUESTED, token_id=str(token_id))

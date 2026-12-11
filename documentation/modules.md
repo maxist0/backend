@@ -531,7 +531,7 @@ async def delete_note(
 
 ## Step 9: the admin view
 
-`admin.py` registers a read-only sqladmin view. Views never write directly: a change is an action that calls a service function and writes an audit row (see `src/app/modules/auth/admin.py` and [ADR 0006](adr/0006-slim-admin-via-services.md)). The panel is mounted only when `ADMIN_ENABLED` allows it.
+`admin.py` registers a read-only sqladmin view. Views never write directly: a change is an action that calls a service function and writes an audit event ([audit.md](audit.md#writing-an-event)) (see `src/app/modules/auth/admin.py` and [ADR 0006](adr/0006-slim-admin-via-services.md)). The panel is mounted only when `ADMIN_ENABLED` allows it.
 
 `src/app/modules/notes/admin.py`:
 
@@ -651,7 +651,7 @@ From now on `create_app()` mounts the router under `API_PREFIX`, the worker impo
 | `permissions` | `<module>:<resource>.<action>`, scope `platform` or `organization` | the permission catalogue (Roadmap M1.1) |
 | `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | runtime flags (M0.6) |
 | `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type | runtime settings (M0.6) |
-| `audit_events` | a `StrEnum`; stored as `<module>.<value>` | the audit trail (M0.4) |
+| `audit_events` | a `StrEnum`; written with `record_audit(db, "<module>.<value>", ...)` | the audit trail ([audit.md](audit.md)) |
 | `topics` | `<module>.<event>` | the outbox (M0.3) |
 | `subscriptions` | `Subscription(topic, task)` on any module's declared topic | the outbox relay (M0.3) |
 | `notifications` | `<module>.<type>` | notification opt-outs (M2.4) |

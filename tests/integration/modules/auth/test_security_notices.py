@@ -100,7 +100,7 @@ def _admin(
     async def _run() -> None:
         session: AsyncSession
         async with app_of(client).state.session_factory() as session:
-            assert await action(session, uuid.UUID(user_id), actor="admin")
+            assert await action(session, uuid.UUID(user_id))
 
     call_in_app(client, _run)
 
@@ -233,9 +233,9 @@ class TestAccountLockedNotice:
         assert _not_sent_reasons(caplog, "account_locked") == ["recently_notified"]
 
         db.execute(
-            "UPDATE auth_audit_log "
-            "SET created_at = now() - interval '24 hours 1 minute' "
-            "WHERE event_type = 'account_locked_notice_sent'"
+            "UPDATE users "
+            "SET lock_notice_sent_at = now() - interval '24 hours 1 minute' "
+            "WHERE username = 'alice'"
         )
         _lift_timed_lock(db)
         _lock_by_login(client)

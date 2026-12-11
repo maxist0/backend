@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import (
+    ActorType,
+    AuditValue,
     equalize_password_timing,
     get_logger,
     get_settings,
@@ -31,9 +33,8 @@ from app.modules.auth.errors import (
     PasswordUnchangedError,
     WrongPasswordError,
 )
-from app.modules.auth.models import AuditEventType
 from app.modules.auth.schemas import is_username
-from app.modules.auth.service._shared import ACCOUNT_LOCKED, audit
+from app.modules.auth.service._shared import ACCOUNT_LOCKED, AuditEventType, audit
 from app.modules.users import User
 from app.modules.users import crud as users_crud
 from app.modules.users.models import lock_is_active
@@ -126,7 +127,8 @@ async def _refuse_or_lift_lock(
             AuditEventType.ACCOUNT_UNLOCKED,
             user.id,
             request,
-            "Lock expired",
+            {"reason": "lock_expired"},
+            actor=ActorType.SYSTEM,
         )
         logger.info("auth.account_unlocked", user_id=str(user.id))
     # Before Argon2: the UPDATE holds the user row lock.
@@ -211,12 +213,7 @@ async def _refuse_wrong_password(
     LOGIN_FAILURES.labels(reason="invalid_password").inc()
     logger.warning("auth.login_failed", user_id=str(user_id), attempts=failure.attempts)
     await _record_failure(
-        db,
-        user_id,
-        failure,
-        request,
-        lock_detail=f"Locked after {failure.attempts} failed attempts",
-        detail=None,
+        db, user_id, failure, request, actor=ActorType.ANONYMOUS, context="login"
     )
     raise InvalidCredentialsError()
 
@@ -254,31 +251,40 @@ async def _record_failure(
     failure: crud.FailedLogin,
     request: Request | None,
     *,
-    lock_detail: str,
-    detail: str | None,
+    actor: ActorType,
+    context: str,
 ) -> None:
-    """Audit and commit a wrong password, or the lock it set."""
+    """Audit and commit a wrong password, or the lock it set.
+
+    `context` names the check: `login` or `password_confirmation`.
+    """
+    details: dict[str, AuditValue] = {"context": context, "attempts": failure.attempts}
     # Exactly one request reaches the threshold; it records the lock.
     if failure.is_locked and failure.attempts == get_settings().LOGIN_MAX_ATTEMPTS:
-        await _record_lockout(db, user_id, failure.attempts, request, lock_detail)
-    else:
-        await audit(db, AuditEventType.LOGIN_FAILED, user_id, request, detail)
+        LOCKOUTS.inc()
+        await audit(
+            db,
+            AuditEventType.ACCOUNT_LOCKED,
+            user_id,
+            request,
+            {**details, "reason": "failed_attempts"},
+            actor=actor,
+        )
+        await publish(db, ACCOUNT_LOCKED, user_id=str(user_id))
         await db.commit()
-
-
-async def _record_lockout(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    attempts: int,
-    request: Request | None,
-    detail: str,
-) -> None:
-    """Audit, log and count a new lock; the notice goes out with the commit."""
-    LOCKOUTS.inc()
-    await audit(db, AuditEventType.ACCOUNT_LOCKED, user_id, request, detail)
-    await publish(db, ACCOUNT_LOCKED, user_id=str(user_id))
-    await db.commit()
-    logger.warning("auth.account_locked", user_id=str(user_id), attempts=attempts)
+        logger.warning(
+            "auth.account_locked", user_id=str(user_id), attempts=failure.attempts
+        )
+    else:
+        await audit(
+            db,
+            AuditEventType.LOGIN_FAILED,
+            user_id,
+            request,
+            {**details, "reason": "wrong_password"},
+            actor=actor,
+        )
+        await db.commit()
 
 
 async def _record_locked_login(
@@ -299,9 +305,12 @@ async def _record_locked_login(
         AuditEventType.LOGIN_FAILED,
         user_id,
         request,
-        "Account locked"
-        if remaining is None
-        else f"Account locked, {remaining}s remaining",
+        {
+            "context": "login",
+            "reason": "account_locked",
+            "remaining_seconds": remaining,
+        },
+        actor=ActorType.ANONYMOUS,
     )
     await db.commit()
     logger.warning(
@@ -330,7 +339,8 @@ async def _record_outdated_password_login(
         AuditEventType.LOGIN_FAILED,
         user_id,
         request,
-        "Password changed during login",
+        {"context": "login", "reason": "password_changed_meanwhile"},
+        actor=ActorType.ANONYMOUS,
     )
     await db.commit()
     logger.warning("auth.login_credentials_changed", user_id=str(user_id))
@@ -426,7 +436,7 @@ async def _audit_locked_confirmation(
         AuditEventType.LOGIN_FAILED,
         user_id,
         request,
-        "Password confirmation, account locked",
+        {"context": "password_confirmation", "reason": "account_locked"},
     )
     await db.commit()
 
@@ -452,9 +462,7 @@ async def _refuse_wrong_confirmation(
         user_id,
         failure,
         request,
-        lock_detail=(
-            f"Locked after {failure.attempts} failed attempts (password confirmation)"
-        ),
-        detail="Password confirmation",
+        actor=ActorType.USER,
+        context="password_confirmation",
     )
     raise WrongPasswordError()

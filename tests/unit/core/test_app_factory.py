@@ -152,10 +152,13 @@ class TestModuleMounting:
 
         mounted = _paths(app.routes)
 
+        checked = 0
+        # `audit` has no routes until its search API (roadmap M2.3).
         for module in MODULES:
             module_paths = {f"/api/v1{path}" for path in _paths(module.router.routes)}
-            assert module_paths, f"module {module.name} has no routes"
             assert module_paths <= mounted, module.name
+            checked += len(module_paths)
+        assert checked > 0
 
     def test_a_registered_module_is_mounted_without_core_changes(
         self, monkeypatch: pytest.MonkeyPatch, settings_factory: SettingsFactory

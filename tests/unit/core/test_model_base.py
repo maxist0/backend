@@ -11,7 +11,7 @@ from app.modules.users.models import EMAIL_UNIQUE_CONSTRAINT, USERNAME_UNIQUE_IN
 
 USERS = Base.metadata.tables["users"]
 SESSIONS = Base.metadata.tables["sessions"]
-AUDIT_LOG = Base.metadata.tables["auth_audit_log"]
+EMAIL_TOKENS = Base.metadata.tables["email_tokens"]
 
 
 class _Colour(enum.Enum):
@@ -42,7 +42,7 @@ def test_mixins_put_the_key_first_and_the_timestamps_last() -> None:
 
 
 def test_timestamps_have_database_defaults() -> None:
-    for table in (USERS, SESSIONS, AUDIT_LOG):
+    for table in (USERS, SESSIONS, EMAIL_TOKENS):
         created_at = table.c.created_at
         assert created_at.server_default is not None
         assert not created_at.nullable
@@ -52,7 +52,7 @@ def test_timestamps_have_database_defaults() -> None:
 
 def test_only_rows_that_change_have_updated_at() -> None:
     assert "updated_at" not in SESSIONS.c
-    assert "updated_at" not in AUDIT_LOG.c
+    assert "updated_at" not in EMAIL_TOKENS.c
 
 
 def test_named_user_constraints_exist_under_their_constants() -> None:

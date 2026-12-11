@@ -25,6 +25,7 @@ from app.modules.auth.tasks import cleanup_task
 from tests.helpers import (
     Db,
     app_of,
+    audit_events,
     bearer,
     call_in_app,
     log_events,
@@ -155,8 +156,8 @@ class TestCleanupTask:
             _token(db, user_id, expires=OLD, used=OLD),
             _token(db, user_id, expires=OLD, invalidated=OLD),
         }
-        db.execute("UPDATE auth_audit_log SET created_at = now() - interval '400 days'")
-        audit_rows = _ids(db, "auth_audit_log")
+        db.execute("UPDATE audit_events SET occurred_at = now() - interval '400 days'")
+        audit_rows = _ids(db, "audit_events")
         caplog.set_level(logging.INFO)
 
         run_task(client, cleanup_task)
@@ -164,7 +165,7 @@ class TestCleanupTask:
         assert _ids(db, "sessions") == kept_sessions
         assert _ids(db, "email_tokens") == kept_tokens
         assert audit_rows
-        assert _ids(db, "auth_audit_log") == audit_rows
+        assert _ids(db, "audit_events") == audit_rows
         assert db.scalar("SELECT count(*) FROM users") == 1
         [event] = log_events(caplog, "auth.cleanup_done")
         assert event["sessions_deleted"] == len(gone_sessions)
@@ -392,9 +393,5 @@ class TestRevocationLeavesExpiredSessions:
             "SELECT is_revoked, revoked_at FROM sessions WHERE id = :s", s=expired
         )
         assert (row["is_revoked"], row["revoked_at"]) == (False, None)
-        assert (
-            db.scalar(
-                "SELECT detail FROM auth_audit_log WHERE detail LIKE 'Logout all%'"
-            )
-            == "Logout all, revoked 1 session(s)"
-        )
+        [event] = audit_events(db, "session_revoked", "alice")
+        assert event["details"] == {"reason": "logout_all", "revoked_sessions": 1}

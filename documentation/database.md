@@ -24,7 +24,7 @@ The application never connects as the schema owner. Three login roles separate t
 | Role | Used by | Rights |
 |---|---|---|
 | `app_owner` | Alembic (`MIGRATION_DATABASE_URL`) | owns the database, the schema `public` and every table; runs the DDL |
-| `app_rw` | API, worker, later the relay and the CLI (`DATABASE_URL`) | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on every table, `USAGE` on sequences; only `SELECT` on `alembic_version`; no `TRUNCATE`, no DDL. `statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s |
+| `app_rw` | API, worker, relay and CLI (`DATABASE_URL`) | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on every table, `USAGE` on sequences; only `SELECT` on `alembic_version`; on the audit tables no `UPDATE` or `DELETE` and on `audit_events` `INSERT` of the request columns only ([audit.md](audit.md#rights)); no `TRUNCATE`, no DDL. `statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s |
 | `app_ro` | read-only tools | `SELECT` on every table; `default_transaction_read_only`, `statement_timeout` 60 s |
 
 Roles belong to the cluster, not to one database, so Alembic does not create them:
@@ -35,7 +35,7 @@ Roles belong to the cluster, not to one database, so Alembic does not create the
 - The integration tests run it in their container.
 - A deployment creates the roles with its own passwords ([Roadmap I1](roadmap.md#i1-infrastructure-repository-and-provisioning)).
 
-The revision `grant_app_roles` grants on the existing tables and sets the owner's default privileges, so a table of a later revision needs no `GRANT` of its own. A revision that must deny `app_rw` something (the audit table, M0.4) revokes it explicitly.
+The revision `grant_app_roles` grants on the existing tables and sets the owner's default privileges, so a table of a later revision needs no `GRANT` of its own. A revision that must deny `app_rw` something revokes it explicitly, as `c3d81f0b6a27` does for the audit tables.
 
 The timeouts are the app-side bound of a request: a stuck query or a transaction left open cannot hold a pooled connection, and the row locks it holds, for longer. A batch task that needs more sets `SET LOCAL statement_timeout` in its own transaction.
 
@@ -89,7 +89,7 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 
 ## Schema: users and auth
 
-The five tables of the built-in `users` and `auth` modules. Source of truth: the models (`src/app/modules/users/models.py`, `src/app/modules/auth/models.py`) and the Alembic migrations. This section was checked on 2026-12-07 against `\d <table>` of a database migrated to the head revision.
+The four tables of the built-in `users` and `auth` modules. Source of truth: the models (`src/app/modules/users/models.py`, `src/app/modules/auth/models.py`) and the Alembic migrations. This section was checked on 2026-12-07 against `\d <table>` of a database migrated to the head revision.
 
 All primary keys are UUIDv7 generated in the application (`pk_<table>`). `created_at` and `updated_at` have the server default `now()`, and `users.password_change_required` has `false` (its revision added it to existing rows); the other defaults (`uuid7()`, `False`, `0`) are set by SQLAlchemy, so those columns have no server default. Timestamps are `timestamptz` in UTC. Your own modules follow the same rules: see [Model conventions](#model-conventions).
 
@@ -97,8 +97,9 @@ All primary keys are UUIDv7 generated in the application (`pk_<table>`). `create
 users 1 ── 1 password_credentials
 users 1 ── n sessions
 users 1 ── n email_tokens
-users 1 ── n auth_audit_log     (user_id is set to NULL when the user is deleted)
 ```
+
+Their audit events are in the core tables ([Schema: audit trail](#schema-audit-trail-core)).
 
 ### `users` (module `users`)
 
@@ -119,6 +120,7 @@ The identity of an account.
 | `password_change_required` | boolean | no | server default `false`. Set by the admin action "Force password change", cleared by every password change or reset; while set, `CurrentUser` answers 403 ([authentication.md](authentication.md#forced-password-change)). On `users`, not on the credential, so the check costs no query |
 | `created_at`, `updated_at` | timestamptz | no | |
 | `last_login_at` | timestamptz | yes | |
+| `lock_notice_sent_at` | timestamptz | yes | when the last account-locked mail went out; the next one waits 24 hours ([authentication.md](authentication.md#emails)) |
 
 Lock semantics are in [authentication.md](authentication.md#two-kinds-of-lock).
 
@@ -175,21 +177,35 @@ Single-use tokens mailed to a user. Only the SHA-256 hash of the token value is 
 
 The cleanup task deletes closed tokens, and with them `new_email` and `previous_email`, after the retention.
 
-### `auth_audit_log` (module `auth`)
+## Schema: audit trail (core)
 
-Append-only record of security-relevant events.
+The tables of the audit trail ([ADR 0025](adr/0025-tamper-evident-audit-trail.md), [audit.md](audit.md)). The models are in `src/app/core/audit/models.py`; importing `app.core` registers them. None has a foreign key to a module table.
+
+`audit_events`:
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
-| `id` | uuid | no | primary key |
-| `user_id` | uuid | yes | foreign key `ON DELETE SET NULL`; index `ix_audit_log_user_id` |
-| `event_type` | varchar(64) | no | CHECK `ck_auth_audit_log_auditeventtype` (values below); index `ix_audit_log_event_type` |
-| `ip_address` | varchar(45) | yes | |
-| `user_agent` | varchar(512) | yes | |
-| `detail` | text | yes | short context, for example "Password confirmation" or `... by admin <name>` |
-| `created_at` | timestamptz | no | index `ix_audit_log_created_at` |
+| `id` | uuid | no | primary key (UUIDv7 from the writer); partial index `ix_audit_events_unsealed` on `id` where `seq IS NULL` for the sealer |
+| `occurred_at` | timestamptz | no | server default `now()`; `app_rw` cannot set it; index `ix_audit_events_occurred_at` |
+| `actor_type` | varchar(16) | no | CHECK `ck_audit_events_actortype`: `user`, `admin`, `system`, `anonymous`, `api_key` |
+| `actor_pseudonym` | uuid | yes | from `audit_subjects`; index `ix_audit_events_actor_pseudonym` |
+| `org_id` | uuid | yes | no foreign key until roadmap M1.2 |
+| `event_type` | varchar(128) | no | `<module>.<value>`; index `ix_audit_events_event_type` |
+| `target_type`, `target_ref` | varchar(32), varchar(64) | yes | `user` and the pseudonym for a user target; index `ix_audit_events_target` |
+| `request_id` | varchar(128) | yes | the request's `X-Request-ID` |
+| `details` | jsonb | no | server default `{}`; flat, no personal data |
+| `chain` | date | yes | the UTC day the sealer chained the row; unique with `seq` (`uq_audit_events_chain_seq`) |
+| `seq` | bigint | yes | place in the chain, from 1 without gaps |
+| `prev_hash`, `row_hash` | varchar(64) | yes | hex SHA-256 ([audit.md](audit.md#the-chain)) |
+| `sealed_at` | timestamptz | yes | CHECK `ck_audit_events_sealed_together`: the five chain columns are all NULL or all set |
 
-The column stores the values of `AuditEventType`: `register`, `login_success`, `login_failed`, `account_locked`, `account_unlocked`, `email_verification_sent`, `email_verified`, `email_changed`, `password_changed`, `password_reset_requested`, `password_reset_completed`, `session_revoked`, `account_deactivated`, `account_reactivated`, `password_change_forced`, `account_locked_notice_sent`, `refresh_reuse_tolerated`. The cleanup task does not touch this table.
+`audit_subjects`: `pseudonym` (uuid, primary key, random), `user_id` (uuid, unique `uq_audit_subjects_user_id`), `created_at`. Deleted with the account (`audit_forget_subject`).
+
+`audit_event_pii`: `event_id` (uuid, primary key, foreign key to `audit_events` `ON DELETE CASCADE`), `ip_address` (varchar(45)), `user_agent` (varchar(512)). Outside the hash; deleted after `AUDIT_PII_RETENTION_DAYS` (90).
+
+`audit_checkpoints`: `chain` (date, primary key), `last_seq` (bigint, 0 for a day without events), `head_hash` (varchar(64)), `closed_at` (timestamptz, server default `now()`). Kept after the day's events are pruned.
+
+The functions `audit_row_hash`, `audit_seal_at`, `audit_seal`, `audit_verify`, `audit_prune`, `audit_purge_pii` and `audit_forget_subject` belong to the same revision; their rights are in [audit.md](audit.md#rights). The daily task `maintenance.audit_retention` deletes closed days after `AUDIT_RETENTION_DAYS` (365, the minimum) and client data after `AUDIT_PII_RETENTION_DAYS`.
 
 ## Schema: `idempotency_keys` (core)
 
@@ -243,6 +259,7 @@ The daily task `maintenance.outbox_cleanup` deletes published outbox rows and in
 | `9aa625ed85af` | add `sessions.replaced_by_id` (nullable) and the audit event `refresh_reuse_tolerated` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade turns `superseded` back into `rotated` |
 | `4e1f5d3a3e49` | grant `app_rw` and `app_ro` access to the existing tables and, as default privileges, to every later one ([Roles](#roles)); needs the roles |
 | `a88f0eec0caa` | add the core tables `outbox` and `inbox` (new tables; no lock on existing tables) |
+| `c3d81f0b6a27` | add the audit trail (`audit_events`, `audit_subjects`, `audit_event_pii`, `audit_checkpoints`, the `audit_*` functions, the revokes for `app_rw`) and `users.lock_notice_sent_at`; drop `auth_audit_log` with its rows (development data only, [roadmap section 4](roadmap.md#4-m0-foundation)); the downgrade restores it empty |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

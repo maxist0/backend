@@ -11,6 +11,7 @@ from prometheus_client import Counter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import (
+    ActorType,
     create_access_token,
     get_logger,
     get_settings,
@@ -20,10 +21,11 @@ from app.core import (
 )
 from app.modules.auth import crud
 from app.modules.auth.errors import InvalidRefreshTokenError, SessionNotFoundError
-from app.modules.auth.models import AuditEventType, Session
+from app.modules.auth.models import Session
 from app.modules.auth.service._shared import (
     DEVICE_HEADER_MAX_LENGTH,
     USER_AGENT_MAX_LENGTH,
+    AuditEventType,
     audit,
     bounded_header,
 )
@@ -181,8 +183,8 @@ async def refresh_session(
                 AuditEventType.SESSION_REVOKED,
                 user.id,
                 request,
-                f"Refresh denied: account inactive or locked, revoked {revoked} "
-                "session(s)",
+                {"reason": "account_disabled", "revoked_sessions": revoked},
+                actor=ActorType.SYSTEM,
             )
         # Before the refusal, which would roll the revocation back.
         await db.commit()
@@ -246,8 +248,7 @@ async def _tolerate_reuse(
         AuditEventType.REFRESH_REUSE_TOLERATED,
         sess.user_id,
         request,
-        f"Previous refresh token presented again within {seconds} s; "
-        f"superseded its successor in family {sess.family_id}",
+        {"family_id": str(sess.family_id), "interval_seconds": seconds},
     )
     return family_expires_at
 
@@ -276,8 +277,12 @@ async def _revoke_reused_family(
         AuditEventType.SESSION_REVOKED,
         sess.user_id,
         request,
-        f"Token reuse detected, revoked {revoked} session(s) "
-        f"in family {sess.family_id}",
+        {
+            "reason": "reuse_detected",
+            "family_id": str(sess.family_id),
+            "revoked_sessions": revoked,
+        },
+        actor=ActorType.SYSTEM,
     )
     # Before the refusal, which would roll the revocation back.
     await db.commit()
@@ -321,7 +326,7 @@ async def logout_session(
         AuditEventType.SESSION_REVOKED,
         sess.user_id,
         request,
-        "Logout",
+        {"reason": "logout", "session_id": str(sess.id)},
     )
     await db.commit()
     logger.info("auth.user_logged_out")
@@ -343,7 +348,7 @@ async def logout_all_sessions(
         AuditEventType.SESSION_REVOKED,
         user_id,
         request,
-        f"Logout all, revoked {revoked} session(s)",
+        {"reason": "logout_all", "revoked_sessions": revoked},
     )
     await db.commit()
     logger.info("auth.logout_all", user_id=str(user_id), revoked_sessions=revoked)

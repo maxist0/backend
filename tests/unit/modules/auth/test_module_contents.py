@@ -20,7 +20,6 @@ def test_the_module_is_registered() -> None:
 
 def test_declares_its_tables() -> None:
     assert module_tables(module) == {
-        "auth_audit_log",
         "email_tokens",
         "password_credentials",
         "sessions",

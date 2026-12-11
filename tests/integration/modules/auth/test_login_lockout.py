@@ -155,7 +155,7 @@ class TestUniformLoginRefusal:
         assert calls == [("wait", 0)]
 
     @pytest.mark.usefixtures("captured_emails")
-    def test_lockout_audit_rows_are_unchanged(self, client: TestClient, db: Db) -> None:
+    def test_lockout_is_audited(self, client: TestClient, db: Db) -> None:
         """Failures, the lock and refused logins on a locked account are audited.
 
         Four failures, the locking fifth, then two refused logins on the locked
@@ -168,19 +168,27 @@ class TestUniformLoginRefusal:
         login(client, username="alice")
 
         rows = db.rows(
-            "SELECT event_type::text AS event, detail FROM auth_audit_log "
-            "WHERE event_type::text IN ('login_failed', 'account_locked') "
-            "ORDER BY created_at"
+            "SELECT event_type, actor_type, details FROM audit_events "
+            "WHERE event_type IN ('auth.login_failed', 'auth.account_locked') "
+            "ORDER BY id"
         )
-        events = [r["event"] for r in rows]
+        events = [r["event_type"].removeprefix("auth.") for r in rows]
         assert (
             events == ["login_failed"] * 4 + ["account_locked"] + ["login_failed"] * 2
         )
-        assert (
-            rows[4]["detail"]
-            == f"Locked after {MAXIMUM_LOGIN_ATTEMPTS} failed attempts"
-        )
-        assert all(r["detail"].startswith("Account locked, ") for r in rows[5:])
+        assert {r["actor_type"] for r in rows} == {"anonymous"}
+        assert rows[0]["details"] == {
+            "context": "login",
+            "attempts": 1,
+            "reason": "wrong_password",
+        }
+        assert rows[4]["details"] == {
+            "context": "login",
+            "attempts": MAXIMUM_LOGIN_ATTEMPTS,
+            "reason": "failed_attempts",
+        }
+        assert all(r["details"]["reason"] == "account_locked" for r in rows[5:])
+        assert all(r["details"]["remaining_seconds"] > 0 for r in rows[5:])
         row = db.one("SELECT failed_login_attempts, is_locked FROM users")
         # Guesses on a locked account are refused before they are counted.
         assert row["failed_login_attempts"] == MAXIMUM_LOGIN_ATTEMPTS

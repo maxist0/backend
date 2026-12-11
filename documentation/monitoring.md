@@ -45,13 +45,17 @@ The worker processes write to prometheus_client's multiprocess directory `PROMET
 
 ## Relay metrics
 
-The outbox relay (`python -m app.relay`) serves `GET /metrics` on `RELAY_METRICS_HOST`:`RELAY_METRICS_PORT` (default `127.0.0.1:9001`) from its own process registry; do not set `PROMETHEUS_MULTIPROC_DIR` for it.
+The outbox relay (`python -m app.relay`), which also runs the audit sealer, serves `GET /metrics` on `RELAY_METRICS_HOST`:`RELAY_METRICS_PORT` (default `127.0.0.1:9001`) from its own process registry; do not set `PROMETHEUS_MULTIPROC_DIR` for it.
 
 | Metric | Type | Meaning |
 |---|---|---|
 | `outbox_oldest_unpublished_age_seconds` | gauge | age of the oldest message not yet sent; 0 when the outbox is empty. Growing means the relay or the broker is down |
 | `outbox_messages_sent_total` | counter | messages sent |
 | `outbox_relay_errors_total` | counter | relay rounds that failed and were retried |
+| `audit_unsealed_oldest_age_seconds` | gauge | age of the oldest audit event not yet chained; 0 when all are sealed. Above a minute means the sealer is down or failing |
+| `audit_events_sealed_total` | counter | audit events chained |
+| `audit_seal_errors_total` | counter | sealer rounds that failed and were retried |
+| `audit_verify_failures_total` | counter | problems found when a closed audit day was verified; above 0 needs an investigation ([audit.md](audit.md#verifying)) |
 
 Alert on the gauge above a minute and on a rising error counter ([Roadmap I5](roadmap.md#i5-observability)).
 

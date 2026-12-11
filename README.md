@@ -32,7 +32,7 @@ Versions are the locked ones in `uv.lock`.
 | Framework | FastAPI 0.163 on Starlette 1.10, Pydantic 2.14, fully async: SQLAlchemy 2.1 with psycopg 3, redis-py 8 |
 | Modules | A `Module` dataclass and one tuple, `MODULES`; an app adds modules and never edits the core ([ADR 0001](documentation/adr/0001-core-and-module-contract.md), [ADR 0008](documentation/adr/0008-module-layout-and-users-auth-split.md), guide: [modules.md](documentation/modules.md)) |
 | Users | Built-in `users` module: `GET` and `PATCH /api/v1/users/me`, the `CurrentUser` and `OptionalUser` dependencies |
-| Auth | Built-in `auth` module: register, login (OAuth2 password form), refresh with rotation and reuse detection (a lost refresh answer is tolerated once within 15 s), logout and logout-all, email verification, password reset, password and email change, a forced password change as a restricted session, account lockout, rate limits per address, account, email address, user and session, audit log ([authentication.md](documentation/authentication.md)) |
+| Auth | Built-in `auth` module: register, login (OAuth2 password form), refresh with rotation and reuse detection (a lost refresh answer is tolerated once within 15 s), logout and logout-all, email verification, password reset, password and email change, a forced password change as a restricted session, account lockout, rate limits per address, account, email address, user and session, audit events ([authentication.md](documentation/authentication.md)) |
 | API contract | Everything under `/api/v1`, plain typed responses, RFC 9457 `application/problem+json` errors with a stable `code` ([ADR 0002](documentation/adr/0002-rfc9457-errors-plain-responses-api-v1.md), frontend view: [backend-contract.md](../frontend/documentation/backend-contract.md)) |
 | Data | PostgreSQL 18, Alembic migrations (async `env.py`, post-write ruff hooks), model mixins for UUIDv7 primary keys and `timestamptz` columns, deterministic constraint names, enums as checked VARCHAR values ([ADR 0012](documentation/adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)) |
 | Caching | `@cached(ttl, key)` and `invalidate(pattern)` on Redis (cashews, JSON values), `RedisDep` for direct access ([redis.md](documentation/redis.md)) |
@@ -40,7 +40,7 @@ Versions are the locked ones in `uv.lock`.
 | Safe retries | `Idempotency-Key` on every route that creates something or has a side effect: a module marks a route with `Idempotent`; the key row commits in the request's own transaction, a retry gets the stored response ([ADR 0014](documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md), [api.md](documentation/api.md#idempotency-keys)) |
 | Background jobs | taskiq 0.13 on a Redis stream with acknowledgements, delayed retries, a cron scheduler, a database session per task, transactional mail tasks |
 | Observability | structlog JSON logs on stdout with request IDs, Prometheus metrics at `/metrics`, `/health`, `/health/startup` and `/health/ready` ([logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md)) |
-| Admin | sqladmin panel at `/admin`: read-only users, sessions and audit log; every change is an audited action through the auth services; on by default only in `dev` |
+| Admin | sqladmin panel at `/admin`: read-only users, sessions and audit trail; every change is an audited action through the auth services; on by default only in `dev` |
 | Tooling | uv, ruff (strict rule set), mypy strict and pyright strict as type gates, pytest with Testcontainers, multi-stage Dockerfile |
 | Deployment | Docker Swarm stack with Traefik and a monitoring stack in `deployment/` (git-ignored in this repository) |
 
@@ -132,7 +132,8 @@ backend/
 ├── src/app/
 │   ├── main.py                # create_app(): middleware, routers of MODULES, lifespan
 │   ├── worker.py              # taskiq worker and scheduler root (python -m app.worker)
-│   ├── relay.py               # outbox relay process (python -m app.relay)
+│   ├── relay.py               # outbox relay and audit sealer process (python -m app.relay)
+│   ├── cli.py                 # operator commands (python -m app.cli audit verify)
 │   ├── core/                  # infrastructure; public facade in __init__.py (__all__)
 │   │   ├── config.py          # Settings, get_settings, SettingsDep, startup guard
 │   │   ├── database.py        # engine, session factory, DbSession, Base, utcnow
@@ -142,6 +143,7 @@ backend/
 │   │   ├── csrf.py            # SameSiteOnly: login CSRF guard of the cookie routes
 │   │   ├── idempotency/       # Idempotency-Key: models, errors, guard, openapi, cleanup
 │   │   ├── outbox/            # publish, relay batch, inbox, cleanup (tables outbox, inbox)
+│   │   ├── audit/             # audit trail: models, record_audit, sealer, verify, retention
 │   │   ├── health.py          # /health, /health/startup, /health/ready, /metrics
 │   │   ├── cache.py           # RedisDep, cached, invalidate
 │   │   ├── rate_limiting.py   # rate_limit, hit, by_ip
@@ -155,7 +157,8 @@ backend/
 │   └── modules/
 │       ├── __init__.py        # MODULES: the registered modules
 │       ├── users/             # User model, profile routes, CurrentUser, OptionalUser, Idempotent
-│       └── auth/              # credentials, sessions, tokens, audit log, flows, admin views
+│       ├── auth/              # credentials, sessions, tokens, flows, admin views
+│       └── audit/             # admin views of the audit trail (search API with roadmap M2.3)
 ├── tests/
 │   ├── helpers.py             # shared test helpers
 │   ├── unit/                  # no Docker: core/, modules/<name>/
@@ -268,6 +271,9 @@ Every setting is an environment variable read by `Settings` (`src/app/core/confi
 | `OUTBOX_RETENTION_HOURS` | `168` | `24..8760`. Sent outbox rows and inbox rows older than this are deleted daily |
 | `RELAY_METRICS_HOST` | `127.0.0.1` | Address of the relay's Prometheus endpoint; a container sets `0.0.0.0` |
 | `RELAY_METRICS_PORT` | `9001` | Port of the relay's Prometheus endpoint |
+| `AUDIT_SEAL_SECONDS` | `5.0` | `0.5..60`. How often the relay's sealer chains new audit events ([audit.md](documentation/audit.md)) |
+| `AUDIT_RETENTION_DAYS` | `365` | `365..3650`. Closed audit chains older than this are deleted daily; the SQL function refuses less than 365 |
+| `AUDIT_PII_RETENTION_DAYS` | `90` | `1..365`. Client IP and user agent of audit events are deleted after this |
 
 The worker also reads `PROMETHEUS_MULTIPROC_DIR` (not a setting; default `<tmp>/taskiq-metrics`), where its processes write their metrics. The directory must start empty.
 
@@ -433,7 +439,7 @@ The numbers are stable: other documents and ADRs refer to them. Closed issues st
 20. On a Linux host shared by several users, the worker's default `PROMETHEUS_MULTIPROC_DIR` (`/tmp/taskiq-metrics`) is a predictable path in the shared `/tmp`: another local user can create it first, plant symlinks or alter the metric files. Containers, Windows and macOS (per-user temp directories) are not affected. The deploy round sets an explicit directory on a tmpfs. [I3]
 21. **Accepted for now:** there is no dead-letter queue and no delivery cap. A message whose worker dies on every attempt (for example a crash after the mail was sent but before the acknowledgement) is redelivered every 10 minutes without end.
 22. **Accepted for now:** when the scheduler fails to send a due retry (a short Redis outage during the send), taskiq's scheduler does not try that retry again until the scheduler restarts.
-23. `POST /auth/password/forgot` answers an unknown address after an empty commit, a known inactive or admin-locked account after an audit row, and a known active account after a token, an audit row and the enqueue: three timing classes, so the response time tells whether an address is registered and roughly in which state. The answer itself is always 202. **Mitigated** by the rate limits: 3 requests per hour per email address, from any client, and 5 per 15 minutes per client address, counted before the lookup, so one address can be measured three times an hour; enumerating many addresses still works from many clients. Not mitigated: while Redis is unreachable, the login request that sets a timed lock (the fifth wrong password) waits up to the broker's socket timeout (5 s) for the lock notice's enqueue, which shows that the account exists; the rate limits are off in that state too (fail-open). With an `Idempotency-Key`, every path commits at the same point, so a parallel request with the same key gets 409 `idempotency_key_in_use` for every address and does not add a fourth signal (`tests/integration/modules/auth/test_idempotent_routes.py`). Equal timing is not attempted. [M1.3]
+23. `POST /auth/password/forgot` answers an unknown address after an empty commit, a known inactive or admin-locked account after an audit event, and a known active account after a token, an audit event and the outbox message: three timing classes, so the response time tells whether an address is registered and roughly in which state. The answer itself is always 202. **Mitigated** by the rate limits: 3 requests per hour per email address, from any client, and 5 per 15 minutes per client address, counted before the lookup, so one address can be measured three times an hour; enumerating many addresses still works from many clients. Not mitigated: while Redis is unreachable, the login request that sets a timed lock (the fifth wrong password) waits up to the broker's socket timeout (5 s) for the lock notice's enqueue, which shows that the account exists; the rate limits are off in that state too (fail-open). With an `Idempotency-Key`, every path commits at the same point, so a parallel request with the same key gets 409 `idempotency_key_in_use` for every address and does not add a fourth signal (`tests/integration/modules/auth/test_idempotent_routes.py`). Equal timing is not attempted. [M1.3]
 24. Retry schedules (`taskiq_retry:*`) never expire: while the scheduler is down they pile up, and the scheduler sends every overdue one when it starts again. For the token mails this is harmless (the schedule holds only the token's id, and a run after the link's expiry sends nothing), and the lock notice checks that the lock is still active; a late email-change notice is still true when it arrives. A future task with time-sensitive effects must check its own deadline. [M2.1]
 25. **Accepted:** a refresh that fails with 401 clears the refresh cookie (same name and path). If that 401 reaches the browser after the response of a login made in parallel, it deletes the new login's cookie, and the user has to sign in again. This affects availability only.
 27. **Accepted:** the lock-notice throttle is check, send, record, and not atomic. After a worker backlog several lock notices of one user can go out together, at most one per lock.

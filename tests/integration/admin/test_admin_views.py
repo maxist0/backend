@@ -3,7 +3,8 @@
 The list and detail pages are where sqladmin builds its own ORM queries with
 relationship loader options (SQLAlchemy 2.1 changed how loader options apply
 across paths) and renders relationship values. Every view gets a populated
-row: a user with a session and audit entries.
+row: a user with a session and audit events (the audit views belong to
+the `audit` module and show the core audit tables).
 
 All views are read-only: every change goes through an action that calls a
 service. sqladmin answers the create, edit and delete endpoints of a view
@@ -21,11 +22,13 @@ from tests.helpers import (
     run_action,
 )
 
-# (sqladmin identity, table)
-VIEWS: list[tuple[str, str]] = [
-    ("user", "users"),
-    ("auth-audit-log", "auth_audit_log"),
-    ("session", "sessions"),
+# (sqladmin identity, table, primary key column)
+VIEWS: list[tuple[str, str, str]] = [
+    ("user", "users", "id"),
+    ("session", "sessions", "id"),
+    ("audit-event", "audit_events", "id"),
+    ("audit-subject", "audit_subjects", "pseudonym"),
+    ("audit-event-pii", "audit_event_pii", "event_id"),
 ]
 
 
@@ -41,16 +44,16 @@ def populated_admin(client: TestClient) -> TestClient:
     return client
 
 
-def _first_pk(db: Db, table: str) -> str:
-    return str(db.scalar(f"SELECT id FROM {table} LIMIT 1"))
+def _first_pk(db: Db, table: str, pk: str = "id") -> str:
+    return str(db.scalar(f"SELECT {pk} FROM {table} LIMIT 1"))
 
 
-@pytest.mark.parametrize(("identity", "table"), VIEWS)
+@pytest.mark.parametrize(("identity", "table", "pk_column"), VIEWS)
 def test_list_and_detail_pages_render(
-    populated_admin: TestClient, db: Db, identity: str, table: str
+    populated_admin: TestClient, db: Db, identity: str, table: str, pk_column: str
 ) -> None:
     client = populated_admin
-    pk = _first_pk(db, table)
+    pk = _first_pk(db, table, pk_column)
 
     list_page = client.get(f"/admin/{identity}/list")
     detail_page = client.get(f"/admin/{identity}/details/{pk}")
@@ -60,13 +63,13 @@ def test_list_and_detail_pages_render(
     assert pk in list_page.text
 
 
-@pytest.mark.parametrize(("identity", "table"), VIEWS)
+@pytest.mark.parametrize(("identity", "table", "pk_column"), VIEWS)
 def test_views_refuse_create_edit_and_delete(
-    populated_admin: TestClient, db: Db, identity: str, table: str
+    populated_admin: TestClient, db: Db, identity: str, table: str, pk_column: str
 ) -> None:
     client = populated_admin
-    pk = _first_pk(db, table)
-    rows_before = db.rows(f"SELECT * FROM {table} ORDER BY id")
+    pk = _first_pk(db, table, pk_column)
+    rows_before = db.rows(f"SELECT * FROM {table} ORDER BY {pk_column}")
 
     responses = {
         "create page": client.get(f"/admin/{identity}/create"),
@@ -79,7 +82,7 @@ def test_views_refuse_create_edit_and_delete(
     assert {name: r.status_code for name, r in responses.items()} == dict.fromkeys(
         responses, 403
     )
-    assert db.rows(f"SELECT * FROM {table} ORDER BY id") == rows_before
+    assert db.rows(f"SELECT * FROM {table} ORDER BY {pk_column}") == rows_before
 
 
 @pytest.mark.parametrize(

@@ -81,7 +81,7 @@ Use the helpers in `tests/helpers.py`; add a shared helper there instead of copy
 
 ## What each endpoint test covers
 
-Every new endpoint gets a happy path, a validation error, an auth failure (missing, invalid, expired token), a not-found or conflict case and one test that proves the side effect (an audit row, an email, a cache invalidation). Every test must fail without the change it covers: break the code once and watch the test fail. Keep the suite deterministic: no sleeps, no real network; `time-machine` moves the clock where a test needs time.
+Every new endpoint gets a happy path, a validation error, an auth failure (missing, invalid, expired token), a not-found or conflict case and one test that proves the side effect (an audit event, an email, a cache invalidation). Every test must fail without the change it covers: break the code once and watch the test fail. Keep the suite deterministic: no sleeps, no real network; `time-machine` moves the clock where a test needs time.
 
 ## OpenAPI snapshot
 

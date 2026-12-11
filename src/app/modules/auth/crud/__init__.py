@@ -3,7 +3,6 @@
 No function commits or rolls back: the calling service owns the transaction.
 """
 
-from app.modules.auth.crud.audit import audit_event_since, create_audit_log
 from app.modules.auth.crud.email_tokens import (
     EmailTokenState,
     RedeemedEmailToken,
@@ -26,6 +25,7 @@ from app.modules.auth.crud.login_state import (
     get_lock_state,
     lock_and_get_user,
     lock_user,
+    mark_lock_notice_sent,
     record_successful_login,
     register_failed_login,
     reset_failed_logins,
@@ -60,10 +60,8 @@ __all__ = [
     "RedeemedEmailToken",
     "SessionOwner",
     "StoredPassword",
-    "audit_event_since",
     "clear_expired_lock",
     "consume_email_token",
-    "create_audit_log",
     "create_email_token",
     "create_password_credential",
     "create_session",
@@ -82,6 +80,7 @@ __all__ = [
     "lock_and_get_user",
     "lock_open_email_token",
     "lock_user",
+    "mark_lock_notice_sent",
     "mark_password_changed",
     "mark_password_changed_if_unchanged",
     "record_successful_login",

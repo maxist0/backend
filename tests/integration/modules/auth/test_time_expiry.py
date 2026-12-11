@@ -33,6 +33,7 @@ from tests.helpers import (
     CapturedEmails,
     Db,
     audit_count,
+    audit_events,
     bearer,
     change_email,
     login,
@@ -543,9 +544,8 @@ class TestTimedLockEnd:
 
         assert r.status_code == 401
         assert r.json()["code"] == "invalid_credentials"
-        assert db.scalar(
-            "SELECT detail FROM auth_audit_log ORDER BY created_at DESC LIMIT 1"
-        ).startswith("Account locked, ")
+        last = audit_events(db, "login_failed", "alice")[-1]
+        assert last["details"]["reason"] == "account_locked"
         assert db.scalar("SELECT is_locked FROM users") is True
 
     @pytest.mark.usefixtures("captured_emails")

@@ -45,6 +45,8 @@ The `LISTEN` connection is a direct connection to PostgreSQL. pgBouncer in trans
 
 Two relays are safe (`SKIP LOCKED`), but one is enough; run one replica.
 
+The same process runs the audit sealer as a second loop, every `AUDIT_SEAL_SECONDS` ([audit.md](audit.md#the-sealer)).
+
 ## Delivery guarantees
 
 | Situation | Outcome |

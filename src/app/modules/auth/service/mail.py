@@ -7,10 +7,10 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import get_logger, hash_token, utcnow
+from app.core import ActorType, get_logger, hash_token, utcnow
 from app.modules.auth import crud
-from app.modules.auth.models import AuditEventType, EmailTokenPurpose
-from app.modules.auth.service._shared import audit
+from app.modules.auth.models import EmailTokenPurpose
+from app.modules.auth.service._shared import AuditEventType, audit
 from app.modules.users import crud as users_crud
 
 logger = get_logger(__name__)
@@ -130,11 +130,9 @@ async def prepare_account_locked_notice(
         skip_reason = "admin_locked"
     elif not user.is_lock_active():
         skip_reason = "not_locked"
-    elif await crud.audit_event_since(
-        db,
-        user_id,
-        AuditEventType.ACCOUNT_LOCKED_NOTICE_SENT,
-        utcnow() - _LOCK_NOTICE_INTERVAL,
+    elif (
+        user.lock_notice_sent_at is not None
+        and user.lock_notice_sent_at > utcnow() - _LOCK_NOTICE_INTERVAL
     ):
         skip_reason = "recently_notified"
     notice: AccountLockedNotice | None = None
@@ -160,12 +158,14 @@ async def prepare_account_locked_notice(
 async def record_account_locked_notice(
     db: AsyncSession, notice: AccountLockedNotice
 ) -> None:
-    """Audit a sent lock notice; the row throttles the next one. Commits."""
+    """Record and audit a sent lock notice; it throttles the next one. Commits."""
+    await crud.mark_lock_notice_sent(db, notice.user_id)
     await audit(
         db,
         AuditEventType.ACCOUNT_LOCKED_NOTICE_SENT,
         notice.user_id,
-        detail=f"Lock notice sent, locked until {notice.locked_until.isoformat()}",
+        details={"locked_until": notice.locked_until.isoformat()},
+        actor=ActorType.SYSTEM,
     )
     await db.commit()
 

@@ -53,7 +53,7 @@ A module imports only modules to its left. `config`, `audit` and `jobs` import n
 | `storage` | Garage (S3), presigned URLs, file metadata, virus scan, thumbnails | M3.1 |
 | `legal` | versioned terms, privacy policy, imprint, cookie consent, acceptance tracking | M2.5 |
 | `config` | runtime settings, feature flags, kill switches, public frontend config | M2.2 |
-| `audit` | search and verification of the append-only audit trail | M2.3 |
+| `audit` | search and verification of the append-only audit trail | sqladmin views built with M0.4, API in M2.3 |
 | `jobs` | job history, dead-letter queue, cron overview, manual triggers | M2.1 |
 | `admin` | the control plane: manifest, system status, logs, embedded tools, impersonation | M2.6 |
 | `support` | tickets, internal notes, attachments, inbound email over IMAP | M3.2 |
@@ -207,6 +207,7 @@ Sharpened on 2026-12-10, before the work started. The order of work is M0.7, M0.
 - The audit chain is formed by a sealer, not by a lock in the request.
 - Client IPs are kept in full for 90 days.
 - `/health/startup` stays, because the app will also run on Kubernetes later.
+- No database outside development exists yet, and every database is set up from scratch. Until the first production deployment, a schema change carries no data migration from the current state: a replaced table is dropped with its rows, and a dev database is reset with `docker compose -f compose.dev.yaml down -v`. Revisions are still generated, reviewed and downgradable.
 
 Where this section deviates from the first draft, the item says so.
 
@@ -238,7 +239,7 @@ Where this section deviates from the first draft, the item says so.
 
   Roles belong to the cluster, so a script creates them, not Alembic: `dev/postgres-init/` for `compose.dev.yaml` (a dev reset with `down -v` is needed once), the same SQL in the test harness, and Ansible in production (I1).
 - [x] A migration (`4e1f5d3a3e49`) sets the owner's default privileges, so that new tables need no manual grant, and grants on the existing tables.
-- [ ] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events` (M0.4; `TRUNCATE` and DDL are already denied on every table).
+- [x] `app_rw` has no `UPDATE`, `DELETE` or `TRUNCATE` on `audit_events` (done with M0.4, on every audit table; `TRUNCATE` and DDL are denied on every table).
 - [x] `ALTER ROLE app_rw SET statement_timeout`, `idle_in_transaction_session_timeout`. This is the app-side request bound of M0.8; an asyncio timeout middleware would cancel transactions half-way.
 - [x] Alembic reads `MIGRATION_DATABASE_URL` (as `app_owner`) and falls back to `DATABASE_URL`. The app keeps `DATABASE_URL` (as `app_rw`).
 - [x] Alembic takes a session-level `pg_advisory_lock` on its own direct connection (not through pgBouncer) before it migrates, so two `migrate` runs never overlap. The lock is taken with a longer `lock_timeout` than the 5 s that the revisions keep. The per-revision transactions stay.
@@ -264,10 +265,10 @@ Before M0.3 the API enqueued tasks after the commit: a crash between commit and 
 
 ### M0.4 Tamper-evident audit trail
 
-The audit table today is `auth_audit_log` in `auth`, kept without end, with the client IP, the user agent and free text (including the admin user name) in plain text.
+Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, with the client IP, the user agent and free text (including the admin user name) in plain text. Done on 2026-12-10; [audit.md](audit.md).
 
-- [ ] ADR 0025.
-- [ ] Core tables:
+- [x] ADR 0025.
+- [x] Core tables:
 
   | Table | Contents |
   |---|---|
@@ -275,18 +276,31 @@ The audit table today is `auth_audit_log` in `auth`, kept without end, with the 
   | `audit_subjects` | pseudonym (a random UUID, not a hash of the user id) → user id |
   | `audit_event_pii` | event id → full IP and user agent |
   | `audit_checkpoints` | chain → last seq and head hash |
-- [ ] Requests only insert. There is no lock in the request, so writers never wait for each other.
-- [ ] A sealer in the relay process calls the `SECURITY DEFINER` function `audit_seal()` every few seconds. It chains the oldest unsealed rows in sealing order: `hash = SHA-256(prev_hash ‖ canonical row)`, with the canonical row built as `jsonb` text in SQL. One chain per UTC sealing day lets the retention delete whole days.
+- [x] Requests only insert. There is no lock in the request, so writers never wait for each other.
+- [x] A sealer in the relay process calls the `SECURITY DEFINER` function `audit_seal()` every few seconds. It chains the oldest unsealed rows in sealing order: `hash = SHA-256(prev_hash ‖ canonical row)`, with the canonical row built as `jsonb` text in SQL. One chain per UTC sealing day lets the retention delete whole days.
 
   Deviation: the first draft took an advisory lock per chain inside the request's transaction, which would have serialised every transaction that writes an audit row. The cost of the sealer is a window of a few seconds in which a row is not yet chained. `app_rw` cannot change rows in that window either.
-- [ ] The account deletion deletes the subject row and the PII rows. The chain stays intact because it hashes only the pseudonym.
-- [ ] Daily checkpoint: the head hash of each closed chain goes into `audit_checkpoints` and the logs. The offsite copy with object lock follows D15. Garage cannot hold it: it implements neither Object Lock nor versioning (S3 compatibility page, checked 2026-12-10).
-- [ ] `python -m app.cli audit verify` recomputes the chains in SQL (`audit_verify()`) and compares them with the checkpoints.
-- [ ] Retention, both configurable:
+- [x] The account deletion deletes the subject row and the PII rows. The chain stays intact because it hashes only the pseudonym.
+
+  Deviation: the account deletion itself comes with M1.4; M0.4 provides `forget_audit_subject(db, user_id)` and its test. It deletes the client data only of events the user caused; that of events about the user caused by someone else (a stranger's failed login) ages out.
+- [x] Daily checkpoint: the head hash of each closed chain goes into `audit_checkpoints` and the logs. The offsite copy with object lock follows D15. Garage cannot hold it: it implements neither Object Lock nor versioning (S3 compatibility page, checked 2026-12-10).
+- [x] `python -m app.cli audit verify` recomputes the chains in SQL (`audit_verify()`) and compares them with the checkpoints.
+- [x] Retention, both configurable:
   - events: 365 days, deleting closed chains only (`audit_prune()`);
   - IP and user agent: 90 days, owner decision 2026-12-10.
-- [ ] `auth_audit_log` is dropped without migrating its data (development data only). The `auth` helper `audit(...)` keeps its signature and writes through the core.
-- [ ] The 24-hour throttle of the account-locked mail read `account_locked_notice_sent` rows. It moves to the column `users.lock_notice_sent_at`.
+- [x] `auth_audit_log` is dropped without migrating its data (development data only). The `auth` helper `audit(...)` writes through the core.
+
+  Deviation: the helper's free-text `detail` became structured `details` plus an `actor`, because the free text held personal data (the admin's name). The admin actions record the actor type `admin` without a name until M2.6.
+- [x] The 24-hour throttle of the account-locked mail read `account_locked_notice_sent` rows. It moves to the column `users.lock_notice_sent_at`.
+- [x] Owner decisions of the implementation (2026-12-10), beyond the draft:
+  - the sealer logs the head after every round, not only daily, so the window for an undetected rewrite is one seal interval;
+  - the days are linked: the first row of a day chains to the previous day's checkpoint, and checkpoints are kept after pruning;
+  - the canonical row has explicit UTC timestamps and a format tag `v1`; the functions pin `search_path` and `timezone`, and `EXECUTE` is revoked from `PUBLIC`;
+  - `audit_prune` refuses fewer than 365 days, so only a migration can lower the retention;
+  - the sealer verifies each day it closes (`audit_verify_failures_total`);
+  - actor types `user`, `admin`, `system`, `anonymous`, `api_key`; a user target is stored as its pseudonym;
+  - the sqladmin views of the audit tables belong to a new module `audit`, which M2.3 extends; the trail itself stays core, because `users` and `auth` write to it;
+  - `audit_seal_at(limit, day)` does the sealer's work for any day; only the owner may call it (tests).
 - *Changing any row or deleting one in the middle makes `audit verify` fail and name the chain. The account deletion leaves every chain valid.*
 
 ### M0.5 Logging per module at runtime
@@ -342,8 +356,8 @@ The audit table today is `auth_audit_log` in `auth`, kept without end, with the 
 
 ### M0.9 CLI skeleton
 
-- [ ] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
-- [ ] Commands: `audit verify`, `log-level`, `flag` and `setting`. M1.5 adds `superadmin` and `seed`.
+- [x] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
+- [ ] Commands: `audit verify` (done with M0.4), `log-level`, `flag` and `setting`. M1.5 adds `superadmin` and `seed`.
 
 ## 5. M1: Identity and organizations
 

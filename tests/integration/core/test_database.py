@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import uuid
 
 import pytest
 from sqlalchemy import text
@@ -12,7 +13,7 @@ from sqlalchemy.pool import NullPool
 from app.core.config import get_settings
 from app.core.database import build_engine, create_session_factory
 from app.core.errors import constraint_name, find_db_error, sqlstate
-from app.modules.auth.models import AuditEventType, AuthAuditLog
+from app.core.outbox import InboxEntry
 from app.modules.users.models import User
 from tests.helpers import (
     LOOP_FACTORY,
@@ -55,18 +56,18 @@ class TestSessionFactory:
         with `autoflush=True` proves the statement would see the row:
         SQLAlchemy autoflushes before Core and `text()` statements too.
         """
-        count = text("SELECT count(*) FROM auth_audit_log")
+        count = text("SELECT count(*) FROM inbox")
 
         async def scenario() -> tuple[int, int]:
             engine = build_engine(get_settings())
             try:
                 async with create_session_factory(engine)() as session:
-                    session.add(AuthAuditLog(event_type=AuditEventType.REGISTER))
+                    session.add(InboxEntry(consumer="probe", message_id=uuid.uuid4()))
                     app_session = await session.scalar(count)
                     await session.rollback()
                 autoflushing = async_sessionmaker(engine, autoflush=True)
                 async with autoflushing() as session:
-                    session.add(AuthAuditLog(event_type=AuditEventType.REGISTER))
+                    session.add(InboxEntry(consumer="probe", message_id=uuid.uuid4()))
                     control = await session.scalar(count)
                     await session.rollback()
             finally:

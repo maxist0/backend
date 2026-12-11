@@ -7,8 +7,9 @@ and not only the service body. It is practical because the admin
 credentials are plain settings and the admin session is a signed cookie in the
 TestClient jar.
 
-Every action must change state, write one audit row naming the admin, and do
-both in one transaction per user (or session).
+Every action must change state, write one audit event with the actor type
+`admin` (the shared panel login is not named), and do both in one
+transaction per user (or session).
 
 The admin is opt-in outside dev (`ADMIN_ENABLED`); `tests/conftest.py` sets
 ADMIN_ENABLED=true for the test process.
@@ -51,31 +52,25 @@ pytestmark = pytest.mark.usefixtures("captured_emails")
 ME = "/api/v1/users/me"
 
 
-@pytest.fixture
-def actor() -> str:
-    from app.core.config import get_settings
-
-    return get_settings().ADMIN_USERNAME
-
-
 def fail_audit_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _fail(*_args: object, **_kwargs: object) -> Never:
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr("app.modules.auth.crud.create_audit_log", _fail)
+    monkeypatch.setattr("app.modules.auth.service._shared.record_audit", _fail)
 
 
 def audit_rows(db: Db, event: str) -> list[dict[str, Any]]:
-    """Audit rows of one event type (the stored value, e.g. `account_locked`).
+    """`auth.<event>` events: target user id, actor type and details.
 
-    Any: the values are the columns `user_id` and `detail` as the driver
-    returns them.
+    Any: the values are the columns as the driver returns them.
     """
     return [
         dict(row)
         for row in db.rows(
-            "SELECT user_id::text AS user_id, detail FROM auth_audit_log "
-            "WHERE event_type::text = :e ORDER BY created_at",
+            "SELECT s.user_id::text AS user_id, e.actor_type, e.details "
+            "FROM audit_events e "
+            "JOIN audit_subjects s ON s.pseudonym::text = e.target_ref "
+            "WHERE e.event_type = 'auth.' || :e ORDER BY e.id",
             e=event,
         )
     ]
@@ -83,7 +78,7 @@ def audit_rows(db: Db, event: str) -> list[dict[str, Any]]:
 
 class TestUserActions:
     def test_lock_locks_selected_users_indefinitely_and_audits(
-        self, client: TestClient, db: Db, actor: str
+        self, client: TestClient, db: Db
     ) -> None:
         for name in ("alice", "bob", "carol"):
             register_ok(client, username=name)
@@ -104,13 +99,22 @@ class TestUserActions:
         assert not rows["carol"]["is_locked"], "unselected user must be untouched"
         audits = audit_rows(db, "account_locked")
         assert sorted(a["user_id"] for a in audits) == sorted(ids)
-        assert all(f"by admin {actor}" in a["detail"] for a in audits)
+        assert all(a["actor_type"] == "admin" for a in audits)
+        assert all(a["details"]["reason"] == "admin" for a in audits)
         assert (
             db.scalar(
-                "SELECT DISTINCT ip_address FROM auth_audit_log "
-                "WHERE event_type = 'account_locked'"
+                "SELECT DISTINCT p.ip_address FROM audit_event_pii p "
+                "JOIN audit_events e ON e.id = p.event_id "
+                "WHERE e.event_type = 'auth.account_locked'"
             )
             == "testclient"
+        )
+        assert (
+            db.scalar(
+                "SELECT count(actor_pseudonym) FROM audit_events "
+                "WHERE actor_type = 'admin'"
+            )
+            == 0
         )
 
     def test_lock_ends_sessions_refresh_and_access_tokens(
@@ -125,7 +129,7 @@ class TestUserActions:
 
         assert active_session_count(db, "alice") == 0
         assert db.scalar("SELECT revoke_reason FROM sessions") == "admin_lock"
-        assert "revoked 1 session(s)" in audit_rows(db, "account_locked")[0]["detail"]
+        assert audit_rows(db, "account_locked")[0]["details"]["revoked_sessions"] == 1
         assert refresh_with(client, t.refresh)[0].status_code == 401
         assert (
             client.get("/api/v1/users/me", headers=bearer(t.access)).status_code == 401
@@ -161,7 +165,7 @@ class TestUserActions:
         assert db.scalar("SELECT is_locked FROM users") is True
 
     def test_unlock_clears_lock_and_failed_attempts_and_audits(
-        self, client: TestClient, db: Db, actor: str
+        self, client: TestClient, db: Db
     ) -> None:
         register_ok(client, username="alice")
         db.execute(
@@ -177,11 +181,15 @@ class TestUserActions:
         assert row["failed_login_attempts"] == 0
         assert row["locked_until"] is None
         assert audit_rows(db, "account_unlocked") == [
-            {"user_id": user_id_of(db, "alice"), "detail": f"Unlocked by admin {actor}"}
+            {
+                "user_id": user_id_of(db, "alice"),
+                "actor_type": "admin",
+                "details": {"reason": "admin"},
+            }
         ]
 
     def test_deactivate_deactivates_ends_sessions_and_audits(
-        self, client: TestClient, db: Db, actor: str
+        self, client: TestClient, db: Db
     ) -> None:
         register_ok(client, username="alice")
         t = login_tokens(client, "alice")
@@ -195,7 +203,8 @@ class TestUserActions:
         assert audit_rows(db, "account_deactivated") == [
             {
                 "user_id": user_id_of(db, "alice"),
-                "detail": f"Deactivated by admin {actor}, revoked 1 session(s)",
+                "actor_type": "admin",
+                "details": {"revoked_sessions": 1},
             }
         ]
         assert refresh_with(client, t.refresh)[0].status_code == 401
@@ -204,7 +213,7 @@ class TestUserActions:
         )
 
     def test_reactivate_lets_the_user_log_in_again_and_audits(
-        self, client: TestClient, db: Db, actor: str
+        self, client: TestClient, db: Db
     ) -> None:
         register_ok(client, username="alice")
         db.execute("UPDATE users SET is_active = false")
@@ -217,7 +226,8 @@ class TestUserActions:
         assert audit_rows(db, "account_reactivated") == [
             {
                 "user_id": user_id_of(db, "alice"),
-                "detail": f"Reactivated by admin {actor}",
+                "actor_type": "admin",
+                "details": {},
             }
         ]
         assert login(client, username="alice", password=PASSWORD).status_code == 200
@@ -235,7 +245,7 @@ class TestUserActions:
         assert row["locked_until"] is None
 
     def test_force_password_change_restricts_the_live_session_and_audits(
-        self, client: TestClient, db: Db, actor: str
+        self, client: TestClient, db: Db
     ) -> None:
         register_ok(client, username="alice")
         access = login_tokens(client, "alice").access
@@ -249,7 +259,8 @@ class TestUserActions:
         assert audit_rows(db, "password_change_forced") == [
             {
                 "user_id": user_id_of(db, "alice"),
-                "detail": f"Password change forced by admin {actor}",
+                "actor_type": "admin",
+                "details": {},
             }
         ]
 
@@ -293,7 +304,7 @@ class TestUserActions:
 
 class TestSessionActions:
     def test_revoke_revokes_only_the_selected_session_and_audits(
-        self, client: TestClient, db: Db, actor: str
+        self, client: TestClient, db: Db
     ) -> None:
         register_ok(client, username="alice")
         first = login_tokens(client, "alice")
@@ -314,7 +325,8 @@ class TestSessionActions:
         assert audit_rows(db, "session_revoked") == [
             {
                 "user_id": user_id_of(db, "alice"),
-                "detail": f"Session {first_id} revoked by admin {actor}",
+                "actor_type": "admin",
+                "details": {"reason": "admin", "session_id": first_id},
             }
         ]
         assert refresh_with(client, first.refresh)[0].status_code == 401
@@ -388,9 +400,7 @@ class TestOneTransactionPerAction:
         assert db.scalar(f"SELECT {column} FROM users") is unchanged
         assert active_session_count(db, "alice") == 1
         assert (
-            db.scalar(
-                "SELECT count(*) FROM auth_audit_log WHERE detail LIKE '%by admin%'"
-            )
+            db.scalar("SELECT count(*) FROM audit_events WHERE actor_type = 'admin'")
             == 0
         )
 

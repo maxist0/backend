@@ -7,14 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import constraint_name, get_logger, hash_password
 from app.modules.auth import crud
 from app.modules.auth.errors import UserExistsError
-from app.modules.auth.models import (
-    AuditEventType,
-    EmailTokenPurpose,
-    PasswordCredential,
-)
+from app.modules.auth.models import EmailTokenPurpose, PasswordCredential
 from app.modules.auth.service._shared import (
     EMAIL_TOKEN_LIFETIME,
-    VERIFICATION_REQUESTED,
+    AuditEventType,
     audit,
     open_email_token,
     publish_token_email,
@@ -91,7 +87,7 @@ async def register_user(
         AuditEventType.EMAIL_VERIFICATION_SENT,
         user.id,
         request,
-        VERIFICATION_REQUESTED,
+        {"purpose": EmailTokenPurpose.VERIFY_EMAIL.value},
     )
     await publish_token_email(db, token_id)
     await db.commit()

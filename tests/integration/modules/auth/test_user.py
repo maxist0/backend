@@ -20,6 +20,7 @@ from tests.helpers import (
     CapturedEmails,
     Db,
     audit_count,
+    audit_events,
     bearer,
     change_email,
     change_password,
@@ -195,11 +196,8 @@ class TestChangeMyEmail:
         change_email(client, token, "new@example.com")
 
         assert audit_count(db, "email_verification_sent", "alice") == before + 1
-        detail = db.scalar(
-            "SELECT detail FROM auth_audit_log WHERE event_type::text = "
-            "'email_verification_sent' ORDER BY created_at DESC LIMIT 1"
-        )
-        assert detail == "Email change requested"
+        last = audit_events(db, "email_verification_sent", "alice")[-1]
+        assert last["details"] == {"purpose": "change_email"}
 
     def test_token_is_single_use(
         self, client: TestClient, captured_emails: CapturedEmails, db: Db

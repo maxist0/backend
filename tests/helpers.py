@@ -523,14 +523,39 @@ def active_session_count(db: Db, username: str) -> int:
     )
 
 
-def audit_count(db: Db, event: str, username: str | None = None) -> int:
-    """Number of audit rows of `event` (lower case), optionally of one user."""
-    sql = "SELECT count(*) FROM auth_audit_log a WHERE lower(a.event_type::text) = :e"
+# Audit events of the auth module about one user (its pseudonym as target).
+_AUDIT_EVENTS = (
+    "SELECT e.event_type, e.actor_type, e.actor_pseudonym, e.target_ref, "
+    "e.details, p.ip_address, p.user_agent "
+    "FROM audit_events e LEFT JOIN audit_event_pii p ON p.event_id = e.id "
+    "WHERE e.event_type = 'auth.' || :e"
+)
+_AUDIT_TARGET = (
+    " AND e.target_type = 'user' AND e.target_ref = ("
+    "SELECT s.pseudonym::text FROM audit_subjects s "
+    "JOIN users u ON u.id = s.user_id WHERE u.username = :u)"
+)
+
+
+def audit_events(
+    db: Db, event: str, username: str | None = None
+) -> Sequence[RowMapping]:
+    """The `auth.<event>` audit events, optionally about one user, oldest first.
+
+    Each row has `event_type`, `actor_type`, `actor_pseudonym`, `target_ref`,
+    `details` (a dict), `ip_address` and `user_agent`.
+    """
+    sql = _AUDIT_EVENTS
     params: dict[str, object] = {"e": event}
     if username:
-        sql += " AND a.user_id = (SELECT id FROM users WHERE username = :u)"
+        sql += _AUDIT_TARGET
         params["u"] = username
-    return int(db.scalar(sql, **params))
+    return db.rows(sql + " ORDER BY e.id", **params)
+
+
+def audit_count(db: Db, event: str, username: str | None = None) -> int:
+    """Number of `auth.<event>` audit events, optionally about one user."""
+    return len(audit_events(db, event, username))
 
 
 # The subject tells the mails apart (`app.modules.auth.tasks`).

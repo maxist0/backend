@@ -1,6 +1,7 @@
-"""ORM models of the auth module: credentials, sessions, email tokens, audit log.
+"""ORM models of the auth module: credentials, sessions, email tokens.
 
 Relationships point to `User` only, so the users module does not depend on auth.
+The audit trail is a core table (`app.core.audit`).
 """
 
 import uuid
@@ -14,7 +15,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
-    Text,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -41,61 +41,6 @@ class PasswordCredential(UUIDPrimaryKey, Timestamps, Base):
         return f"PasswordCredential(user_id={self.user_id})"
 
     user: Mapped[User] = relationship()
-
-
-class AuditEventType(PyEnum):
-    """Kind of an audit-log entry; the column stores the values."""
-
-    REGISTER = "register"
-    LOGIN_SUCCESS = "login_success"
-    LOGIN_FAILED = "login_failed"
-    ACCOUNT_LOCKED = "account_locked"
-    ACCOUNT_UNLOCKED = "account_unlocked"
-    EMAIL_VERIFICATION_SENT = "email_verification_sent"
-    EMAIL_VERIFIED = "email_verified"
-    EMAIL_CHANGED = "email_changed"
-    PASSWORD_CHANGED = "password_changed"  # noqa: S105 - audit event name, not a secret
-    PASSWORD_RESET_REQUESTED = "password_reset_requested"  # noqa: S105 - audit event name, not a secret
-    PASSWORD_RESET_COMPLETED = "password_reset_completed"  # noqa: S105 - audit event name, not a secret
-    SESSION_REVOKED = "session_revoked"
-    ACCOUNT_DEACTIVATED = "account_deactivated"
-    ACCOUNT_REACTIVATED = "account_reactivated"
-    PASSWORD_CHANGE_FORCED = "password_change_forced"  # noqa: S105 - audit event name, not a secret
-    # Written when the account-locked mail went out; it throttles that mail.
-    ACCOUNT_LOCKED_NOTICE_SENT = "account_locked_notice_sent"
-    # The previous refresh token was presented again within
-    # REFRESH_TOKEN_REUSE_INTERVAL_SECONDS and got a new pair.
-    REFRESH_REUSE_TOLERATED = "refresh_reuse_tolerated"
-
-
-class AuthAuditLog(UUIDPrimaryKey, CreatedAt, Base):
-    """An append-only record of a security-relevant event of an account."""
-
-    __tablename__ = "auth_audit_log"
-
-    user_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid,
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    event_type: Mapped[AuditEventType] = mapped_column(
-        value_enum(AuditEventType), nullable=False
-    )
-    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
-    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    def __str__(self) -> str:
-        """Label in the admin panel."""
-        return f"{self.event_type.value} @ {self.created_at}"
-
-    user: Mapped[User | None] = relationship()
-
-    __table_args__ = (
-        Index("ix_audit_log_user_id", "user_id"),
-        Index("ix_audit_log_created_at", "created_at"),
-        Index("ix_audit_log_event_type", "event_type"),
-    )
 
 
 class EmailTokenPurpose(PyEnum):

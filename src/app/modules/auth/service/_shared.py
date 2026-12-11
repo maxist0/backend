@@ -1,24 +1,58 @@
-"""Helpers shared by the auth flows: audit rows, header bounds, email tokens, topics."""
+"""Helpers shared by the auth flows: audit events, headers, email tokens, topics."""
 
 import secrets
 import uuid
+from collections.abc import Mapping
 from datetime import timedelta
+from enum import StrEnum
 from typing import NoReturn
 
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import AppError, get_logger, hash_token, publish, utcnow
+from app.core import (
+    ActorType,
+    AppError,
+    AuditValue,
+    get_logger,
+    hash_token,
+    publish,
+    record_audit,
+    utcnow,
+)
 from app.modules.auth import crud
 from app.modules.auth.errors import TokenExpiredError, TokenInvalidError, TokenUsedError
-from app.modules.auth.models import (
-    AuditEventType,
-    AuthAuditLog,
-    EmailToken,
-    EmailTokenPurpose,
-)
+from app.modules.auth.models import EmailToken, EmailTokenPurpose
 
 logger = get_logger(__name__)
+
+
+class AuditEventType(StrEnum):
+    """The audit event types of the module, stored as `auth.<value>`."""
+
+    REGISTER = "register"
+    LOGIN_SUCCESS = "login_success"
+    LOGIN_FAILED = "login_failed"
+    ACCOUNT_LOCKED = "account_locked"
+    ACCOUNT_UNLOCKED = "account_unlocked"
+    EMAIL_VERIFICATION_SENT = "email_verification_sent"
+    EMAIL_VERIFIED = "email_verified"
+    EMAIL_CHANGED = "email_changed"
+    PASSWORD_CHANGED = "password_changed"  # noqa: S105 - audit event name, not a secret
+    PASSWORD_RESET_REQUESTED = "password_reset_requested"  # noqa: S105 - audit event name, not a secret
+    PASSWORD_RESET_COMPLETED = "password_reset_completed"  # noqa: S105 - audit event name, not a secret
+    SESSION_REVOKED = "session_revoked"
+    ACCOUNT_DEACTIVATED = "account_deactivated"
+    ACCOUNT_REACTIVATED = "account_reactivated"
+    PASSWORD_CHANGE_FORCED = "password_change_forced"  # noqa: S105 - audit event name, not a secret
+    ACCOUNT_LOCKED_NOTICE_SENT = "account_locked_notice_sent"
+    # The previous refresh token was presented again within
+    # REFRESH_TOKEN_REUSE_INTERVAL_SECONDS and got a new pair.
+    REFRESH_REUSE_TOLERATED = "refresh_reuse_tolerated"
+
+
+# The `name` of the module in the package `__init__`.
+_MODULE = "auth"
 
 # The outbox topics of the module; the mail tasks subscribe to them
 # (`module` in the package `__init__`). Each message carries one row id.
@@ -33,15 +67,13 @@ TOPICS = (
     EMAIL_CHANGE_COMPLETED,
 )
 
-# Header values are client-controlled; cut them to the column sizes in
-# models.py (sessions, auth_audit_log) before storing them.
+# Header values are client-controlled; cut them to the column sizes of
+# `sessions` (models.py) and `audit_event_pii` before storing them.
 USER_AGENT_MAX_LENGTH = 512
 DEVICE_HEADER_MAX_LENGTH = 255
 
 # Counted from the request; a retried mail task keeps this expiry.
 EMAIL_TOKEN_LIFETIME = timedelta(hours=24)
-# Written when the mail is requested; the worker logs whether it was sent.
-VERIFICATION_REQUESTED = "Verification email requested"
 
 
 def bounded_header(request: Request | None, name: str, max_length: int) -> str | None:
@@ -55,27 +87,32 @@ def bounded_header(request: Request | None, name: str, max_length: int) -> str |
 async def audit(
     db: AsyncSession,
     event: AuditEventType,
-    user_id: uuid.UUID | None,
+    user_id: uuid.UUID,
     request: Request | None = None,
-    detail: str | None = None,
+    details: Mapping[str, AuditValue] | None = None,
     *,
+    actor: ActorType = ActorType.USER,
     ip_address: str | None = None,
 ) -> None:
-    """Add an immutable audit-log entry to the caller's transaction.
+    """Add an audit event about the account `user_id` to the caller's transaction.
 
-    The client IP comes from `request`, or from `ip_address` for callers
-    without one (the admin panel actions).
+    The account is the event's target, and also its actor for
+    `ActorType.USER`. The client IP comes from `request`, or from
+    `ip_address` for callers without one (the admin panel actions). See
+    `documentation/audit.md#actors`.
     """
     if request is not None and request.client is not None:
         ip_address = request.client.host
-    log = AuthAuditLog(
-        user_id=user_id,
-        event_type=event,
+    await record_audit(
+        db,
+        f"{_MODULE}.{event.value}",
+        actor_type=actor,
+        actor_user_id=user_id if actor is ActorType.USER else None,
+        target_user_id=user_id,
+        details=details,
         ip_address=ip_address,
         user_agent=bounded_header(request, "user-agent", USER_AGENT_MAX_LENGTH),
-        detail=detail,
     )
-    await crud.create_audit_log(db, log)
 
 
 async def open_email_token(

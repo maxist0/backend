@@ -7,6 +7,7 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import (
+    ActorType,
     equalize_password_timing,
     get_logger,
     hash_password,
@@ -20,8 +21,9 @@ from app.modules.auth.errors import (
     TokenInvalidError,
     WrongPasswordError,
 )
-from app.modules.auth.models import AuditEventType, EmailTokenPurpose
+from app.modules.auth.models import EmailTokenPurpose
 from app.modules.auth.service._shared import (
+    AuditEventType,
     audit,
     open_email_token,
     publish_token_email,
@@ -60,13 +62,14 @@ async def forgot_password(
         return
 
     if not user.is_active or user.is_admin_locked():
-        reason = "inactive" if not user.is_active else "locked"
+        reason = "account_inactive" if not user.is_active else "account_locked"
         await audit(
             db,
             AuditEventType.PASSWORD_RESET_REQUESTED,
             user.id,
             request,
-            f"No email sent: account {reason}",
+            {"email_sent": False, "reason": reason},
+            actor=ActorType.ANONYMOUS,
         )
         await db.commit()
         logger.warning(
@@ -82,7 +85,8 @@ async def forgot_password(
         AuditEventType.PASSWORD_RESET_REQUESTED,
         user.id,
         request,
-        "Password reset email requested",
+        {"email_sent": True},
+        actor=ActorType.ANONYMOUS,
     )
     await publish_token_email(db, token_id)
     await db.commit()
@@ -161,7 +165,7 @@ async def reset_password(
         AuditEventType.PASSWORD_RESET_COMPLETED,
         user_id,
         request,
-        f"Revoked {revoked} session(s)",
+        {"revoked_sessions": revoked},
     )
     await db.commit()
     logger.info(
@@ -219,7 +223,10 @@ async def change_password(
             AuditEventType.LOGIN_FAILED,
             user_id,
             request,
-            "Password confirmation, password changed meanwhile",
+            {
+                "context": "password_confirmation",
+                "reason": "password_changed_meanwhile",
+            },
         )
         await db.commit()
         logger.warning("auth.password_change_credentials_changed", user_id=str(user_id))
@@ -230,7 +237,7 @@ async def change_password(
         AuditEventType.PASSWORD_CHANGED,
         user_id,
         request,
-        f"Revoked {revoked} other session(s)",
+        {"revoked_sessions": revoked},
     )
     await db.commit()
 

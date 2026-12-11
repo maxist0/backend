@@ -51,7 +51,11 @@ class TestBuiltInModules:
     def test_the_registered_modules_build(self) -> None:
         registry = build_registry(MODULES)
 
-        assert [module.name for module in registry.modules] == ["users", "auth"]
+        assert [module.name for module in registry.modules] == [
+            "users",
+            "auth",
+            "audit",
+        ]
         assert registry.task_modules["auth.cleanup"] == "auth"
         assert registry.task_modules["email.send_token_email"] == "auth"
         assert registry.admin_views

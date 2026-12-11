@@ -12,21 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.core import back_to_list, get_settings, selected_ids, session_factory
+from app.core import back_to_list, selected_ids, session_factory
 from app.modules.auth import service
-from app.modules.auth.models import AuthAuditLog, Session
+from app.modules.auth.models import Session
 from app.modules.users import User
 
 
 class _AdminOperation(Protocol):
     async def __call__(
-        self,
-        db: AsyncSession,
-        pk: uuid.UUID,
-        /,
-        *,
-        actor: str,
-        ip_address: str | None = None,
+        self, db: AsyncSession, pk: uuid.UUID, /, *, ip_address: str | None = None
     ) -> bool: ...
 
 
@@ -34,11 +28,10 @@ async def _run_for_selected(
     view: ModelView, request: Request, operation: _AdminOperation
 ) -> Response:
     """Apply `operation` to every selected row; it commits once per row."""
-    actor = get_settings().ADMIN_USERNAME
     ip_address = request.client.host if request.client else None
     async with session_factory(view)() as db:
         for pk in selected_ids(request):
-            await operation(db, pk, actor=actor, ip_address=ip_address)
+            await operation(db, pk, ip_address=ip_address)
     return back_to_list(request, view.identity)
 
 
@@ -131,33 +124,6 @@ class UserAdmin(ModelView, model=User):
         )
 
 
-class AuthAuditLogAdmin(ModelView, model=AuthAuditLog):
-    """The audit log, read-only."""
-
-    name = "Audit Log"
-    name_plural = "Audit Logs"
-    icon = "fa-solid fa-clipboard-list"
-
-    can_create = False
-    can_edit = False
-    can_delete = False
-
-    column_list: ClassVar = [
-        AuthAuditLog.id,
-        AuthAuditLog.user_id,
-        AuthAuditLog.event_type,
-        AuthAuditLog.ip_address,
-        AuthAuditLog.user_agent,
-        AuthAuditLog.detail,
-        AuthAuditLog.created_at,
-    ]
-    column_searchable_list: ClassVar = [AuthAuditLog.ip_address, AuthAuditLog.detail]
-    column_sortable_list: ClassVar = [AuthAuditLog.created_at, AuthAuditLog.event_type]
-    column_default_sort = (AuthAuditLog.created_at, True)
-    page_size = 50
-    page_size_options: ClassVar = [25, 50, 100, 200]
-
-
 class SessionAdmin(ModelView, model=Session):
     """Refresh-token sessions, read-only; revoking is an action."""
 
@@ -207,4 +173,4 @@ class SessionAdmin(ModelView, model=Session):
         return await _run_for_selected(self, request, service.admin_revoke_session)
 
 
-VIEWS: tuple[type[ModelView], ...] = (UserAdmin, AuthAuditLogAdmin, SessionAdmin)
+VIEWS: tuple[type[ModelView], ...] = (UserAdmin, SessionAdmin)

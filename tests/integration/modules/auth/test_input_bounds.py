@@ -30,7 +30,7 @@ class TestInputBounds:
         assert r.status_code == 200, r.text
         assert audit_count(db, "login_success", "alice") == 1
         assert db.scalar("SELECT max(length(user_agent)) FROM sessions") <= 512
-        assert db.scalar("SELECT max(length(user_agent)) FROM auth_audit_log") <= 512
+        assert db.scalar("SELECT max(length(user_agent)) FROM audit_event_pii") == 512
 
     @pytest.mark.usefixtures("captured_emails")
     @pytest.mark.parametrize("header", ["X-Device-Name", "X-Device-Id"])
