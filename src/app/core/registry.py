@@ -1,8 +1,9 @@
 """The registry: every declaration of every module in `MODULES`, checked once.
 
-`build_registry(MODULES)` runs in each composition root (API, worker) at
-startup; a broken declaration stops the process there. Rules:
-documentation/modules.md#what-a-module-declares, ADR 0020.
+`build_registry(MODULES)` runs in each composition root (API, worker, relay,
+the `flag` and `setting` commands) at startup; a broken declaration stops
+the process there. Rules: documentation/modules.md#what-a-module-declares,
+ADR 0020.
 """
 
 from collections.abc import Iterable, Mapping

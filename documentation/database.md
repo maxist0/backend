@@ -248,6 +248,33 @@ The tables of the transactional outbox ([ADR 0024](adr/0024-transactional-outbox
 
 The daily task `maintenance.outbox_cleanup` deletes published outbox rows and inbox rows older than `OUTBOX_RETENTION_HOURS` (7 days), in batches of 1000. Neither table holds personal data.
 
+## Schema: runtime flags and settings (core)
+
+The tables behind feature flags, kill switches and runtime settings ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](runtime-config.md#tables)). The models are `FlagValue`, `FlagOverride` and `SettingValue` in `src/app/core/runtime/models.py`; importing `app.core` registers them. A row exists only while a value differs from its declaration.
+
+`runtime_flags`:
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `name` | varchar(128) | no | primary key; a flag declared in `Module.flags` or a kill switch `module.<name>.enabled` |
+| `enabled` | boolean | no | the value for everyone without an override, and for anonymous callers while a rollout is set |
+| `rollout_percent` | smallint | yes | CHECK `ck_runtime_flags_rollout_percent_range` (0 to 100); NULL for no rollout, always NULL on a kill switch |
+| `created_at`, `updated_at` | timestamptz | no | server default `now()` |
+
+`runtime_flag_overrides`:
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `flag` | varchar(128) | no | primary key with `subject_type` and `subject_id` |
+| `subject_type` | varchar(16) | no | CHECK `ck_runtime_flag_overrides_subjecttype`: `user`, `org`; index `ix_runtime_flag_overrides_subject` on (`subject_type`, `subject_id`) |
+| `subject_id` | uuid | no | the user or organization id; no foreign key. The account deletion of roadmap M1.4 deletes a user's rows |
+| `enabled` | boolean | no | |
+| `created_at` | timestamptz | no | server default `now()` |
+
+`runtime_settings`: `name` (varchar(128), primary key), `value` (jsonb, a scalar of the declared type), `created_at`, `updated_at`.
+
+A user override holds a user id, which is personal data for as long as the account exists. Nothing else in the three tables refers to a person.
+
 ## Revisions
 
 | Revision | Message |
@@ -260,6 +287,7 @@ The daily task `maintenance.outbox_cleanup` deletes published outbox rows and in
 | `4e1f5d3a3e49` | grant `app_rw` and `app_ro` access to the existing tables and, as default privileges, to every later one ([Roles](#roles)); needs the roles |
 | `a88f0eec0caa` | add the core tables `outbox` and `inbox` (new tables; no lock on existing tables) |
 | `c3d81f0b6a27` | add the audit trail (`audit_events`, `audit_subjects`, `audit_event_pii`, `audit_checkpoints`, the `audit_*` functions, the revokes for `app_rw`) and `users.lock_notice_sent_at`; drop `auth_audit_log` with its rows (development data only, [roadmap section 4](roadmap.md#4-m0-foundation)); the downgrade restores it empty |
+| `391827d7d636` | add the core tables `runtime_flags`, `runtime_flag_overrides` and `runtime_settings` (new tables; no lock on existing tables) |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

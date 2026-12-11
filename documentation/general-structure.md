@@ -16,7 +16,7 @@ core ← users ← auth ← your modules
 - `users` never imports `auth`. A module never imports a module that depends on it.
 - The core never imports from `app.modules`.
 
-A module is a package with a `module = Module(...)` object (`src/app/core/contract/`). `MODULES` in `src/app/modules/__init__.py` lists the modules in dependency order. `build_registry(MODULES)` (`src/app/core/registry.py`) checks every module's declarations and collects them; the API and the worker build it at startup. Four composition roots read that tuple:
+A module is a package with a `module = Module(...)` object (`src/app/core/contract/`). `MODULES` in `src/app/modules/__init__.py` lists the modules in dependency order. `build_registry(MODULES)` (`src/app/core/registry.py`) checks every module's declarations and collects them; the API, the worker, the relay and the `flag` and `setting` commands build it at startup. Four composition roots read that tuple:
 
 | Root | What it takes from each module |
 |---|---|
@@ -66,6 +66,7 @@ The outbox relay (`python -m app.relay`) runs once; it needs a direct connection
 3. The Redis client (`RedisDep`) and a ping.
 4. The cache (`@cached`) on the same Redis server.
 5. The taskiq broker. The API's own code sends nothing through it; the outbox relay does ([outbox.md](outbox.md)).
+6. Runtime flags and settings: the first load of the snapshot (a failure stops the startup) and the control loop that follows changes ([runtime-config.md](runtime-config.md#the-control-channel)). The worker and the relay start the same loop.
 
 Lifespan is the only startup and shutdown mechanism. There is no `on_event` and no work at import time.
 

@@ -59,6 +59,16 @@ The outbox relay (`python -m app.relay`), which also runs the audit sealer, serv
 
 Alert on the gauge above a minute and on a rising error counter ([Roadmap I5](roadmap.md#i5-observability)).
 
+## Runtime flag metrics
+
+The API, the worker and the relay each expose these on their own endpoint ([runtime-config.md](runtime-config.md#monitoring)):
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `runtime_snapshot_loaded_timestamp_seconds` | gauge | Unix time of the last successful load of runtime flags and settings; the worker reports its oldest process. Older than a few `RUNTIME_RELOAD_SECONDS` means the process serves stale values |
+| `runtime_reload_errors_total` | counter | reloads that failed; the process keeps its last values |
+| `tasks_skipped_module_disabled_total` | counter, `task_name`; worker only | task runs skipped because their module's kill switch was off |
+
 ## Health
 
 | Endpoint | Meaning | Answer |

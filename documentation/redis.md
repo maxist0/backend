@@ -8,7 +8,7 @@ One Redis server, three databases:
 
 | Database | Settings | Holds |
 |---|---|---|
-| db 0 | `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB` (default `0`), `CACHE_PASSWORD` | The `@cached` values, the rate-limit logs (`rate_limit:<policy>:<hmac>`, sorted sets of timestamps that expire one window after their newest entry; [ADR 0013](adr/0013-rate-limiting-in-the-app-on-redis.md)) and anything you store through `RedisDep`. The `rate_limit:` prefix is reserved |
+| db 0 | `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB` (default `0`), `CACHE_PASSWORD` | The `@cached` values, the rate-limit logs (`rate_limit:<policy>:<hmac>`, sorted sets of timestamps that expire one window after their newest entry; [ADR 0013](adr/0013-rate-limiting-in-the-app-on-redis.md)) and anything you store through `RedisDep`. The `rate_limit:` prefix is reserved. The same client carries the control channel `app:control` (pub/sub, no keys; [runtime-config.md](runtime-config.md#the-control-channel)) |
 | db 1 | `TASKIQ_BROKER_URL` | The task stream `taskiq:tasks` (consumer group `taskiq`) and the retry schedules (keys `taskiq_retry:*`) |
 | db 2 | `TASKIQ_RESULT_BACKEND_URL` | Task results, JSON, 1 hour TTL |
 

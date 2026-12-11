@@ -13,7 +13,7 @@ The application writes logs to **stdout only**. A collector (Alloy and Loki in t
 | `dev` | coloured console renderer (colour only on a TTY; on Windows only when `colorama` is installed) |
 | everything else | one JSON object per line |
 
-Each process calls it once: the API in its lifespan, a worker process in the `WORKER_STARTUP` hook, the scheduler in `CLIENT_STARTUP`. Importing a module configures nothing.
+Each process calls it once: the API in its lifespan, a worker process in the `WORKER_STARTUP` hook, the scheduler in `CLIENT_STARTUP`. Importing a module configures nothing. The `flag` and `setting` commands of the CLI pass `stream=sys.stderr`, so their log lines stay out of the results on stdout.
 
 Level and switches:
 
@@ -66,7 +66,8 @@ The names that exist in the code (extracted from `src/app` on 2026-11-22; run `g
 | Auth | `auth.user_registered`, `auth.register_conflict`, `auth.user_logged_in`, `auth.login_success`, `auth.login_failed`, `auth.login_attempt_unknown_user`, `auth.login_attempt_inactive_account`, `auth.login_attempt_locked_account`, `auth.password_confirmation_failed`, `auth.account_locked`, `auth.account_unlocked`, `auth.token_refreshed`, `auth.token_reuse_detected`, `auth.refresh_reuse_tolerated`, `auth.refresh_denied_account_disabled`, `auth.user_logged_out`, `auth.logout_all`, `auth.password_changed`, `auth.password_change_unchanged`, `auth.password_reset_unchanged`, `auth.password_rehashed`, `auth.password_reset_completed`, `auth.password_reset_refused_account_blocked`, `auth.email_change_requested`, `auth.email_change_conflict`, `auth.email_changed`, `auth.email_verified`, `auth.email_token_refused` (`reason`), `auth.verification_email_resent`, `auth.cleanup_done`, `auth.optional_auth_failed`, `jwt.decode_error`, `jwt.invalid_token`, `jwt.token_expired` |
 | Admin | `admin.login_succeeded`, `admin.login_failed`, `admin.login_rate_limited`, `admin.cross_site_request_rejected`, `admin.user_locked`, `admin.user_unlocked`, `admin.user_deactivated`, `admin.user_reactivated`, `admin.password_change_forced`, `admin.session_revoked` |
 | Mail | `mail.configured`, `mail.not_configured`, `email.sent`, `email.not_sent` (with `reason`), `email.send_failed` |
-| Tasks | `taskiq.heartbeat`, `taskiq.broker_unavailable`, `taskiq.broker_reconnected` |
+| Tasks | `taskiq.heartbeat`, `taskiq.broker_unavailable`, `taskiq.broker_reconnected`, `task.skipped_module_disabled` (with `task_name`; warning) |
+| Runtime flags and control channel | `runtime.reload_failed` (error), `runtime.invalid_setting_ignored`, `runtime.kill_switch_rollout_ignored`, `runtime.kill_switch_override_ignored` (with `setting` or `flag`; error), `control.announce_failed`, `control.channel_unavailable`, `control.unknown_kind` (warning), `control.handler_failed` (error) ([runtime-config.md](runtime-config.md)) |
 
 ## Reading logs in development
 

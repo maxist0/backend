@@ -39,6 +39,7 @@ Versions are the locked ones in `uv.lock`.
 | Request limits | `rate_limit(...)` and `hit(...)`: sliding-window rate limits on Redis with 429 and `Retry-After`, keys stored only as HMACs; a request body limit with 413 ([ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md)) |
 | Safe retries | `Idempotency-Key` on every route that creates something or has a side effect: a module marks a route with `Idempotent`; the key row commits in the request's own transaction, a retry gets the stored response ([ADR 0014](documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md), [api.md](documentation/api.md#idempotency-keys)) |
 | Background jobs | taskiq 0.13 on a Redis stream with acknowledgements, delayed retries, a cron scheduler, a database session per task, transactional mail tasks |
+| Runtime config | Feature flags (per user, organization or percentage), runtime settings and a kill switch per module, changed with the CLI groups `flag` and `setting` without a restart; every process follows within a second, every change is audited ([ADR 0029](documentation/adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](documentation/runtime-config.md)) |
 | Observability | structlog JSON logs on stdout with request IDs, Prometheus metrics at `/metrics`, `/health`, `/health/startup` and `/health/ready` ([logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md)) |
 | Admin | sqladmin panel at `/admin`: read-only users, sessions and audit trail; every change is an audited action through the auth services; on by default only in `dev` |
 | Tooling | uv, ruff (strict rule set), mypy strict and pyright strict as type gates, pytest with Testcontainers, multi-stage Dockerfile |
@@ -133,9 +134,11 @@ backend/
 │   ├── main.py                # create_app(): middleware, routers of MODULES, lifespan
 │   ├── worker.py              # taskiq worker and scheduler root (python -m app.worker)
 │   ├── relay.py               # outbox relay and audit sealer process (python -m app.relay)
-│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit ...
+│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit|flag|setting ...
 │   │   ├── db.py              # db bootstrap|migrate|check|setup (roles, database, schema)
-│   │   └── audit.py           # audit verify
+│   │   ├── audit.py           # audit verify
+│   │   ├── flag.py            # flag list|set|clear|override
+│   │   └── setting.py         # setting list|set|reset
 │   ├── core/                  # infrastructure; public facade in __init__.py (__all__)
 │   │   ├── config.py          # Settings, get_settings, SettingsDep, startup guard
 │   │   ├── database.py        # engine, session factory, DbSession, Base, utcnow
@@ -146,6 +149,8 @@ backend/
 │   │   ├── idempotency/       # Idempotency-Key: models, errors, guard, openapi, cleanup
 │   │   ├── outbox/            # publish, relay batch, inbox, cleanup (tables outbox, inbox)
 │   │   ├── audit/             # audit trail: models, record_audit, sealer, verify, retention
+│   │   ├── runtime/           # flags, settings, kill switches: tables, snapshot, changes, guard
+│   │   ├── control.py         # control channel: Redis pub/sub announcements, reload loop
 │   │   ├── health.py          # /health, /health/startup, /health/ready, /metrics
 │   │   ├── cache.py           # RedisDep, cached, invalidate
 │   │   ├── rate_limiting.py   # rate_limit, hit, by_ip

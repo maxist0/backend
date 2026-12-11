@@ -642,22 +642,34 @@ from app.modules import auth, notes, users
 MODULES: tuple[Module, ...] = (users.module, auth.module, notes.module)
 ```
 
-From now on `create_app()` mounts the router under `API_PREFIX`, the worker imports `tasks`, Alembic imports `models` and the admin registers the views of `admin`. The module also gets a kill switch `module.notes.enabled` (Roadmap M0.6).
+From now on `create_app()` mounts the router under `API_PREFIX`, the worker imports `tasks`, Alembic imports `models` and the admin registers the views of `admin`. The module also gets a kill switch `module.notes.enabled`: while an operator switches it off, its routes answer 503 `module_disabled` and its tasks are skipped, without code in the module ([runtime-config.md](runtime-config.md#kill-switches)).
 
 ### What a module declares
 
 | Field | Naming | Read by |
 |---|---|---|
 | `permissions` | `<module>:<resource>.<action>`, scope `platform` or `organization` | the permission catalogue (Roadmap M1.1) |
-| `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | runtime flags (M0.6) |
-| `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type | runtime settings (M0.6) |
+| `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | `flag_enabled` ([runtime-config.md](runtime-config.md)) |
+| `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type; optional `minimum`, `maximum` (numbers) and `choices` | `runtime_setting` ([runtime-config.md](runtime-config.md)) |
 | `audit_events` | a `StrEnum`; written with `record_audit(db, "<module>.<value>", ...)` | the audit trail ([audit.md](audit.md)) |
 | `topics` | `<module>.<event>` | the outbox (M0.3) |
 | `subscriptions` | `Subscription(topic, task)` on any module's declared topic | the outbox relay (M0.3) |
 | `notifications` | `<module>.<type>` | notification opt-outs (M2.4) |
 | `user_data` | `UserDataHooks(export, erase)` | data export and account deletion (M1.4) |
 | `admin` | `AdminContribution(router, nav, views, jobs, cache_prefixes)`; `nav` and `jobs` name declared permissions | the admin control plane (M2.6) |
-| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) | the kill switch (M0.6) |
+| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) | the kill switch ([runtime-config.md](runtime-config.md#kill-switches)) |
+
+Flags and runtime settings are read where the decision is made, with no `await`:
+
+```python
+from app.core import flag_enabled, runtime_setting
+
+if flag_enabled("notes.word_count", user_id=user.id):
+    ...
+max_length = runtime_setting("notes.max_length", int)
+```
+
+An operator changes them at runtime with `python -m app.cli flag ...` and `setting ...`; every process sees the change within a second ([runtime-config.md](runtime-config.md)).
 
 A module's admin `router` is mounted under `<API_PREFIX>/admin/<module>`, outside the OpenAPI document. Until the admin session exists (M2.6) every request there gets 404. The registry is `app.state.registry` in the API; the worker builds the same one at import. Design: [ADR 0020](adr/0020-module-contract-v2.md).
 

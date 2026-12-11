@@ -78,6 +78,7 @@ Use the helpers in `tests/helpers.py`; add a shared helper there instead of copy
 | Concurrency | `run_parallel` (threads released by a barrier) |
 | Idempotency keys | `new_idempotency_key`, `keyed` (adds `Idempotency-Key`), `assert_replayed`, `idempotency_rows` |
 | Settings, tokens | `build_settings`, `forge_access_token`, `jwt_secret` |
+| Runtime flags | `reset_runtime` (puts the process's flags and settings back after a unit test; [runtime-config.md](runtime-config.md#tests)) |
 
 ## What each endpoint test covers
 

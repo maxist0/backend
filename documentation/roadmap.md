@@ -182,6 +182,7 @@ Owner decisions taken while planning. Each gets an ADR when its item starts; the
 | 0026 | One server, Swarm, Traefik v3, one PostgreSQL, two Valkey instances | D11 for now |
 | 0027 | Object storage on Garage | |
 | 0028 | AI module on PydanticAI with OpenAI and Anthropic | |
+| 0029 | Runtime flags, settings and kill switches (M0.6); recorded 2026-12-11 | amends 0020 |
 
 Other decisions of the day: no SSO; account deletion is a soft delete with a 30-day grace period, then anonymisation; feature flags are built in, no external service; support reads inbound mail over IMAP; deployment files move to their own infrastructure repository.
 
@@ -318,21 +319,35 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
 
 ### M0.6 Runtime settings, feature flags and kill switches
 
-- [ ] Core tables:
+Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](runtime-config.md)), except the frontend's read of public flags, which comes with M2.2.
+
+- [x] Core tables:
   - `runtime_flags`: global value and percentage rollout;
   - `runtime_flag_overrides`: per organization or user. `org_id` has no foreign key until M1.2;
   - `runtime_settings`.
 
   Values are typed by their declaration in `Module.flags` and `Module.runtime_settings`.
-- [ ] PostgreSQL is the source of truth. Each process keeps a snapshot and reloads it when the control channel (Redis pub/sub) announces a change, and every 30 seconds in case a message is lost.
-- [ ] `flag_enabled(name, *, user_id=None, org_id=None)` checks in this order: user override, organization override, percentage rollout (keyed by user id), global value, default. `runtime_setting(name)` returns the typed value.
-- [ ] A kill switch `module.<name>.enabled` for every module except `users` and `auth`:
+- [x] PostgreSQL is the source of truth. Each process keeps a snapshot and reloads it when the control channel (Redis pub/sub) announces a change, and every 30 seconds in case a message is lost (`RUNTIME_RELOAD_SECONDS`).
+- [x] `flag_enabled(name, *, user_id=None, org_id=None)` checks in this order: user override, organization override, percentage rollout (keyed by user id), global value, default. `runtime_setting(name)` returns the typed value.
+
+  Deviation: `runtime_setting(name, kind)` takes the declared type as a second argument, so the result is typed for mypy and pyright; a wrong type raises `TypeError`.
+- [x] A kill switch `module.<name>.enabled` for every module except `users` and `auth`:
   - When it is off, the module's routes answer 503 `module_disabled`.
   - Its tasks finish without work.
   - The core adds the check; modules write nothing for it.
-- [ ] `python -m app.cli flag ...` and `setting ...`. Every change is an audit event. The admin pages follow in M2.2.
+- [x] `python -m app.cli flag ...` and `setting ...`. Every change is an audit event. The admin pages follow in M2.2.
 - [ ] Flags marked `public` are readable by the frontend (M2.2).
-- *Switching a module off takes effect in every process within a second, and switching it on again restores it without a restart.*
+- [x] Owner decisions of the implementation (2026-12-11), beyond the draft:
+  - a row exists only while a value differs from the default; clearing or resetting deletes it;
+  - the rollout bucket is `sha256("<flag>:<user id>") % 100`, different per flag;
+  - kill switches are global only: no rollout, no overrides;
+  - stored values are checked on load; a row that does not fit is ignored with an error log, an undeclared one is shown by `flag list` and `setting list`;
+  - `RuntimeSetting` gains `minimum`, `maximum` and `choices`;
+  - history lives in the audit trail (`core.flag_changed`, `core.flag_override_changed`, `core.setting_changed`); the module name `core` is reserved;
+  - the control channel is generic, so M0.5 reuses it;
+  - overrides have no foreign key; M1.4 deletes a user's overrides;
+  - a switched-off module's tasks are skipped and their messages dropped, with a log line and a metric; its admin routes stay reachable.
+- *Switching a module off takes effect in every process within a second, and switching it on again restores it without a restart.* An integration test proves it for the API process through Redis; a test with two operating-system processes follows with the one M0.5 needs.
 
 ### M0.7 Settings from Docker secrets
 
@@ -356,7 +371,7 @@ Before M0.4 the audit table was `auth_audit_log` in `auth`, kept without end, wi
 
 ### M0.9 CLI skeleton
 
-Skeleton and `db` commands done on 2026-12-11; the commands of M0.5 and M0.6 come with those items.
+Skeleton, `db`, `flag` and `setting` commands done on 2026-12-11; the commands of M0.5 come with that item.
 
 - [x] `python -m app.cli` on the standard library's `argparse`, pulled forward from M1.5, because M0.4, M0.5 and M0.6 need a caller before the admin UI exists.
 - [x] A package `app/cli/` with one file per group, and `--env` that sets `ENVIRONMENT` for the run like `run.py dev`.
@@ -368,7 +383,8 @@ Skeleton and `db` commands done on 2026-12-11; the commands of M0.5 and M0.6 com
   - `check` is read only and exits with 1 on any difference, including objects in `public` that another role owns (a database migrated as the superuser before M0.2 must be recreated); `setup` is `bootstrap` plus `migrate`;
   - no confirmation prompt outside dev; every command prints its target with a masked password. Downgrades and new revisions stay with `alembic`.
 - [x] `audit verify` (done with M0.4), moved to `app/cli/audit.py`.
-- [ ] `log-level` (M0.5), `flag` and `setting` (M0.6). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
+- [x] `flag` and `setting` (M0.6, [runtime-config.md](runtime-config.md#the-cli)). Both log to stderr, so stdout carries only the results.
+- [ ] `log-level` (M0.5). M1.5 adds `superadmin` and `seed` (application data such as built-in roles; `db bootstrap` is the cluster part).
 - [ ] The Swarm `migrate` service runs `python -m app.cli db migrate` instead of `alembic upgrade head` (deploy round).
 
 ## 5. M1: Identity and organizations
@@ -407,7 +423,7 @@ Skeleton and `db` commands done on 2026-12-11; the commands of M0.5 and M0.6 com
 - [ ] Preferences: locale, time zone, theme; the email links use the user's locale (`/en/user/...`, README Phase 1).
 - [ ] Onboarding tracker: steps declared as strings by modules, completion per user.
 - [ ] Data export (GDPR Art. 15 and 20): `POST /users/me/export` collects every module's `user_data.export` into one JSON document; rate limited and audited.
-- [ ] Account deletion: the request revokes all sessions and marks the account; for 30 days the user can cancel by signing in; then a job runs every module's `user_data.erase` (anonymise), deletes the idempotency rows with `scope = 'user:<id>'` (known issue 37) and empties the audit subject.
+- [ ] Account deletion: the request revokes all sessions and marks the account; for 30 days the user can cancel by signing in; then a job runs every module's `user_data.erase` (anonymise), deletes the idempotency rows with `scope = 'user:<id>'` (known issue 37) and the user's flag overrides (`runtime_flag_overrides`, `subject_type = 'user'`; no foreign key, M0.6) and empties the audit subject.
 - [ ] `PATCH /users/me` can clear `display_name` (known issue 39).
 - [ ] Admin contribution: user list, pending deletions with cancel and run-now, deleted (anonymised) accounts.
 - *After the grace period no table holds the user's email, name or IP; the audit chains still verify.*
