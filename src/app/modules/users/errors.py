@@ -78,3 +78,10 @@ class MfaMethodNotFoundError(NotFound):
 
     code = "mfa_method_not_found"
     detail = "This MFA method is not set up"
+
+
+class PlatformRoleRequiresMfaError(Conflict):
+    """The last second factor of an account that holds a platform role."""
+
+    code = "platform_role_requires_mfa"
+    detail = "A platform role requires a second factor; it cannot be removed"

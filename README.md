@@ -40,6 +40,7 @@ Versions are the locked ones in `uv.lock`.
 | Safe retries | `Idempotency-Key` on every route that creates something or has a side effect: a module marks a route with `Idempotent`; the key row commits in the request's own transaction, a retry gets the stored response ([ADR 0014](documentation/adr/0014-idempotency-keys-in-postgres-same-transaction.md), [api.md](documentation/api.md#idempotency-keys)) |
 | Background jobs | taskiq 0.13 on a Redis stream with acknowledgements, delayed retries, a cron scheduler, a database session per task, transactional mail tasks |
 | Runtime config | Feature flags (per user, organization or percentage), runtime settings and a kill switch per module, changed with the CLI groups `flag` and `setting` without a restart; every process follows within a second, every change is audited ([ADR 0029](documentation/adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](documentation/runtime-config.md)) |
+| Permissions | Permissions declared by modules (`implies`, `own`, `sensitive`, default roles), fixed platform roles with time ranges, reasons and history, `require_platform_permission` on a route, checked from PostgreSQL on every request; a platform role needs a second factor. The admin routes wait for the admin session; `superadmin set` makes the first administrator ([ADR 0022](documentation/adr/0022-permissions-platform-roles-and-declared-permissions.md), [permissions.md](documentation/permissions.md)) |
 | Observability | structlog JSON logs on stdout with request IDs, Prometheus metrics at `/metrics`, `/health`, `/health/startup` and `/health/ready` ([logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md)) |
 | Admin | sqladmin panel at `/admin`: read-only users, sessions and audit trail; every change is an audited action through the auth services; on by default only in `dev` |
 | Tooling | uv, ruff (strict rule set), ty as the type gate, pytest with Testcontainers, Schemathesis, Hypothesis, pytest-alembic and mutmut, GitHub Actions, multi-stage Dockerfile |
@@ -135,12 +136,13 @@ backend/
 │   ├── main.py                # create_app(): middleware, routers of MODULES, lifespan
 │   ├── worker.py              # taskiq worker and scheduler root (python -m app.worker)
 │   ├── relay.py               # outbox relay and audit sealer process (python -m app.relay)
-│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit|flag|setting|log-level ...
+│   ├── cli/                   # operator commands: python -m app.cli [--env ENV] db|audit|flag|setting|log-level|superadmin ...
 │   │   ├── db.py              # db bootstrap|migrate|check|setup (roles, database, schema)
 │   │   ├── audit.py           # audit verify
 │   │   ├── flag.py            # flag list|set|clear|override
 │   │   ├── setting.py         # setting list|set|reset
-│   │   └── log_level.py       # log-level list|set|clear
+│   │   ├── log_level.py       # log-level list|set|clear
+│   │   └── superadmin.py      # superadmin set|unset <email>
 │   ├── core/                  # infrastructure; public facade in __init__.py (__all__)
 │   │   ├── config.py          # Settings, get_settings, SettingsDep, startup guard
 │   │   ├── database.py        # engine, session factory, DbSession, Base, utcnow
@@ -153,6 +155,7 @@ backend/
 │   │   ├── audit/             # audit trail: models, record_audit, sealer, verify, retention
 │   │   ├── runtime/           # flags, settings, kill switches: tables, snapshot, changes, guard
 │   │   ├── log_levels/        # runtime log levels per module: Redis hash, apply and revert, changes
+│   │   ├── permissions/       # platform roles: assignments table, grant and revoke, resolution, the check
 │   │   ├── control.py         # control channel: Redis pub/sub announcements, reload loop
 │   │   ├── health.py          # /health, /health/startup, /health/ready, /metrics
 │   │   ├── cache.py           # RedisDep, cached, invalidate
@@ -160,7 +163,7 @@ backend/
 │   │   ├── tasks.py           # task decorator, TaskDbSession, broker, retry, scheduler
 │   │   ├── mail.py            # fastapi-mail wrapper, send_templated_email
 │   │   ├── logging.py         # structlog setup, get_logger
-│   │   ├── contract/          # Module v2 and its declarations (permissions, flags, admin, ...)
+│   │   ├── contract/          # Module v2, its declarations (permissions, flags, admin, ...) and the role sets
 │   │   ├── registry.py        # build_registry: checks and collects every declaration
 │   │   ├── admin.py           # sqladmin factory, CSRF guard, action helpers
 │   │   └── templates/         # base.html, the email layout
@@ -168,6 +171,7 @@ backend/
 │       ├── __init__.py        # MODULES: the registered modules
 │       ├── users/             # the account: /users/me routes, credentials, sessions, email tokens, MFA, mails, admin views
 │       ├── auth/              # the sign-in flows under /auth: register, login and its MFA step, refresh, logout, reset, verify
+│       ├── permissions/       # admin API of the platform roles, catalogue, sqladmin view (reachable with roadmap M2.6)
 │       └── audit/             # admin views of the audit trail (search API with roadmap M2.3)
 ├── tests/
 │   ├── helpers.py             # shared test helpers
@@ -181,7 +185,7 @@ A module uses only these names, and only those it needs: `__init__.py`, a `route
 
 ## How it fits together
 
-- **Core and modules.** Imports point one way: `core ← users ← auth ← your modules`. A module imports infrastructure from `app.core` only. `create_app()` mounts every module router under `API_PREFIX`; the worker imports each module's tasks and Alembic each module's models. Details: [general-structure.md](documentation/general-structure.md).
+- **Core and modules.** Imports point one way: `core ← users ← auth ← permissions ← your modules`. A module imports infrastructure from `app.core` only. `create_app()` mounts every module router under `API_PREFIX`; the worker imports each module's tasks and Alembic each module's models. Details: [general-structure.md](documentation/general-structure.md).
 - **Requests.** One pure-ASGI middleware ([ADR 0005](documentation/adr/0005-single-asgi-request-middleware.md)) sets the request id and the security headers, writes the access log and records the HTTP metrics. A route calls one service function; the service owns the transaction.
 - **Errors.** Services raise `AppError` subclasses. Handlers render them as RFC 9457 problem responses with a `code` and the `request_id` ([api.md](documentation/api.md)).
 - **Background work.** A service writes an outbox message in its own transaction; the outbox relay sends it to taskiq after the commit, and a worker runs the subscribed task. Nothing is lost when the API crashes or the broker is down. Task arguments hold row ids only ([outbox.md](documentation/outbox.md), [redis.md](documentation/redis.md)).
@@ -370,6 +374,7 @@ uv run ruff format src tests run.py alembic          # format; pass explicit pat
 uv run pytest tests/unit --no-cov                    # fast loop without Docker (a unit-only run cannot reach the coverage gate)
 uv run pytest tests/integration -k "refresh" -x      # a subset
 uv run alembic upgrade head                          # apply migrations to your local database
+uv run python -m app.cli --env dev superadmin set <email>   # make an account a superadmin (documentation/permissions.md)
 uv run alembic revision --autogenerate -m "add_x"    # new migration; ruff fixes and formats it, then review it
 HYPOTHESIS_PROFILE=thorough uv run pytest --no-cov -o timeout=1800   # 10x generated examples, like the weekly CI run
 HYPOTHESIS_PROFILE=mutation uv run --group mutation mutmut run       # mutation testing ([tool.mutmut]); then `mutmut results`
@@ -416,6 +421,7 @@ Export `JWT_SECRET_KEY` in the shell that runs `docker stack deploy`; `docker st
 | [general-structure.md](documentation/general-structure.md) | Architecture: composition roots, lifespan, request lifecycle, topology |
 | [api.md](documentation/api.md) | Reference: routes, error format, status codes, response conventions |
 | [authentication.md](documentation/authentication.md) | Authentication design, endpoints, locks, sessions, security posture |
+| [permissions.md](documentation/permissions.md) | Declaring and checking permissions, platform roles and their assignments, the admin API, the `superadmin` command |
 | [database.md](documentation/database.md) | Engine, sessions, tables, migrations |
 | [redis.md](documentation/redis.md) | Cache, taskiq broker, retries, scheduler |
 | [logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md) | Logs, metrics, health, alerting |
@@ -476,7 +482,7 @@ The numbers are stable: other documents and ADRs refer to them. Closed issues st
 37. Stored idempotent responses can hold personal data (the `UserResponse` of a registration or a profile change) and are deleted only by the hourly `maintenance.idempotency_cleanup`; while no scheduler runs, they stay longer than `IDEMPOTENCY_RETENTION_HOURS`, like the sessions and email tokens of `auth.cleanup`. An account deletion flow (not built yet) must delete the user's rows (`scope = 'user:<id>'`). [D9, M1.4]
 38. A login holds one pooled database connection while it waits for the admission limiter (`PASSWORD_HASH_CONCURRENCY`) and during the Argon2 verify: the username lookup starts the transaction, and `authenticate_user` commits only after a failure or a cleared lock. A burst of logins from many addresses can therefore use up the pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`, per process) and make other requests wait for `DB_POOL_TIMEOUT`. The rate limits and the admission limiter bound the burst, but do not remove the cause. [M1.3]
 39. `PATCH /users/me` cannot clear `display_name`: an omitted field and an explicit `null` both keep the current value (`update_profile` ignores `None`). Telling them apart needs `model_fields_set` and is a contract change. [M1.4]
-40. **Accepted for now:** `UserResponse` carries placeholder values (`roles=["test"]`, `permissions=["posts:create", "posts:read"]`, a fixed `preferences` object and an empty `profile_picture_url`). They stay until Roadmap M1.1 and M1.4 replace them; do not build on them. The former `/auth/2fa/*` stubs were replaced by the second factor (Roadmap M1.0).
+40. **Accepted for now:** `UserResponse` carries placeholder values (a fixed `preferences` object and an empty `profile_picture_url`). They stay until Roadmap M1.4 replaces them; do not build on them. The former `/auth/2fa/*` stubs were replaced by the second factor (Roadmap M1.0), the placeholders `roles` and `permissions` were removed with Roadmap M1.1: a user's platform permissions are served by `GET /api/v1/admin/permissions/me` once the admin session exists (M2.6).
 41. **Accepted in the 2026-11 cleanup:** the admin user list keeps sqladmin's export on, which writes the list columns (username, email address, display name) of every user. Only a signed-in admin can use it. [D2]
 42. An email address with non-ASCII characters in the local part or the domain passes validation (`EmailStr` uses `email-validator` with SMTPUTF8 allowed, checked with pydantic on 2026-12-09). Whether the SMTP server and `fastapi-mail` deliver to such an address is untested. [M2.4]
 43. **Accepted for now (2026-12-11):** wrong MFA codes count towards the timed lock like passwords, and an expired lock starts a new series. Someone who knows the password therefore gets `LOGIN_MAX_ATTEMPTS` code guesses per `LOGIN_LOCKOUT_SECONDS` without end: about 480 a day with the defaults, a chance of roughly 0.14 % a day to hit one of the three valid TOTP codes. A cumulative counter of failed codes that only a right code or an admin resets (NIST SP 800-63B-4 3.2.2) would close it. [M1.3]
@@ -489,7 +495,7 @@ Decisions deliberately deferred. A decision that is taken gets an ADR, and its r
 |---|---|---|---|
 | D1 | Error response format | keep the `success/data/error/metadata` envelope, or RFC 9457 `application/problem+json` | **Decided 2026-11-16:** RFC 9457 for errors, plain typed responses for success, API under `/api/v1`. See [ADR 0002](documentation/adr/0002-rfc9457-errors-plain-responses-api-v1.md) (implemented) |
 | D2 | Admin panel | keep `sqladmin` and harden it, or remove it from the boilerplate | **Decided 2026-12-10:** one admin UI in the SPA, reachable only over WireGuard; sqladmin stays, embedded as an iframe behind ForwardAuth, writable outside `prod` and in `prod` only for an allowlist of tables. ADR 0021 follows with [Roadmap M2.6](documentation/roadmap.md#m26-admin) |
-| D3 | Authorization model | generic RBAC/permissions tables in the boilerplate, or leave `roles`/`permissions` placeholders | **Decided 2026-12-10:** dual-scope RBAC (platform and organization) in the database, permissions declared by modules, none in the JWT. **Refined 2026-12-11:** no authorization package or service; fixed role sets, several roles per member, groups, resource grants. See [ADR 0022](documentation/adr/0022-permissions-platform-roles-and-declared-permissions.md) and [ADR 0023](documentation/adr/0023-organizations-roles-groups-and-resource-access.md) (proposed until [Roadmap M1.1](documentation/roadmap.md#m11-permissions) and M1.2 are built) |
+| D3 | Authorization model | generic RBAC/permissions tables in the boilerplate, or leave `roles`/`permissions` placeholders | **Decided 2026-12-10:** dual-scope RBAC (platform and organization) in the database, permissions declared by modules, none in the JWT. **Refined 2026-12-11:** no authorization package or service; fixed role sets, several roles per member, groups, resource grants. See [ADR 0022](documentation/adr/0022-permissions-platform-roles-and-declared-permissions.md) (accepted 2026-12-12, built with [Roadmap M1.1](documentation/roadmap.md#m11-permissions); [permissions.md](documentation/permissions.md)) and [ADR 0023](documentation/adr/0023-organizations-roles-groups-and-resource-access.md) (proposed until [Roadmap M1.2](documentation/roadmap.md#m12-organizations) is built) |
 | D4 | Rate limiting placement | in-app (`limits` + Redis) plus Traefik, or gateway only | **Decided 2026-11-23:** in the app, a core helper on cashews' Redis primitives (no `limits`), fail-open, keys as HMACs; Traefik's coarse per-address limit in the deploy round. See [ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md) (implemented) |
 | D5 | CI platform | GitHub Actions, GitLab CI, other | **Decided 2026-12-12:** GitHub Actions; `ci.yml` runs the gates on every pull request and push to `master`, `weekly.yml` the deep tests (10x Hypothesis examples, mutmut). See [ADR 0033](documentation/adr/0033-ci-on-github-actions-and-test-tooling.md) (implemented) |
 | D6 | Type checker | mypy strict as the gate with `ty` advisory, or pyright | **Decided 2026-11-22, revised 2026-12-11:** `ty` is the only type gate; mypy and pyright are gone. See [ADR 0030](documentation/adr/0030-type-checking-with-ty.md), which supersedes [ADR 0011](documentation/adr/0011-type-checking-mypy-and-pyright-strict.md) |

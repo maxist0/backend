@@ -14,6 +14,7 @@ from app.modules.users.dependencies import (
     Idempotent,
     OptionalUser,
     by_user,
+    require_platform_permission,
 )
 from app.modules.users.errors import PasswordChangeRequiredError
 from app.modules.users.models import User
@@ -49,4 +50,5 @@ __all__ = [
     "User",
     "by_user",
     "module",
+    "require_platform_permission",
 ]

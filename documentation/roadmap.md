@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-11):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done; nothing else in M1 to M3 or in track I is built yet.
+**Status (2026-12-12):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the permission cache and the stored-name report move to M1.2, step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. Nothing else in M1 to M3 or in track I is built yet.
 
 ## Contents
 
@@ -47,7 +47,7 @@ A module imports only modules to its left. `config`, `audit` and `jobs` import n
 |---|---|---|
 | `users` | profile, preferences, onboarding tracker, data export, account deletion with a 30-day grace period | built, extended in M1.4 |
 | `auth` | register, login, tokens, sessions, TOTP, passkeys, API keys, step-up, ALTCHA | built, extended in M1.0 and M1.3 |
-| `permissions` | permission catalogue and closure, fixed platform roles with time ranges, `require_platform_permission` | M1.1 |
+| `permissions` | admin API of the platform roles, platform catalogue, sqladmin view, `superadmin` command. The role primitive and the check are core; `require_platform_permission` is in `users` ([permissions.md](permissions.md#where-the-parts-live)) | built in M1.1 |
 | `organizations` | organizations, memberships, invitations, default and custom roles, several roles per member, groups, resource grants, `require_org_permission` | M1.2, M1.6 |
 | `notification` | email, in-app bell, Web Push, digests, opt-out matrix, editable templates | M2.4 |
 | `storage` | Garage (S3), presigned URLs, file metadata, virus scan, thumbnails | M3.1 |
@@ -175,7 +175,7 @@ Owner decisions taken while planning. Each gets an ADR when its item starts; the
 | 0019 | Default module set and layers ([1.2](#12-layers-and-import-order)); the core may still change during development | amends 0001 and 0008 |
 | 0020 | Module contract v2 with admin contributions ([1.4](#14-module-contract-v2)) | amends 0001, supersedes 0006 |
 | 0021 | Admin plane behind WireGuard, one SPA on two hosts, sqladmin in an iframe behind ForwardAuth, writes in `prod` only on an allowlist | D2 |
-| 0022 | Dual-scope RBAC in the database, permissions declared by modules, none in the JWT; refined 2026-12-11: fixed role sets, `implies`/`own`/`sensitive`, platform roles with time ranges and 2FA, impersonation ([proposed](adr/0022-permissions-platform-roles-and-declared-permissions.md)) | D3 |
+| 0022 | Dual-scope RBAC in the database, permissions declared by modules, none in the JWT; refined 2026-12-11: fixed role sets, `implies`/`own`/`sensitive`, platform roles with time ranges and 2FA, impersonation ([accepted 2026-12-12](adr/0022-permissions-platform-roles-and-declared-permissions.md), amended the same day) | D3 |
 | 0023 | Organizations are optional; a user can be in none, one or many; shared schema with `org_id` and row-level security as a safety net; refined 2026-12-11: several roles per member, groups, custom roles with holder limits, resource grants with a restricted mode ([proposed](adr/0023-organizations-roles-groups-and-resource-access.md)) | |
 | 0024 | Transactional outbox and an inbox for deduplication | |
 | 0025 | Tamper-evident audit trail: pseudonymised hash chain, external checkpoints, 365-day retention | README Phase 7 audit retention |
@@ -187,7 +187,7 @@ Owner decisions taken while planning. Each gets an ADR when its item starts; the
 
 Other decisions of the day: no SSO; account deletion is a soft delete with a 30-day grace period, then anonymisation; feature flags are built in, no external service; support reads inbound mail over IMAP; deployment files move to their own infrastructure repository.
 
-AGENTS.md rules that change when the items land: "Roles and permissions (D3) ... are deferred; do not build them" (M1.1), the `admin_views` field (M0.1), the 2FA stubs (M1.0), the audit table `auth_audit_log` (M0.4).
+AGENTS.md rules that change when the items land: "Roles and permissions (D3) ... are deferred; do not build them" (changed with M1.1), the `admin_views` field (M0.1), the 2FA stubs (M1.0), the audit table `auth_audit_log` (M0.4).
 
 ## 3. Milestones
 
@@ -392,7 +392,7 @@ Skeleton, `db`, `flag`, `setting` and `log-level` commands done on 2026-12-11.
   - no confirmation prompt outside dev; every command prints its target with a masked password. Downgrades and new revisions stay with `alembic`.
 - [x] `audit verify` (done with M0.4), moved to `app/cli/audit.py`.
 - [x] `flag` and `setting` (M0.6, [runtime-config.md](runtime-config.md#the-cli)). Both log to stderr, so stdout carries only the results.
-- [x] `log-level` (M0.5, [logging.md](logging.md#runtime-log-levels)). M1.1 adds `superadmin`, M1.5 `seed` (application data such as default flags; `db bootstrap` is the cluster part).
+- [x] `log-level` (M0.5, [logging.md](logging.md#runtime-log-levels)). `superadmin set|unset` (M1.1, [permissions.md](permissions.md#the-cli)); M1.5 adds `seed` (application data such as default flags; `db bootstrap` is the cluster part).
 - [ ] The Swarm `migrate` service runs `python -m app.cli db migrate` instead of `alembic upgrade head` (deploy round).
 
 ## 5. M1: Identity and organizations
@@ -417,17 +417,20 @@ Done on 2026-12-11 ([ADR 0031](adr/0031-second-factor-totp-and-login-challenge.m
 
 ### M1.1 `permissions`
 
-- [ ] ADR 0022 accepted. `Permission` gains `implies`, `own`, `sensitive`, `default_roles`, `default_roles_own` ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#declaring-permissions)); [modules.md](modules.md#what-a-module-declares) and the contract docstrings follow.
-- [ ] Fixed role sets in the core: platform `superadmin`, `admin`, `support`; organization `owner`, `admin`, `member`, `guest`. A module cannot declare a role. `superadmin` and `owner` hold every permission of their scope.
-- [ ] Registry: unknown `implies` targets, cycles, cross-module or cross-scope implications, unknown or wrong-scope default roles, `own` on a platform permission all stop the startup with `RegistryError`. The closure is computed once.
-- [ ] Table `platform_role_assignments` (user, role, `valid` as `tstzrange`, granted by, grant reason, revoke columns). Several roles per user; scheduled starts; rows never deleted; audit events for grant and revoke.
-- [ ] A platform role needs an active second factor; a holder cannot switch it off; platform permissions count only in a session whose `amr` shows a second factor.
-- [ ] `require_platform_permission(...)` as a route dependency, deny by default, before `Idempotent`; `create_app()` refuses a route naming an undeclared permission or one of the other scope.
-- [ ] Per-user permission set in Redis, keyed by a per-user version incremented in the assigning transaction, expiring at the next validity boundary; computed from PostgreSQL when Redis is down. The JWT carries no permissions. Metric `authz_denied_total{permission}`.
-- [ ] Stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission.
-- [ ] Platform catalogue (grouped by module and resource, `implies`, `own`, `sensitive`, default roles); `UserResponse` drops the placeholders `roles` and `permissions` (known issue 40) and the frontend contract names the replacement endpoints.
-- [ ] CLI `superadmin set <email>` (pulled forward from M1.5): refuses an unverified account or one without a second factor.
-- [ ] Admin contribution: platform role assignments with time range and reason, history, step-up.
+Done on 2026-12-12 ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#amendments-2026-12-12), [permissions.md](permissions.md)).
+
+- [x] ADR 0022 accepted. `Permission` gains `implies`, `own`, `sensitive`, `default_roles`, `default_roles_own` ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#declaring-permissions)); [modules.md](modules.md#what-a-module-declares) and the contract docstrings follow.
+- [x] Fixed role sets in the core (`app.core.contract.roles`): platform `superadmin`, `admin`, `support`; organization `owner`, `admin`, `member`, `guest`. A module cannot declare a role. `superadmin` and `owner` hold every permission of their scope.
+- [x] Registry: unknown `implies` targets, cycles, cross-module or cross-scope implications, unknown or wrong-scope default roles, `own` on a platform permission all stop the startup with `RegistryError`. The closure and the role matrices are computed once.
+- [x] Table `platform_role_assignments` (user, role, `valid` as `tstzrange`, granted by, grant reason, revoke columns). Several roles per user; scheduled starts; rows never deleted; audit events for grant and revoke. Deviation: the table, the resolution and the audit events are core (`app.core.permissions`), because `users` and `auth` sit left of `permissions` but need the check and the "holder keeps the second factor" rule. The events are `core.platform_role_granted` and `core.platform_role_revoked`, and the table has no foreign key to `users` (like `runtime_flag_overrides`). A past `starts_at` is clamped to now; revoking a scheduled assignment keeps its range, revoking an active one ends it at now. Free-text reasons stay in the table, never in audit details.
+- [x] A platform role needs an active, verified account with a second factor, and no one assigns their own role. A holder cannot switch the second factor off: 409 `platform_role_requires_mfa` for self-removal of the last factor while a role is held, now or scheduled; an admin's MFA removal revokes all the user's platform roles with the reason `mfa_removed_by_admin`. Platform permissions count only in a session whose `amr` shows a second factor.
+- [x] `require_platform_permission(...)` as a route dependency, deny by default, before `Idempotent`; `create_app()` refuses a route naming an undeclared permission or one of the other scope. Deviation: it lives in `app.modules.users`, beside `Idempotent`, because it needs `CurrentUser`. It answers `permission_denied` before `mfa_required`.
+- [x] The JWT carries no permissions. Metric `authz_denied_total{permission}`.
+- [x] Platform catalogue (grouped by module and resource, `implies`, `own`, `sensitive`, default roles); `UserResponse` drops the placeholders `roles` and `permissions` (known issue 40) and the frontend contract names the replacement endpoints.
+- [x] CLI `superadmin set <email>` (pulled forward from M1.5): refuses an unverified account or one without a second factor. Deviation: it also has `superadmin unset <email>`.
+- [x] Admin contribution: the admin API for platform role assignments with time range and reason, history, the catalogue and `GET /me`, a read-only sqladmin view and a sidebar entry. Deviation: the routes sit behind `admin_access` and answer 404 until the admin session exists (M2.6); the check uses the normal access token and requires `mfa` in `amr`. Step-up for `sensitive` permissions comes with M1.3.
+- [ ] Moved to M1.2: the per-user permission cache (see there). Deviation: no Redis cache in M1.1; platform permissions are resolved from PostgreSQL on each check (one indexed query, the closure precomputed in the registry).
+- [ ] Moved to M1.2: stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission. Deviation: platform assignments store role names, a fixed enum, so nothing stored can go stale until organization roles store permission names.
 - *A user without the permission gets 403 on every route that names it; a revoked or ended role takes effect on the next request, a scheduled one at its start, without a job.*
 
 ### M1.2 `organizations`
@@ -439,6 +442,8 @@ Done on 2026-12-11 ([ADR 0031](adr/0031-second-factor-totp-and-login-challenge.m
 - [ ] Groups: `org_groups`, `org_group_members` (with `valid`).
 - [ ] Rules: no escalation beyond the caller's own permissions (owners exempt), no change of one's own assignments, step-up for `sensitive` permissions, only owners grant the owner role, at least one open-ended owner assignment to a user, holder limit over overlapping ranges under a row lock, roles with a limit not assignable to groups, transfer endpoint (now or scheduled).
 - [ ] `require_org_permission(...)`; cache per (user, organization) keyed by the organization's and the user's version.
+- [ ] The per-user permission cache of [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#checking), moved here from M1.1: a set per user, keyed by a per-user version incremented in the assigning transaction, expiring at the next validity boundary, computed from PostgreSQL when Redis is down; platform permissions use it too.
+- [ ] Stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission in stored roles (moved here from M1.1: organization roles are the first to store permission names).
 - [ ] Endpoints: catalogue for the role matrix, `members/me/permissions`, explain, preview of a role edit.
 - [ ] Invitations: frontend [task 1](../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new) (`POST /auth/invitations/lookup` and `/accept`): token only in the body, stored as SHA-256, single use, expiring, bound to the email address; an accepted invitation creates a verified user, the membership and its role assignments in one transaction; rate limits, no enumeration, audit events. The email link `/user/einladung?token=` comes from `Settings`.
 - [ ] Bounds on custom roles, groups and grants per organization as runtime settings. Deleting an organization follows the same grace period as an account.
@@ -476,7 +481,7 @@ Done on 2026-12-11 ([ADR 0031](adr/0031-second-factor-totp-and-login-challenge.m
 ### M1.5 CLI
 
 - [ ] `python -m app.cli` exists since M0.9 (`argparse`, no new dependency until the commands outgrow it); M1.5 adds the commands below.
-- `superadmin set <email>` moved to M1.1. Built-in roles need no seed: they are code, and an organization's default role rows are created with it.
+- `superadmin set <email>` moved to M1.1 and is built ([permissions.md](permissions.md#the-cli)). Built-in roles need no seed: they are code, and an organization's default role rows are created with it.
 - [ ] `seed`: idempotent; default flags, legal document drafts, mail templates; `seed --demo` adds demo users and organizations and refuses to run in `prod`.
 - *Running `seed` twice changes nothing the second time.*
 
@@ -697,7 +702,7 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 | 37 idempotent responses with personal data | M1.4 |
 | 38 login holds a pooled connection during Argon2 | M1.3 |
 | 39 `display_name` cannot be cleared | M1.4 |
-| 40 placeholder roles, permissions, preferences (the 2FA stubs went with M1.0) | M1.1, M1.4 |
+| 40 placeholder preferences and profile picture (the 2FA stubs went with M1.0, the roles and permissions with M1.1) | M1.4 |
 | 41 sqladmin export of the user list | M2.6 |
 | 42 non-ASCII email addresses | M2.4 |
 | 43 no cumulative cap on MFA code guesses | M1.3 |

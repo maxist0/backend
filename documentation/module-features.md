@@ -152,6 +152,8 @@ Tests: send `headers=keyed(new_idempotency_key())` and check a replay with `asse
 | Lists | `Pagination`, `paginate` and `Page` from `app.core`, see [Listing with pagination](#listing-with-pagination) |
 | Rate limits | `rate_limit(...)` on a route or `hit(...)` in a service, see [Rate-limiting a route](#rate-limiting-a-route) |
 | Safe retries | `Idempotent` from `app.modules.users` on every route that creates something or has a side effect, see [Making a route idempotent](#making-a-route-idempotent) |
-| Roles and permissions, user events, per-module settings | Not offered yet (open decision D3, [ADR 0001](adr/0001-core-and-module-contract.md)). A new setting is an edit to `src/app/core/config.py`, which needs the owner's approval. Do not build workarounds. |
+| Platform permissions | Declare `Permission` in the `Module` and check it with `require_platform_permission` from `app.modules.users`, see [permissions.md](permissions.md). Organization permissions come with Roadmap M1.2 |
+| Flags and settings that change at runtime | `Module.flags` and `Module.runtime_settings`, see [runtime-config.md](runtime-config.md) |
+| User events, a new environment setting | Not offered for user events. A new environment setting is an edit to `src/app/core/config.py`, which needs the owner's approval. Do not build workarounds. |
 
 If a task seems to need an edit to the core, stop and ask: either the core has a gap, which is a core change with an ADR, or the code belongs in a module.

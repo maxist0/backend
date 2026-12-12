@@ -7,6 +7,11 @@ can import it to see every module's tables.
 """
 
 from app.core import Module
-from app.modules import audit, auth, users
+from app.modules import audit, auth, permissions, users
 
-MODULES: tuple[Module, ...] = (users.module, auth.module, audit.module)
+MODULES: tuple[Module, ...] = (
+    users.module,
+    auth.module,
+    permissions.module,
+    audit.module,
+)

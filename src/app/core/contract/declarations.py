@@ -24,16 +24,54 @@ AnyTask = AsyncTaskiqDecoratedTask[..., Any]
 class Permission:
     """A permission the module checks, named `<module>:<resource>.<action>`.
 
+    Rules the registry enforces: documentation/permissions.md#declaring-permissions.
+
     Attributes:
         name: For example `storage:file.read`.
         scope: `platform` (granted by a platform role) or `organization`
             (granted by a role inside one organization).
-        description: Shown where roles are edited.
+        description: Shown where roles are edited; English fallback of the
+            frontend's translation.
+        implies: Permissions of the same module and scope that holding this
+            one grants as well.
+        own: Also declares `<name>.own`, the same action limited to objects
+            the caller owns; `<name>` implies it. Organization scope only.
+        sensitive: Granting a role that holds it needs holding it oneself
+            and a recent second factor.
+        default_roles: Default roles of the scope that hold it. `superadmin`
+            and `owner` hold every permission of their scope and are never
+            named.
+        default_roles_own: Default roles that hold only `<name>.own`.
     """
 
     name: str
     scope: PermissionScope
     description: str
+    implies: tuple[str, ...] = ()
+    own: bool = False
+    sensitive: bool = False
+    default_roles: tuple[str, ...] = ()
+    default_roles_own: tuple[str, ...] = ()
+
+
+OWN_SUFFIX = ".own"
+
+
+@dataclass(frozen=True, slots=True)
+class RequiredPermission:
+    """The permission a route dependency checks; `create_app()` reads it.
+
+    A dependency that checks a permission carries it as its attribute
+    `required_permission`, so the app refuses to start when a route names
+    an undeclared permission or one of the other scope.
+
+    Attributes:
+        name: The permission's name.
+        scope: The scope the dependency checks it in.
+    """
+
+    name: str
+    scope: PermissionScope
 
 
 @dataclass(frozen=True, slots=True)

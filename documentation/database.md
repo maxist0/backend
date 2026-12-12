@@ -325,6 +325,24 @@ The tables behind feature flags, kill switches and runtime settings ([ADR 0029](
 
 A user override holds a user id, which is personal data for as long as the account exists. Nothing else in the three tables refers to a person.
 
+## Schema: `platform_role_assignments` (core)
+
+The platform roles of users ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md), [permissions.md](permissions.md#platform-roles)). The model is `PlatformRoleAssignment` in `src/app/core/permissions/models.py`; importing `app.core` registers it. Primary key `pk_platform_role_assignments` (UUIDv7).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `user_id` | uuid | no | no foreign key: the core does not depend on the `users` table. Index `ix_platform_role_assignments_user_id_id` on (`user_id`, `id`) |
+| `role` | varchar(32) | no | CHECK `ck_platform_role_assignments_platformrole`: `superadmin`, `admin`, `support` |
+| `valid` | tstzrange | no | `[start, end)`; CHECK `ck_platform_role_assignments_valid_has_start` (`NOT lower_inf(valid)`); an open end lasts until revoked |
+| `granted_by` | uuid | yes | the granting admin; NULL for the CLI |
+| `grant_reason` | varchar(500) | yes | free text; may name people, so it is never copied into audit details |
+| `revoked_at` | timestamptz | yes | set when revoked |
+| `revoked_by` | uuid | yes | NULL for the CLI and for the admin panel |
+| `revoke_reason` | varchar(500) | yes | |
+| `created_at` | timestamptz | no | server default `now()` |
+
+Rows are never deleted: the revision revokes `DELETE` and `TRUNCATE` on the table from `app_rw`; the application updates the revoke columns and the range. The table is the history, and the column holding a user id is personal data for as long as the account exists.
+
 ## Revisions
 
 | Revision | Message |
@@ -339,6 +357,7 @@ A user override holds a user id, which is personal data for as long as the accou
 | `c3d81f0b6a27` | add the audit trail (`audit_events`, `audit_subjects`, `audit_event_pii`, `audit_checkpoints`, the `audit_*` functions, the revokes for `app_rw`) and `users.lock_notice_sent_at`; drop `auth_audit_log` with its rows (development data only, [roadmap section 4](roadmap.md#4-m0-foundation)); the downgrade restores it empty |
 | `391827d7d636` | add the core tables `runtime_flags`, `runtime_flag_overrides` and `runtime_settings` (new tables; no lock on existing tables) |
 | `ecf8e367073d` | add `mfa_methods`, `mfa_recovery_codes`, `login_challenges` and `sessions.amr` (constant default `{pwd}`, no table rewrite; the new foreign keys lock `users` briefly, so `lock_timeout` 5 s); the downgrade drops the tables with their rows |
+| `148ec454556e` | add the core table `platform_role_assignments` (a new table; no lock on existing tables) and revoke `DELETE` and `TRUNCATE` on it from `app_rw`; the downgrade drops the table with every platform role and its history |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

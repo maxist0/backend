@@ -23,6 +23,8 @@ MARKED = {
     ("PUT", "/api/v1/users/me/email"),
     ("PUT", "/api/v1/users/me/password"),
     ("PATCH", "/api/v1/users/me"),
+    ("POST", "/api/v1/admin/permissions/assignments"),
+    ("POST", "/api/v1/admin/permissions/assignments/{assignment_id}/revoke"),
 }
 NEVER_MARKED = {
     ("POST", "/api/v1/auth/login"),

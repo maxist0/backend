@@ -43,7 +43,7 @@ from app.core.idempotency import (
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestMiddleware
 from app.core.rate_limiting import warn_if_disabled
-from app.core.registry import build_registry
+from app.core.registry import build_registry, check_route_permissions
 from app.core.runtime import ModuleDisabledError, module_guard
 from app.core.tasks import build_broker
 from app.modules import MODULES
@@ -245,6 +245,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 dependencies=[Depends(admin_access)],
                 include_in_schema=False,
             )
+    # A route naming an undeclared or wrong-scope permission stops the start.
+    check_route_permissions(app.routes, registry)
     _add_root_route(app, settings)
 
     return app

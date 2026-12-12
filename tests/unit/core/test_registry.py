@@ -55,6 +55,7 @@ class TestBuiltInModules:
         assert [module.name for module in registry.modules] == [
             "users",
             "auth",
+            "permissions",
             "audit",
         ]
         assert registry.task_modules["auth.cleanup"] == "auth"

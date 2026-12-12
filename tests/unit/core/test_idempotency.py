@@ -307,7 +307,12 @@ class TestMarkedRouteConventions:
     ) -> None:
         app = create_app(settings_factory())
         document = app.openapi()
-        marked = list(_contexts(settings_factory))
+        # Admin routes are outside the public document (Roadmap M2.6).
+        marked = [
+            context
+            for context in _contexts(settings_factory)
+            if getattr(context, "include_in_schema", True)
+        ]
         assert marked
         for context in marked:
             assert context.path_format is not None

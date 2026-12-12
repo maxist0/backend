@@ -799,13 +799,6 @@
             "title": "Password Change Required",
             "type": "boolean"
           },
-          "permissions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Permissions",
-            "type": "array"
-          },
           "preferences": {
             "anyOf": [
               {
@@ -829,13 +822,6 @@
             ],
             "title": "Profile Picture Url"
           },
-          "roles": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Roles",
-            "type": "array"
-          },
           "username": {
             "title": "Username",
             "type": "string"
@@ -845,8 +831,6 @@
           "id",
           "username",
           "email",
-          "roles",
-          "permissions",
           "is_active",
           "is_email_verified",
           "password_change_required",
@@ -1983,7 +1967,7 @@
     },
     "/api/v1/users/me/mfa/totp": {
       "delete": {
-        "description": "Remove the authenticator app; requires the current password and a code.\n\nThe code is one of an MFA method or a recovery code. Removing the last\nMFA method deletes the recovery codes too. A wrong code gets 400\n`wrong_mfa_code` and counts like a wrong password towards the account\nlock; 404 `mfa_method_not_found` without an authenticator app. At most 5\nattempts per 15 minutes per user; more get 429 with `Retry-After`.",
+        "description": "Remove the authenticator app; requires the current password and a code.\n\nThe code is one of an MFA method or a recovery code. Removing the last\nMFA method deletes the recovery codes too. A wrong code gets 400\n`wrong_mfa_code` and counts like a wrong password towards the account\nlock; 404 `mfa_method_not_found` without an authenticator app; 409\n`platform_role_requires_mfa` while it is the last method of an account\nwith a platform role, now or scheduled. At most 5 attempts per 15\nminutes per user; more get 429 with `Retry-After`.",
         "operationId": "remove_my_totp_api_v1_users_me_mfa_totp_delete",
         "requestBody": {
           "content": {
@@ -2038,6 +2022,16 @@
               }
             },
             "description": "Not Found: `mfa_method_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `platform_role_requires_mfa`"
           },
           "422": {
             "content": {

@@ -29,6 +29,7 @@ from app.modules.users.errors import (
     MfaNotEnabledError,
     NoPendingMfaMethodError,
     PasswordChangeRequiredError,
+    PlatformRoleRequiresMfaError,
     WrongMfaCodeError,
     WrongPasswordError,
 )
@@ -159,6 +160,7 @@ async def confirm_my_totp(
         Unauthorized,
         PasswordChangeRequiredError,
         MfaMethodNotFoundError,
+        PlatformRoleRequiresMfaError,
         422,
         RateLimitedError,
     ),
@@ -174,8 +176,10 @@ async def remove_my_totp(
     The code is one of an MFA method or a recovery code. Removing the last
     MFA method deletes the recovery codes too. A wrong code gets 400
     `wrong_mfa_code` and counts like a wrong password towards the account
-    lock; 404 `mfa_method_not_found` without an authenticator app. At most 5
-    attempts per 15 minutes per user; more get 429 with `Retry-After`.
+    lock; 404 `mfa_method_not_found` without an authenticator app; 409
+    `platform_role_requires_mfa` while it is the last method of an account
+    with a platform role, now or scheduled. At most 5 attempts per 15
+    minutes per user; more get 429 with `Retry-After`.
     """
     await service.remove_totp(
         db,

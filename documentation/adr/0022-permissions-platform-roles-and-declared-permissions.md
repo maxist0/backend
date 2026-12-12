@@ -1,12 +1,12 @@
 ---
-status: proposed
-date: 2026-12-11
+status: accepted
+date: 2026-12-12
 decision-makers: project owner
 ---
 
 # Permissions in PostgreSQL: fixed role sets, permissions declared by modules, platform roles
 
-Settles open decision D3 in detail and amends [ADR 0020](0020-module-contract-v2.md) (`Permission` gains fields). The organization side follows in [ADR 0023](0023-organizations-roles-groups-and-resource-access.md). Roadmap items M1.1 and, for impersonation, M1.3. The status changes to accepted when M1.1 is built; until then details may still be refined.
+Settles open decision D3 in detail and amends [ADR 0020](0020-module-contract-v2.md) (`Permission` gains fields). The organization side follows in [ADR 0023](0023-organizations-roles-groups-and-resource-access.md). Roadmap items M1.1 and, for impersonation, M1.3. Accepted on 2026-12-12 with the build of M1.1. Where the build differs from the text below, [Amendments 2026-12-12](#amendments-2026-12-12) wins.
 
 ## Context and Problem Statement
 
@@ -139,6 +139,38 @@ The registry offers the catalogue per scope: permissions grouped by module and r
 
 ## More Information
 
-Organizations, custom roles, groups and resource access: [ADR 0023](0023-organizations-roles-groups-and-resource-access.md). Roadmap items M1.0, M1.1, M1.3. A topic page `documentation/permissions.md` follows with the implementation.
+Organizations, custom roles, groups and resource access: [ADR 0023](0023-organizations-roles-groups-and-resource-access.md). Roadmap items M1.0, M1.1, M1.3. The implementation is described in [permissions.md](../permissions.md).
 
 Sources, accessed 2026-12-11: [osohq/oso](https://github.com/osohq/oso) (archived), [OpenFGA consistency](https://openfga.dev/docs/interacting/consistency), [SpiceDB consistency](https://authzed.com/docs/spicedb/concepts/consistency), [Cerbos query plan adapter for SQLAlchemy](https://docs.cerbos.dev/cerbos/latest/recipes/query-plan-adapters/sqlalchemy), [casbin-async-sqlalchemy-adapter](https://pypi.org/project/casbin-async-sqlalchemy-adapter/), [PostHog access control](https://posthog.com/docs/settings/access-control), [Cal.com access control](https://cal.com/docs/api-reference/v2/access-control).
+
+## Amendments 2026-12-12
+
+Decisions of the owner while building M1.1. They amend the sections above; where both speak, this list wins.
+
+### Placement
+
+* **The platform-role primitive is core.** `app.core.permissions` holds the table `platform_role_assignments`, the resolution, grant, revoke and revoke-all, and the audit events. The role sets are in `app.core.contract.roles`. Reason: `users` and `auth` sit left of `permissions` in the import order ([ADR 0019](0019-default-module-set-and-layers.md)) but need the check and the rule that a holder keeps the second factor.
+* **`require_platform_permission(name)`** lives in `app.modules.users`, beside `Idempotent`, because it needs `CurrentUser`.
+* The module `permissions` adds only the admin API, the catalogue, the sqladmin view and the `superadmin` command.
+
+### Resolution and the check
+
+* **No Redis permission cache in M1.1.** Platform permissions are resolved from PostgreSQL on each check: one indexed query, with the closure precomputed in the registry. The versioned cache comes with M1.2 for organization permissions. This replaces the second bullet of "Checking" above.
+* **Stored permission names move to M1.2.** "A permission name stored in the database that the registry no longer knows is ignored and reported at startup" and the rename helper are not built: platform assignments store role names, a fixed enum, so nothing stored can go stale before organization roles store permission names.
+* The permission check answers `permission_denied` before `mfa_required`, so a user without the permission learns nothing from the answer.
+
+### Admin routes
+
+* The admin routes are built but unreachable: they sit behind `admin_access`, which answers 404 until the admin session exists (M2.6). The check uses the normal access token and requires `mfa` in `amr`. Step-up for `sensitive` permissions comes with M1.3. `python -m app.cli superadmin set|unset <email>` is the working path until M2.6.
+
+### Assignments and the second factor
+
+* **An admin's MFA removal revokes all the user's platform roles** in the same transaction (reason `mfa_removed_by_admin`). Self-removal of the last second factor is refused with 409 `platform_role_requires_mfa` while the user holds a role, now or scheduled.
+* A past `starts_at` is clamped to now. Revoking a scheduled assignment keeps its range; revoking an active one ends it at now.
+* The table has no foreign key to `users`, following `runtime_flag_overrides`: the core does not depend on a module's table.
+* Free-text reasons stay in the table and never enter audit details.
+
+### Names
+
+* The audit events are `core.platform_role_granted` and `core.platform_role_revoked`, not `permissions.*`, because the core writes them.
+* The CLI (`superadmin set`, pulled forward from M1.5) also has `superadmin unset`.

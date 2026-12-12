@@ -18,13 +18,22 @@ from fastapi import Request
 from prometheus_client import Counter
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import ActorType, get_logger, get_settings, hash_token, publish, utcnow
+from app.core import (
+    ActorType,
+    get_logger,
+    get_settings,
+    hash_token,
+    holds_platform_role,
+    publish,
+    utcnow,
+)
 from app.modules.users import crud
 from app.modules.users.errors import (
     MfaMethodExistsError,
     MfaMethodNotFoundError,
     MfaNotEnabledError,
     NoPendingMfaMethodError,
+    PlatformRoleRequiresMfaError,
     WrongMfaCodeError,
     WrongPasswordError,
 )
@@ -424,6 +433,8 @@ async def remove_totp(
     Raises:
         WrongPasswordError: The password is wrong or the account locked.
         MfaMethodNotFoundError: TOTP is not set up.
+        PlatformRoleRequiresMfaError: TOTP is the last method and the user
+            holds a platform role, now or scheduled.
         WrongMfaCodeError: The code is wrong or used (counted).
     """
     await confirm_password(db, user_id, current_password, request)
@@ -433,6 +444,14 @@ async def remove_totp(
         await db.rollback()
         raise MfaMethodNotFoundError
     totp_id = totp.id
+    # Under the user lock, which a grant takes too: no role can appear
+    # between this check and the delete.
+    others = [
+        m for m in await crud.get_confirmed_mfa_methods(db, user_id) if m.id != totp_id
+    ]
+    if not others and await holds_platform_role(db, user_id):
+        await db.rollback()
+        raise PlatformRoleRequiresMfaError
     await _require_code(db, user_id, method, code, request)
     await crud.delete_mfa_method(db, totp_id)
     if not await crud.has_mfa(db, user_id):

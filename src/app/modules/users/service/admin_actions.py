@@ -8,7 +8,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import ActorType, get_logger, publish
+from app.core import Actor, ActorType, get_logger, publish, revoke_all_platform_roles
 from app.modules.users import crud
 from app.modules.users.models import EmailTokenPurpose, User
 from app.modules.users.service._shared import (
@@ -18,6 +18,10 @@ from app.modules.users.service._shared import (
 )
 
 logger = get_logger(__name__)
+
+
+# Revoke reason stored on the platform role assignments of `admin_remove_mfa`.
+MFA_REMOVED_BY_ADMIN = "mfa_removed_by_admin"
 
 
 async def _lock_user_or_skip(db: AsyncSession, user_id: uuid.UUID) -> User | None:
@@ -236,7 +240,8 @@ async def admin_remove_mfa(
     """Remove every MFA method and recovery code of an account.
 
     For a user who lost the authenticator and the recovery codes. Ends all
-    sessions, since they may belong to whoever holds the lost device.
+    sessions, since they may belong to whoever holds the lost device, and
+    revokes the account's platform roles, which need a second factor.
 
     Args:
         db: Session for this user's transaction; committed or rolled back here.
@@ -256,6 +261,13 @@ async def admin_remove_mfa(
     if removed == 0:
         await db.rollback()
         return False
+    revoked_roles = await revoke_all_platform_roles(
+        db,
+        user_id,
+        actor=Actor(ActorType.ADMIN),
+        reason=MFA_REMOVED_BY_ADMIN,
+        ip_address=ip_address,
+    )
     await audit(
         db,
         AuditEventType.MFA_DISABLED,
@@ -264,6 +276,7 @@ async def admin_remove_mfa(
             "reason": "admin",
             "removed_methods": removed,
             "revoked_sessions": revoked,
+            "revoked_platform_roles": revoked_roles,
         },
         actor=ActorType.ADMIN,
         ip_address=ip_address,

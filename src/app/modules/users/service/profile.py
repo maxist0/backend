@@ -20,8 +20,6 @@ def user_to_response(user: User) -> UserResponse:
         password_change_required=user.password_change_required,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
-        roles=["test"],  # Placeholder for role-based access control
-        permissions=["posts:create", "posts:read"],  # Placeholder for permissions
         preferences={
             "locale": "en-US",
             "theme": "dark",

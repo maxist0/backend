@@ -636,7 +636,7 @@ module = Module(
 __all__ = ["module"]
 ```
 
-The startup checks every declaration (`app.core.registry`); a name without the module's prefix, a name used twice or an admin entry that names an undeclared permission stops the API and the worker with `RegistryError`.
+The startup checks every declaration (`app.core.registry`); a name without the module's prefix, a name used twice, an admin entry that names an undeclared permission or a route that checks one stops the API and the worker with `RegistryError`.
 
 Then add the module to `MODULES` in `src/app/modules/__init__.py`: the import and one entry, after the modules it depends on. There is no auto-discovery. The `name` of the `Module` must equal the folder name, and a unit test fails when a package under `src/app/modules/` is not listed. The order is the dependency order, and a unit test checks that a module imports only modules listed before it.
 
@@ -663,7 +663,7 @@ From now on `create_app()` mounts the router under `API_PREFIX`, the worker impo
 
 | Field | Naming | Read by |
 |---|---|---|
-| `permissions` | `<module>:<resource>.<action>`, scope `platform` or `organization` | the permission catalogue (Roadmap M1.1) |
+| `permissions` | `Permission(name, scope, description, implies, own, sensitive, default_roles, default_roles_own)`; `name` is `<module>:<resource>.<action>`, scope `platform` or `organization`; fields and registry rules in [permissions.md](permissions.md#declaring-permissions) | the permission catalogue, `require_platform_permission` ([permissions.md](permissions.md#checking)) |
 | `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | `flag_enabled` ([runtime-config.md](runtime-config.md)) |
 | `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type; optional `minimum`, `maximum` (numbers) and `choices` | `runtime_setting` ([runtime-config.md](runtime-config.md)) |
 | `audit_events` | a `StrEnum`; written with `record_audit(db, "<module>.<value>", ...)` | the audit trail ([audit.md](audit.md)) |
@@ -671,8 +671,8 @@ From now on `create_app()` mounts the router under `API_PREFIX`, the worker impo
 | `subscriptions` | `Subscription(topic, task)` on any module's declared topic | the outbox relay (M0.3) |
 | `notifications` | `<module>.<type>` | notification opt-outs (M2.4) |
 | `user_data` | `UserDataHooks(export, erase)` | data export and account deletion (M1.4) |
-| `admin` | `AdminContribution(router, nav, views, jobs, cache_prefixes)`; `nav` and `jobs` name declared permissions | the admin control plane (M2.6) |
-| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) | the kill switch ([runtime-config.md](runtime-config.md#kill-switches)) |
+| `admin` | `AdminContribution(router, nav, views, jobs, cache_prefixes)`; `nav` and `jobs` name declared permissions; `router` is the module's `admin_router`, see below | the admin control plane (M2.6) |
+| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) or whose state must stay visible (`permissions`) | the kill switch ([runtime-config.md](runtime-config.md#kill-switches)) |
 
 Flags and runtime settings are read where the decision is made, with no `await`:
 
@@ -686,7 +686,9 @@ max_length = runtime_setting("notes.max_length", int)
 
 An operator changes them at runtime with `python -m app.cli flag ...` and `setting ...`; every process sees the change within a second ([runtime-config.md](runtime-config.md)).
 
-A module's admin `router` is mounted under `<API_PREFIX>/admin/<module>`, outside the OpenAPI document. Until the admin session exists (M2.6) every request there gets 404. The registry is `app.state.registry` in the API; the worker builds the same one at import. Design: [ADR 0020](adr/0020-module-contract-v2.md).
+A route that needs a platform permission lists `require_platform_permission("<module>:<resource>.<action>")` from `app.modules.users` in its `dependencies`, after the rate limit and before `Idempotent`, as the dependency of an admin route. A module never defines a role: it declares permissions, and the default roles that hold them, in `Permission` ([permissions.md](permissions.md)).
+
+A module's admin `router` is mounted under `<API_PREFIX>/admin/<module>`, outside the OpenAPI document. Until the admin session exists (M2.6) every request there gets 404. Admin routes live in the module's `router/` package, one file per route like the public ones, and the package exports a second router `admin_router` next to `router` (`src/app/modules/permissions/router/__init__.py` is the example); `Module(admin=AdminContribution(router=admin_router))` passes it on. A module without public routes leaves `router` empty. The registry is `app.state.registry` in the API; the worker builds the same one at import. Design: [ADR 0020](adr/0020-module-contract-v2.md).
 
 ## Step 11: the migration
 

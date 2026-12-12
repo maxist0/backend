@@ -1,4 +1,4 @@
-"""Shared by `flag`, `setting` and `log-level`: a session with the runtime installed."""
+"""CLI sessions as the application role, with the registry of `MODULES` installed."""
 
 import asyncio
 import functools
@@ -57,6 +57,17 @@ async def runtime_session() -> AsyncGenerator[tuple[AsyncSession, Registry]]:
                 f"within {settings.RUNTIME_RELOAD_SECONDS:g} s\n"
             )
         yield db, registry
+
+
+@asynccontextmanager
+async def app_session() -> AsyncGenerator[AsyncSession]:
+    """A session as the application role, for state that lives only in PostgreSQL.
+
+    Platform roles are resolved from the database on every check, so no
+    process needs an announcement and an unreachable Redis is not reported.
+    """
+    async with _session(require_redis=False) as (db, _registry, _client):
+        yield db
 
 
 @asynccontextmanager

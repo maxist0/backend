@@ -50,6 +50,17 @@ A request only inserts. It takes no lock, so writers never wait for each other. 
 
 The `auth` helper `audit(db, event, user_id, request, details, actor=...)` sets the account as the target and, for `ActorType.USER`, also as the actor.
 
+## Core events
+
+The core writes some events itself. Their types are the `CoreAuditEvent` values, stored as `core.<value>`; a module cannot declare the prefix `core`.
+
+| Event | Written by | Details |
+|---|---|---|
+| `core.flag_changed`, `core.flag_override_changed`, `core.setting_changed` | the runtime functions and the `flag` and `setting` commands ([runtime-config.md](runtime-config.md#changing-values)) | name, old and new value |
+| `core.log_level_changed` | `set_log_level` ([logging.md](logging.md#runtime-log-levels)) | target, old and new level |
+| `core.platform_role_granted` | `grant_platform_role` ([permissions.md](permissions.md#audit-events)) | `assignment_id`, `role`, `starts_at`, `ends_at` |
+| `core.platform_role_revoked` | `revoke_platform_role` | `assignment_id`, `role` |
+
 ## The chain
 
 The sealer chains the rows in batches. One chain is one UTC day of sealing (`chain`, a date); inside it `seq` counts from 1 without gaps.

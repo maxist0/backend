@@ -7,11 +7,13 @@ from app.core.contract.admin import (
     admin_access,
 )
 from app.core.contract.declarations import (
+    OWN_SUFFIX,
     AnyTask,
     Flag,
     NotificationType,
     Permission,
     PermissionScope,
+    RequiredPermission,
     RuntimeSetting,
     RuntimeValue,
     Subscription,
@@ -20,8 +22,17 @@ from app.core.contract.declarations import (
     UserDataHooks,
 )
 from app.core.contract.module import Module
+from app.core.contract.roles import (
+    ALL_PERMISSIONS_ROLE,
+    SCOPE_ROLES,
+    OrgRole,
+    PlatformRole,
+)
 
 __all__ = [
+    "ALL_PERMISSIONS_ROLE",
+    "OWN_SUFFIX",
+    "SCOPE_ROLES",
     "AdminContribution",
     "AdminJob",
     "AdminNavItem",
@@ -29,8 +40,11 @@ __all__ = [
     "Flag",
     "Module",
     "NotificationType",
+    "OrgRole",
     "Permission",
     "PermissionScope",
+    "PlatformRole",
+    "RequiredPermission",
     "RuntimeSetting",
     "RuntimeValue",
     "Subscription",

@@ -94,9 +94,6 @@ class UserResponse(BaseModel):
     id: str
     username: str
     email: str
-    # Plain strings until roles and permissions are decided (RBAC is open).
-    roles: list[str]
-    permissions: list[str]
     display_name: str | None = None
     profile_picture_url: str | None = None
     is_active: bool

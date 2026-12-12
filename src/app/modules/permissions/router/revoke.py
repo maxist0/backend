@@ -1,0 +1,69 @@
+"""`POST /assignments/{assignment_id}/revoke`: end a platform role."""
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Request, status
+
+from app.core import (
+    DbSession,
+    Forbidden,
+    NotFound,
+    RateLimitedError,
+    Unauthorized,
+    problem_responses,
+    rate_limit,
+)
+from app.modules.permissions import service
+from app.modules.permissions.schemas import (
+    PlatformRoleAssignmentResponse,
+    RevokePlatformRoleAssignmentRequest,
+)
+from app.modules.users import (
+    CurrentUser,
+    Idempotent,
+    PasswordChangeRequiredError,
+    by_user,
+    require_platform_permission,
+)
+
+router = APIRouter()
+
+
+@router.post(
+    "/assignments/{assignment_id}/revoke",
+    status_code=status.HTTP_200_OK,
+    summary="Revoke a platform role",
+    dependencies=[
+        rate_limit("permissions.assign.user", "30/minute", key=by_user),
+        require_platform_permission("permissions:platform_role.assign"),
+        Idempotent,
+    ],
+    responses=problem_responses(
+        Unauthorized,
+        PasswordChangeRequiredError,
+        Forbidden,
+        NotFound,
+        422,
+        RateLimitedError,
+    ),
+)
+async def revoke_platform_role(
+    assignment_id: uuid.UUID,
+    body: Annotated[RevokePlatformRoleAssignmentRequest, Body()],
+    request: Request,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> PlatformRoleAssignmentResponse:
+    """End an active assignment now, or cancel a scheduled one.
+
+    404 `platform_role_assignment_not_found` if it is unknown, revoked or
+    ended; 403 `own_platform_role` for one's own assignment.
+    """
+    return await service.revoke(
+        db,
+        current_user.id,
+        assignment_id,
+        body.reason,
+        request.client.host if request.client else None,
+    )

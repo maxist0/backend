@@ -1030,3 +1030,75 @@ def assert_problem(r: Response, status: int, code: str) -> None:
     """The response is a problem document with this status and code."""
     assert r.status_code == status, r.text
     assert r.json()["code"] == code
+
+
+MFA_AMR = ["pwd", "otp", "mfa"]
+
+
+def forge_mfa_access_token(user_id: str) -> str:
+    """An access token of a session that signed in with a second factor.
+
+    The platform permission check reads the `amr` claim only, so a role
+    holder in a test needs no TOTP enrolment; one test per flow logs in for
+    real (`password_step` and `mfa_step`).
+    """
+    return forge_access_token(user_id, secret=jwt_secret(), amr=MFA_AMR)
+
+
+def insert_platform_role(
+    db: Db,
+    user_id: str,
+    role: str = "admin",
+    *,
+    starts: str = "-1 hour",
+    ends: str | None = None,
+    revoked: bool = False,
+) -> str:
+    """Write a platform role assignment as the owner; returns its id.
+
+    The range is `[now() + starts, now() + ends)` as PostgreSQL intervals
+    (`"-2 hours"`), so a test makes an active, scheduled or ended assignment
+    with the database clock and without sleeping. `ends=None` is open-ended.
+    `revoked=True` sets `revoked_at`, as a revocation does.
+    """
+    assignment_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO platform_role_assignments (id, user_id, role, valid, revoked_at) "
+        "VALUES (CAST(:id AS uuid), CAST(:user_id AS uuid), :role, "
+        "tstzrange(now() + CAST(:starts AS interval), "
+        "now() + CAST(:ends AS interval), '[)'), "
+        "CASE WHEN CAST(:revoked AS boolean) THEN now() END)",
+        id=assignment_id,
+        user_id=user_id,
+        role=role,
+        starts=starts,
+        ends=ends,
+        revoked=revoked,
+    )
+    return assignment_id
+
+
+PERMISSIONS_ADMIN = "/api/v1/admin/permissions"
+PLATFORM_ROLE_ASSIGNMENTS = f"{PERMISSIONS_ADMIN}/assignments"
+
+
+def audit_events_mentioning(db: Db, fragment: str) -> int:
+    """Number of audit events whose `details` contain `fragment` (a PII probe)."""
+    return int(
+        db.scalar(
+            "SELECT count(*) FROM audit_events WHERE details::text LIKE :p",
+            p=f"%{fragment}%",
+        )
+    )
+
+
+def remove_totp(
+    client: TestClient, access: str, code: str, *, method: str = "totp"
+) -> Response:
+    """DELETE /users/me/mfa/totp with the password and a code of `method`."""
+    return client.request(
+        "DELETE",
+        MFA_TOTP,
+        json={"current_password": PASSWORD, "method": method, "code": code},
+        headers=bearer(access),
+    )

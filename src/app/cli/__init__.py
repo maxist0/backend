@@ -4,7 +4,8 @@ Groups: `db` (bootstrap, migrate, check, setup;
 documentation/database.md#the-db-commands), `audit` (verify;
 documentation/audit.md), `flag` (list, set, clear, override), `setting`
 (list, set, reset; documentation/runtime-config.md#the-cli) and `log-level`
-(list, set, clear; documentation/logging.md#runtime-log-levels). Exit code 0
+(list, set, clear; documentation/logging.md#runtime-log-levels) and
+`superadmin` (set, unset; documentation/permissions.md#the-cli). Exit code 0
 means success, 1 a failed check or a refused change, 2 a usage or
 configuration error.
 """
@@ -16,7 +17,7 @@ from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 
-from app.cli import audit, db, flag, log_level, setting
+from app.cli import audit, db, flag, log_level, setting, superadmin
 from app.core.config import ConfigurationError, Environment, environment_from_os
 
 
@@ -34,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
     setting.add_commands(groups.add_parser("setting", help="runtime settings"))
     log_level.add_commands(
         groups.add_parser("log-level", help="log levels per module at runtime")
+    )
+    superadmin.add_commands(
+        groups.add_parser("superadmin", help="the superadmin platform role")
     )
     return parser
 

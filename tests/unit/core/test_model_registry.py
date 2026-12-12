@@ -33,6 +33,7 @@ CORE_TABLES = {
     "idempotency_keys",
     "inbox",
     "outbox",
+    "platform_role_assignments",
     "runtime_flag_overrides",
     "runtime_flags",
     "runtime_settings",

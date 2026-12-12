@@ -9,7 +9,7 @@ from enum import Enum, unique
 from typing import Annotated
 
 import structlog
-from fastapi import Depends, Request
+from fastapi import Depends, Request, params
 from fastapi.openapi.models import OAuth2 as OAuth2Model
 from fastapi.openapi.models import OAuthFlowPassword, OAuthFlows
 from fastapi.security import OAuth2PasswordBearer
@@ -18,8 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import (
     DbSession,
+    RegistryDep,
+    RequiredPermission,
     TokenData,
     Unauthorized,
+    check_platform_permission,
     decode_token,
     get_logger,
     get_settings,
@@ -214,6 +217,36 @@ def by_user(user: CurrentUser) -> str:
     Resolves `CurrentUser` first, so 401 and 403 come before any counting.
     """
     return str(user.id)
+
+
+def require_platform_permission(permission: str) -> params.Depends:
+    """Route dependency: the signed-in user holds a platform permission.
+
+    Deny by default; list it before `Idempotent`, so a replay is checked
+    too. `create_app()` refuses to start if `permission` is not a declared
+    platform permission. See documentation/permissions.md#checking.
+
+    Args:
+        permission: A platform permission, for example
+            `permissions:platform_role.read`.
+
+    Returns:
+        The dependency, for a route's `dependencies`.
+    """
+
+    async def check(
+        user: CurrentUser,
+        token_data: Annotated[TokenData, Depends(get_current_token_data)],
+        db: DbSession,
+        registry: RegistryDep,
+    ) -> None:
+        await check_platform_permission(
+            db, registry, user_id=user.id, amr=token_data.amr, permission=permission
+        )
+
+    # Read by `create_app()` through `check_route_permissions`.
+    check.required_permission = RequiredPermission(permission, "platform")  # ty: ignore[missing-attribute]  # a marker attribute on the function object
+    return Depends(check)
 
 
 def by_user_allow_password_change(user: CurrentUserAllowPasswordChange) -> str:
