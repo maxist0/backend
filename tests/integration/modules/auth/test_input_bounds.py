@@ -102,6 +102,15 @@ class TestInputBounds:
         assert r.status_code == 422
         assert [e["field"] for e in r.json()["errors"]] == ["username"]
 
+    def test_register_with_a_nul_in_the_display_name_returns_422(
+        self, client: TestClient, db: Db
+    ) -> None:
+        r = register(client, username="alice", display_name="a\x00b")
+
+        assert r.status_code == 422
+        assert [e["field"] for e in r.json()["errors"]] == ["display_name"]
+        assert db.scalar("SELECT count(*) FROM users") == 0
+
     @pytest.mark.usefixtures("captured_emails")
     def test_username_with_a_trailing_newline_cannot_shadow_an_existing_one(
         self, client: TestClient, db: Db

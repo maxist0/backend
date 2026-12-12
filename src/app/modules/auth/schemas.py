@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.users.schemas import (
+    DisplayName,
     MfaCode,
     MfaCodeMethod,
     NewPassword,
@@ -22,7 +23,7 @@ class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
     email: NormalizedEmail
     password: NewPassword
-    display_name: str | None = Field(None, max_length=128)
+    display_name: DisplayName | None = None
 
     @field_validator("username")
     @classmethod

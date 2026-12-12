@@ -170,6 +170,32 @@ class TestUpdateMe:
         assert [e["field"] for e in r.json()["errors"]] == ["display_name"]
 
     @pytest.mark.usefixtures("captured_emails")
+    @pytest.mark.parametrize("name", ["a\x00b", "line\nbreak", "tab\there", "\x7f"])
+    def test_control_characters_in_display_name_return_422(
+        self, client: TestClient, name: str
+    ) -> None:
+        """PostgreSQL cannot store NUL; no control character belongs in a name."""
+        token = register_and_login(client, username="alice")
+        r = client.patch(ME, json={"display_name": name}, headers=bearer(token))
+
+        assert r.status_code == 422
+        assert [e["field"] for e in r.json()["errors"]] == ["display_name"]
+
+    @pytest.mark.usefixtures("captured_emails")
+    def test_spaces_accents_and_emoji_sequences_stay_allowed(
+        self, client: TestClient
+    ) -> None:
+        # The family emoji joins its parts with U+200D, a format character,
+        # not a control character.
+        name = "Zoë O'Neil \N{MAN}\N{ZERO WIDTH JOINER}\N{GIRL}"
+        token = register_and_login(client, username="alice")
+
+        r = client.patch(ME, json={"display_name": name}, headers=bearer(token))
+
+        assert r.status_code == 200, r.text
+        assert r.json()["display_name"] == name
+
+    @pytest.mark.usefixtures("captured_emails")
     def test_returns_401_without_token(self, client: TestClient) -> None:
         register_and_login(client, username="alice")
         r = client.patch(ME, json={"display_name": "Hacker"})

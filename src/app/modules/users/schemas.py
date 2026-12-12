@@ -1,6 +1,7 @@
 """Request and response schemas of the users module."""
 
 import re
+import unicodedata
 import uuid
 from datetime import datetime
 from enum import StrEnum
@@ -54,6 +55,28 @@ CurrentPassword = Annotated[str, Field(max_length=128)]
 NewPassword = Annotated[str, Field(min_length=8, max_length=128)]
 
 
+def _reject_control_chars(value: str) -> str:
+    """Reject control characters and lone surrogates in stored free text.
+
+    PostgreSQL cannot store NUL and a lone surrogate is no UTF-8, so either
+    would reach the database as a 500; no control character belongs in a
+    name. Format characters such as the zero-width joiner of emoji sequences
+    stay allowed.
+    """
+    if any(unicodedata.category(ch) in {"Cc", "Cs"} for ch in value):
+        raise ValueError("Must not contain control characters")
+    return value
+
+
+# A name shown to people: a display name, the label of an MFA method.
+DisplayName = Annotated[
+    str, AfterValidator(_reject_control_chars), Field(max_length=128)
+]
+MethodLabel = Annotated[
+    str, AfterValidator(_reject_control_chars), Field(min_length=1, max_length=64)
+]
+
+
 class UpdateProfileRequest(BaseModel):
     """Profile fields of the current user; omitted or null fields stay unchanged.
 
@@ -62,7 +85,7 @@ class UpdateProfileRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    display_name: str | None = Field(None, max_length=128)
+    display_name: DisplayName | None = None
 
 
 class UserResponse(BaseModel):
@@ -124,7 +147,7 @@ class StartTotpRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     current_password: CurrentPassword
-    label: str | None = Field(None, min_length=1, max_length=64)
+    label: MethodLabel | None = None
 
 
 class TotpEnrollmentResponse(BaseModel):

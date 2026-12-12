@@ -81,6 +81,21 @@ class TestSetup:
         assert row["secret_encrypted"].startswith("v1:")
         assert body["secret"] not in row["secret_encrypted"]
 
+    def test_a_control_character_in_the_label_returns_422(
+        self, client: TestClient, db: Db
+    ) -> None:
+        tokens = login_tokens(client, "alice")
+
+        r = client.post(
+            MFA_TOTP,
+            json={"current_password": PASSWORD, "label": "Ph\x00one"},
+            headers=bearer(tokens.access),
+        )
+
+        assert r.status_code == 422
+        assert [e["field"] for e in r.json()["errors"]] == ["label"]
+        assert db.scalar("SELECT count(*) FROM mfa_methods") == 0
+
     def test_an_unconfirmed_setup_changes_nothing_at_login(
         self, client: TestClient
     ) -> None:
