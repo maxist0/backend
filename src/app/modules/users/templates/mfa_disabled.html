@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+
+{% block title %}Two-step verification was turned off{% endblock %}
+
+{% block header %}Two-step verification was turned off{% endblock %}
+
+{% block content %}
+<p>Hi <strong>{{ username }}</strong>,</p>
+<p>Two-step verification was turned off for your account. Signing in now needs only your password.</p>
+<p>If this wasn't you, reset your password, turn two-step verification on again and contact support.</p>
+<a class="btn" href="{{ frontend_url }}">Open {{ app_name }}</a>
+{% endblock %}

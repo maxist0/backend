@@ -21,6 +21,7 @@ from app.core.config import Environment, Settings
 from app.modules import MODULES
 from tests.helpers import (
     BACKEND_DIR,
+    STRONG_TOTP_ENCRYPTION_KEY,
     SettingsFactory,
     new_test_client,
 )
@@ -34,6 +35,7 @@ STRONG: dict[str, Any] = {
     "CORS_ORIGINS": ["https://app.example.com"],
     "JWT_ISSUER": "https://api.example.com",
     "JWT_AUDIENCE": "https://api.example.com",
+    "TOTP_ENCRYPTION_KEY": STRONG_TOTP_ENCRYPTION_KEY,
 }
 
 

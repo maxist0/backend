@@ -147,9 +147,9 @@ class TestRegister:
     @pytest.mark.parametrize(
         "failing_step",
         [
-            "app.modules.auth.crud.create_password_credential",
-            "app.modules.auth.crud.create_email_token",
-            "app.modules.auth.service._shared.record_audit",
+            "app.modules.users.crud.create_password_credential",
+            "app.modules.users.crud.create_email_token",
+            "app.modules.users.service._shared.record_audit",
         ],
     )
     def test_a_failing_later_step_leaves_no_account_behind(
@@ -194,7 +194,9 @@ class TestLogin:
             "expires_in",
             "user",
             "password_change_required",
+            "mfa_required",
         }
+        assert body["mfa_required"] is False
         assert body["access_token"]
         assert body["token_type"] == "bearer"
         assert body["expires_in"] == 15 * 60
@@ -296,7 +298,7 @@ class TestLogin:
         stored = db.scalar("SELECT password_hash FROM password_credentials")
         assert stored != outdated
         assert not password_needs_rehash(stored)
-        assert audit_count(db, "login_success", "alice") == 1
+        assert audit_count(db, "auth.login_success", "alice") == 1
         assert login(client, username="alice").status_code == 200
 
     @pytest.mark.usefixtures("captured_emails")
@@ -720,11 +722,3 @@ class TestFullFlow:
         r = login(client, username="alice", password="BrandNewPass99!")
         assert r.status_code == 200
         assert "access_token" in r.json()
-
-
-class TestTwoFactorStubs:
-    def test_every_stub_answers_501_not_implemented(self, client: TestClient) -> None:
-        for action in ("enable", "disable", "verify"):
-            r = client.post(f"/api/v1/auth/2fa/{action}")
-            assert r.status_code == 501, action
-            assert r.json()["code"] == "not_implemented"

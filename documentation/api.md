@@ -69,15 +69,21 @@ All paths below are relative to `API_PREFIX`. "Bearer" means an access token is 
 | PATCH | `/users/me` | 200 | Bearer | Update the profile (`display_name`); at most 30 per minute; key |
 | PUT | `/users/me/password` | 204 | Bearer | Change the password; needs the current password; signs out the other sessions; key |
 | PUT | `/users/me/email` | 202 | Bearer | Request an email change; needs the current password; a link goes to the new address; key |
+| GET | `/users/me/mfa` | 200 | Bearer | The confirmed MFA methods, the unused recovery codes, the methods that can still be set up |
+| POST | `/users/me/mfa/totp` | 201 | Bearer | Start an authenticator setup; needs the current password; returns the secret and the `otpauth://` URI |
+| POST | `/users/me/mfa/totp/confirm` | 200 | Bearer | Turn the authenticator on with one of its codes; signs out the other sessions; returns the recovery codes |
+| DELETE | `/users/me/mfa/totp` | 204 | Bearer | Remove the authenticator app; needs the current password and a code (JSON body) |
+| POST | `/users/me/mfa/recovery-codes` | 200 | Bearer | Replace the recovery codes; needs the current password and a code |
 
-`PUT /users/me/password` and `PUT /users/me/email` are served by the `auth` module (they need credentials and email tokens) under the tag `users`.
+Every route under `/users/me` is in the module `users`, every route under `/auth` in the module `auth` ([ADR 0032](adr/0032-code-follows-the-url-split.md)).
 
 **auth** (tag `authentication`)
 
 | Method | Path | Status | Auth | Purpose |
 |---|---|---|---|---|
 | POST | `/auth/register` | 201 | none | Create an account and mail a verification link; key |
-| POST | `/auth/login` | 200 | none | OAuth2 password form; returns an access token and the user; sets the refresh cookie |
+| POST | `/auth/login` | 200 | none | OAuth2 password form; returns an access token and the user and sets the refresh cookie, or, for an account with MFA, a challenge (`mfa_required: true`) |
+| POST | `/auth/login/mfa` | 200 | challenge in body | Finish a sign-in with the challenge and a TOTP or recovery code; returns what `/auth/login` returns and sets the refresh cookie |
 | POST | `/auth/refresh` | 200 | refresh cookie | Rotate the refresh token, return a new access token |
 | POST | `/auth/logout` | 204 | refresh cookie | End this session, clear the cookie |
 | POST | `/auth/logout-all` | 204 | Bearer | End every session of the user |
@@ -85,9 +91,8 @@ All paths below are relative to `API_PREFIX`. "Bearer" means an access token is 
 | POST | `/auth/password/reset` | 204 | token in body | Set a new password; signs out every session; key |
 | POST | `/auth/email/verify` | 204 | token in body | Redeem a verification or email-change token; key |
 | POST | `/auth/email/verify/resend` | 202 | Bearer | Mail a new verification link; key |
-| POST | `/auth/2fa/enable`, `/disable`, `/verify` | 501 | Bearer | Stubs; answer `not_implemented` |
 
-"key": the route accepts `Idempotency-Key` ([Idempotency keys](#idempotency-keys)). Login, refresh, the logouts and the 2FA stubs do not: a response with a token or a cookie is never stored, and the logouts are idempotent by nature.
+"key": the route accepts `Idempotency-Key` ([Idempotency keys](#idempotency-keys)). Login, refresh, the logouts and the MFA routes do not: a response with a token, a cookie, a secret or recovery codes is never stored, a spent code must not be replayed, and the logouts are idempotent by nature.
 
 The flows behind these routes are described in [authentication.md](authentication.md).
 
@@ -102,6 +107,7 @@ The flows behind these routes are described in [authentication.md](authenticatio
 | `POST /auth/login` | client address (IPv6 per /64) | 20 per minute |
 | `POST /auth/login` | IPv6 /48 network (IPv4 clients are not counted) | 100 per minute |
 | `POST /auth/login` | client address and username (any casing) | 10 per 15 minutes |
+| `POST /auth/login/mfa` | client address | 20 per minute; each challenge also takes at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` codes |
 | `POST /auth/register` | client address | 5 per hour |
 | `POST /auth/password/forgot` | client address (IPv6 per /64) | 5 per 15 minutes |
 | `POST /auth/password/forgot` | IPv6 /48 network (IPv4 clients are not counted) | 25 per 15 minutes |
@@ -116,6 +122,10 @@ The flows behind these routes are described in [authentication.md](authenticatio
 | `PUT /users/me/email` | user | 5 per 15 minutes |
 | `PUT /users/me/email` | the requested new address, from all accounts (after the password check, before the address is checked) | 3 per hour |
 | `PATCH /users/me` | user | 30 per minute |
+| `POST /users/me/mfa/totp` | user | 5 per 15 minutes |
+| `POST /users/me/mfa/totp/confirm` | user | 10 per 15 minutes |
+| `DELETE /users/me/mfa/totp` | user | 5 per 15 minutes |
+| `POST /users/me/mfa/recovery-codes` | user | 5 per 15 minutes |
 
 - The login and forgot-password limits count the submitted username or address whether or not an account has it, before any lookup, so a 429 tells nothing about accounts. The same holds for the new address of an email change.
 - A 429 on refresh leaves the refresh cookie valid; refresh again after `Retry-After`. A refresh token that was already rotated is never refused with 429: it always reaches the reuse check, which revokes its family.

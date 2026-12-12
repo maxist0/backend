@@ -32,6 +32,11 @@ dependencies = [
     "taskiq-redis>=1.2.4",
     "cashews>=7.6.0",
     "sqladmin>=0.32.0",
+    # TOTP (RFC 6238) for the second factor; verified 2026-12-11.
+    "pyotp>=2.12.5",
+    # AES-GCM for TOTP secrets at rest; also pulled in by pyjwt[crypto], but a
+    # direct import needs a direct dependency.
+    "cryptography>=50.0.2",
 ]
 
 [build-system]

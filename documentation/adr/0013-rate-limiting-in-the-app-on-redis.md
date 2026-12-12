@@ -62,9 +62,9 @@ Policies of the built-in routes (owner-approved values):
 | `POST /auth/email/verify/resend` | `auth.email_verify_resend.email` | recipient address | 3 per hour |
 | `POST /auth/refresh` | `auth.refresh.ip` | address | 60 per minute |
 | `POST /auth/refresh` | `auth.refresh.family` | session family, live tokens only | 10 per minute |
-| `PUT /users/me/password` | `auth.password_change.user` | user | 5 per 15 minutes |
-| `PUT /users/me/email` | `auth.email_change.user` | user | 5 per 15 minutes |
-| `PUT /users/me/email` | `auth.email_change.new_email` | requested new address, all accounts | 3 per hour |
+| `PUT /users/me/password` | `users.password_change.user` | user | 5 per 15 minutes |
+| `PUT /users/me/email` | `users.email_change.user` | user | 5 per 15 minutes |
+| `PUT /users/me/email` | `users.email_change.new_email` | requested new address, all accounts | 3 per hour |
 | `POST /admin/login` | `admin.login.ip` | address | 10 per 15 minutes |
 
 The login's per-username limit and the forgot-password limit per address are counted before any lookup, so a 429 is the same for existing and unknown accounts.

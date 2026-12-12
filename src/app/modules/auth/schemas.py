@@ -1,53 +1,17 @@
 """Request and response schemas of the auth module."""
 
-import re
 from typing import Annotated, Literal
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    BeforeValidator,
-    ConfigDict,
-    EmailStr,
-    Field,
-    field_validator,
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.modules.users.schemas import (
+    MfaCode,
+    MfaCodeMethod,
+    NewPassword,
+    NormalizedEmail,
+    UserResponse,
+    is_username,
 )
-
-from app.modules.users.schemas import UserResponse
-
-# Matched with `fullmatch`: `$` in `match` would accept a trailing newline.
-_USERNAME_RE = re.compile(r"[a-zA-Z0-9_-]+")
-
-
-def is_username(value: str) -> bool:
-    """Tell whether `value` is a well-formed username (ASCII only).
-
-    A login name is looked up only when this holds: `lower()` in the
-    database folds some non-ASCII letters onto ASCII ones.
-    """
-    return _USERNAME_RE.fullmatch(value) is not None
-
-
-def _reject_whitespace_and_control_chars(value: object) -> object:
-    """Reject instead of silently stripping, e.g. a trailing newline.
-
-    `EmailStr` strips surrounding whitespace and accepts the
-    `"Name <addr>"` form; an address field must contain only the address.
-    """
-    if isinstance(value, str) and any(
-        ch.isspace() or not ch.isprintable() for ch in value
-    ):
-        raise ValueError("Email must not contain whitespace or control characters")
-    return value
-
-
-# RFC 5321-valid address (email-validator via pydantic[email]), stored lower case.
-NormalizedEmail = Annotated[
-    EmailStr,
-    BeforeValidator(_reject_whitespace_and_control_chars),
-    AfterValidator(str.lower),
-    Field(max_length=255),
-]
 
 
 class RegisterRequest(BaseModel):
@@ -57,7 +21,7 @@ class RegisterRequest(BaseModel):
 
     username: str = Field(..., min_length=3, max_length=64)
     email: NormalizedEmail
-    password: str = Field(..., min_length=8, max_length=128)
+    password: NewPassword
     display_name: str | None = Field(None, max_length=128)
 
     @field_validator("username")
@@ -85,7 +49,7 @@ class PasswordResetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     token: str
-    new_password: str = Field(..., min_length=8, max_length=128)
+    new_password: NewPassword
 
 
 class EmailVerifyRequest(BaseModel):
@@ -94,24 +58,6 @@ class EmailVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     token: str
-
-
-class ChangePasswordRequest(BaseModel):
-    """Authenticated password change (requires current password)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    current_password: str
-    new_password: str = Field(..., min_length=8, max_length=128)
-
-
-class ChangeEmailRequest(BaseModel):
-    """Authenticated email change (requires current password)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    current_password: str
-    new_email: NormalizedEmail
 
 
 class TokenResponse(BaseModel):
@@ -125,6 +71,7 @@ class TokenResponse(BaseModel):
 class LoginResponse(TokenResponse):
     """A new access token and the signed-in user."""
 
+    mfa_required: Literal[False] = False
     user: UserResponse
     password_change_required: bool = Field(
         description=(
@@ -134,3 +81,33 @@ class LoginResponse(TokenResponse):
             "`password_change_required`."
         )
     )
+
+
+class MfaChallengeResponse(BaseModel):
+    """The password matched; the sign-in waits for an MFA code."""
+
+    mfa_required: Literal[True] = True
+    challenge_token: str = Field(
+        description="Send it with a code to `POST /auth/login/mfa`."
+    )
+    expires_in: int = Field(description="Seconds until the challenge ends.")
+    methods: list[MfaCodeMethod] = Field(
+        description="The kinds of code the account can use for this sign-in."
+    )
+
+
+# The answer of `POST /auth/login`, told apart by `mfa_required`.
+LoginResult = Annotated[
+    LoginResponse | MfaChallengeResponse,
+    Field(discriminator="mfa_required"),
+]
+
+
+class MfaLoginRequest(BaseModel):
+    """The MFA step of a sign-in: the challenge and one code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_token: str = Field(..., max_length=128)
+    method: MfaCodeMethod
+    code: MfaCode

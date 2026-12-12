@@ -23,7 +23,7 @@ from app.core.admin import (
     session_factory,
 )
 from app.core.config import Settings
-from tests.helpers import SettingsFactory
+from tests.helpers import STRONG_TOTP_ENCRYPTION_KEY, SettingsFactory
 
 
 def _request(query_string: str) -> Request:
@@ -107,6 +107,7 @@ STRONG_ADMIN_SECRETS = {
     "CORS_ORIGINS": ["https://app.example.com"],
     "JWT_ISSUER": "https://api.example.com",
     "JWT_AUDIENCE": "https://api.example.com",
+    "TOTP_ENCRYPTION_KEY": STRONG_TOTP_ENCRYPTION_KEY,
 }
 
 

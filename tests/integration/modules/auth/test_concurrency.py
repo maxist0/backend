@@ -46,9 +46,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import verify_password
 from app.core.config import get_settings
 from app.modules.auth import service
-from app.modules.auth.service import login as login_service
 from app.modules.auth.service import sessions as session_service
 from app.modules.users import User, crud
+from app.modules.users.service import credentials as login_service
 from tests.helpers import (
     MAXIMUM_LOGIN_ATTEMPTS,
     PASSWORD,
@@ -297,7 +297,7 @@ class TestReuseIntervalUnderTheUserLock:
         assert refresh_r.status_code == 200, refresh_r.text
         assert replay_r.status_code == 401
         assert active_session_count(db, "alice") == 0
-        assert audit_count(db, "refresh_reuse_tolerated", "alice") == 0
+        assert audit_count(db, "auth.refresh_reuse_tolerated", "alice") == 0
 
 
 class _LoginBurstSpy:
@@ -454,7 +454,7 @@ class TestLoginBurst:
 
         assert sorted(r.status_code for r in results) == [401] * 10
         assert active_session_count(db, "alice") == 0
-        assert audit_count(db, "login_success", "alice") == 0
+        assert audit_count(db, "auth.login_success", "alice") == 0
 
 
 # Many requests from one client: this tests the mechanism behind the rate
@@ -614,7 +614,7 @@ class TestAccountDisabledRefresh:
         assert retry.status_code == 401
 
         assert [
-            e["details"]["reason"] for e in audit_events(db, "session_revoked")
+            e["details"]["reason"] for e in audit_events(db, "auth.session_revoked")
         ] == ["account_disabled"]
         assert "auth.token_reuse_detected" not in log_text(caplog)
 
@@ -645,7 +645,7 @@ class TestAccountDisabledRefresh:
 
         assert r.status_code == 401
         assert db.scalar("SELECT count(*) FROM sessions WHERE NOT is_revoked") == 0
-        assert audit_count(db, "session_revoked", "alice") == 0
+        assert audit_count(db, "auth.session_revoked", "alice") == 0
 
     @pytest.mark.usefixtures("captured_emails")
     @pytest.mark.parametrize("disable_sql", _DISABLE.values(), ids=_DISABLE.keys())
@@ -661,7 +661,7 @@ class TestAccountDisabledRefresh:
 
         assert r.status_code == 401
         assert db.scalar("SELECT count(*) FROM sessions WHERE NOT is_revoked") == 0
-        [event] = audit_events(db, "session_revoked", "alice")
+        [event] = audit_events(db, "auth.session_revoked", "alice")
         assert (event["actor_type"], event["details"]) == (
             "system",
             {"reason": "account_disabled", "revoked_sessions": 1},
@@ -690,7 +690,10 @@ class TestEmailTokensSingleUse:
             statuses = sorted(r.status_code for r in results)
             assert statuses.count(204) == 1, (round_no, statuses)
             assert statuses.count(400) == 7, (round_no, statuses)
-        assert audit_count(db, "password_reset_completed", "alice") == REDEMPTION_ROUNDS
+        assert (
+            audit_count(db, "auth.password_reset_completed", "alice")
+            == REDEMPTION_ROUNDS
+        )
 
     def test_parallel_redemption_of_verify_token_succeeds_exactly_once(
         self, client: TestClient, captured_emails: CapturedEmails, db: Db
@@ -708,7 +711,7 @@ class TestEmailTokensSingleUse:
             statuses = sorted(r.status_code for r in results)
             assert statuses.count(204) == 1, (round_no, statuses)
             assert statuses.count(400) == 7, (round_no, statuses)
-        assert audit_count(db, "email_verified") == REDEMPTION_ROUNDS
+        assert audit_count(db, "auth.email_verified") == REDEMPTION_ROUNDS
 
     def test_parallel_redemption_of_email_change_token_succeeds_exactly_once(
         self, client: TestClient, captured_emails: CapturedEmails, db: Db
@@ -730,4 +733,4 @@ class TestEmailTokensSingleUse:
             assert statuses.count(204) == 1, (round_no, statuses)
             assert statuses.count(400) == 7, (round_no, statuses)
             assert db.scalar("SELECT email FROM users") == new_email
-        assert audit_count(db, "email_changed", "alice") == REDEMPTION_ROUNDS
+        assert audit_count(db, "auth.email_changed", "alice") == REDEMPTION_ROUNDS

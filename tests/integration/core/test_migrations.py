@@ -28,7 +28,9 @@ from app.core.database import MIGRATION_LOCK_KEY, NAMING_CONVENTION
 from tests.helpers import BACKEND_DIR
 
 # A value in PostgreSQL's rendering of `col IN (...)` on a varchar column.
-_CHECK_VALUE = re.compile(r"'((?:[^']|'')*)'::character varying")
+# PostgreSQL shows `IN (...)` as `= ANY (ARRAY[...::character varying])`, and
+# an enum with one value as `= '...'::text`.
+_CHECK_VALUE = re.compile(r"'((?:[^']|'')*)'::(?:character varying|text)")
 _PREFIX_BY_CONSTRAINT_TYPE = {"p": "pk_", "f": "fk_", "u": "uq_", "c": "ck_"}
 
 

@@ -1,57 +1,45 @@
-"""Business logic of the auth module; one file per flow, re-exported here.
+"""Business logic of the auth module: the sign-in flows, re-exported here.
 
 Failures are raised as the module's `AppError` subclasses (`auth.errors`).
 """
 
 from app.modules.auth.service._shared import (
-    ACCOUNT_LOCKED,
+    AMR_PASSWORD,
+    AMR_RECOVERY_CODE,
+    AMR_TOTP,
     EMAIL_CHANGE_COMPLETED,
-    EMAIL_CHANGE_REQUESTED,
     EMAIL_TOKEN_ISSUED,
+    RECOVERY_CODE_USED,
     TOPICS,
     AuditEventType,
-)
-from app.modules.auth.service.admin_actions import (
-    admin_deactivate_user,
-    admin_force_password_change,
-    admin_lock_user,
-    admin_reactivate_user,
-    admin_revoke_session,
-    admin_unlock_user,
-    admin_verify_email,
+    audit,
+    publish_token_email,
+    refuse_email_token,
 )
 from app.modules.auth.service.cleanup import (
     CLEANUP_BATCH_SIZE,
     CLEANUP_MAX_BATCHES,
-    CleanupResult,
-    cleanup_ended_auth_records,
+    cleanup_ended_login_challenges,
 )
-from app.modules.auth.service.email_address import (
-    request_email_change,
+from app.modules.auth.service.email_verification import (
     resend_verification_email,
     verify_email,
 )
 from app.modules.auth.service.login import (
-    LOCKOUTS,
-    LOGIN_FAILURE_REASONS,
-    LOGIN_FAILURES,
+    MfaChallenge,
     authenticate_user,
 )
-from app.modules.auth.service.mail import (
-    AccountLockedNotice,
-    EmailChangeNotice,
-    TokenEmail,
-    prepare_account_locked_notice,
-    prepare_email_change_notice,
-    prepare_token_email,
-    record_account_locked_notice,
+from app.modules.auth.service.mfa_login import (
+    MfaLogin,
+    complete_mfa_login,
 )
-from app.modules.auth.service.password import (
-    change_password,
+from app.modules.auth.service.password_reset import (
     forgot_password,
     reset_password,
 )
-from app.modules.auth.service.registration import register_user
+from app.modules.auth.service.registration import (
+    register_user,
+)
 from app.modules.auth.service.sessions import (
     REFRESH_TOKEN_REUSE,
     REFRESH_TOKEN_REUSE_TOLERATED,
@@ -64,46 +52,34 @@ from app.modules.auth.service.sessions import (
 )
 
 __all__ = [
-    "ACCOUNT_LOCKED",
+    "AMR_PASSWORD",
+    "AMR_RECOVERY_CODE",
+    "AMR_TOTP",
     "CLEANUP_BATCH_SIZE",
     "CLEANUP_MAX_BATCHES",
     "EMAIL_CHANGE_COMPLETED",
-    "EMAIL_CHANGE_REQUESTED",
     "EMAIL_TOKEN_ISSUED",
-    "LOCKOUTS",
-    "LOGIN_FAILURES",
-    "LOGIN_FAILURE_REASONS",
+    "RECOVERY_CODE_USED",
     "REFRESH_TOKEN_REUSE",
     "REFRESH_TOKEN_REUSE_TOLERATED",
     "TOPICS",
-    "AccountLockedNotice",
     "AuditEventType",
-    "CleanupResult",
-    "EmailChangeNotice",
+    "MfaChallenge",
+    "MfaLogin",
     "SessionFamily",
     "SessionTokens",
-    "TokenEmail",
-    "admin_deactivate_user",
-    "admin_force_password_change",
-    "admin_lock_user",
-    "admin_reactivate_user",
-    "admin_revoke_session",
-    "admin_unlock_user",
-    "admin_verify_email",
+    "audit",
     "authenticate_user",
-    "change_password",
-    "cleanup_ended_auth_records",
+    "cleanup_ended_login_challenges",
+    "complete_mfa_login",
     "create_session_tokens",
     "forgot_password",
     "logout_all_sessions",
     "logout_session",
-    "prepare_account_locked_notice",
-    "prepare_email_change_notice",
-    "prepare_token_email",
-    "record_account_locked_notice",
+    "publish_token_email",
     "refresh_session",
+    "refuse_email_token",
     "register_user",
-    "request_email_change",
     "resend_verification_email",
     "reset_password",
     "verify_email",

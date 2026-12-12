@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from app.core.security import login_admission_limiter
-from app.modules.auth.service import login as login_service
+from app.modules.users.service import credentials as login_service
 from tests.helpers import (
     MAXIMUM_LOGIN_ATTEMPTS,
     Db,
@@ -169,10 +169,10 @@ class TestUniformLoginRefusal:
 
         rows = db.rows(
             "SELECT event_type, actor_type, details FROM audit_events "
-            "WHERE event_type IN ('auth.login_failed', 'auth.account_locked') "
+            "WHERE event_type IN ('users.login_failed', 'users.account_locked') "
             "ORDER BY id"
         )
-        events = [r["event_type"].removeprefix("auth.") for r in rows]
+        events = [r["event_type"].removeprefix("users.") for r in rows]
         assert (
             events == ["login_failed"] * 4 + ["account_locked"] + ["login_failed"] * 2
         )

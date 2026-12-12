@@ -64,7 +64,7 @@ Delivery is therefore at least once, as before ([ADR 0009](adr/0009-taskiq-redis
 For a side effect that must not happen twice, such as a mail, the task records the messages it has processed:
 
 ```python
-@task(task_name="email.send_token_email", retry_on_error=True)
+@task(task_name="auth.send_token_email", retry_on_error=True)
 async def send_token_email_task(
     token_id: str,
     db: TaskDbSession = TaskiqDepends(),

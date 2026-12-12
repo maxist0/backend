@@ -5,19 +5,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import constraint_name, get_logger, hash_password
-from app.modules.auth import crud
 from app.modules.auth.errors import UserExistsError
-from app.modules.auth.models import EmailTokenPurpose, PasswordCredential
 from app.modules.auth.service._shared import (
-    EMAIL_TOKEN_LIFETIME,
     AuditEventType,
     audit,
-    open_email_token,
     publish_token_email,
 )
 from app.modules.users import User
 from app.modules.users import crud as users_crud
-from app.modules.users.models import EMAIL_UNIQUE_CONSTRAINT, USERNAME_UNIQUE_INDEX
+from app.modules.users.models import (
+    EMAIL_UNIQUE_CONSTRAINT,
+    USERNAME_UNIQUE_INDEX,
+    EmailTokenPurpose,
+    PasswordCredential,
+)
+from app.modules.users.service import EMAIL_TOKEN_LIFETIME, open_email_token
 
 logger = get_logger(__name__)
 
@@ -76,7 +78,7 @@ async def register_user(
         user_id=user.id,
         password_hash=password_hash,
     )
-    await crud.create_password_credential(db, credential)
+    await users_crud.create_password_credential(db, credential)
 
     token_id = await open_email_token(
         db, user.id, EmailTokenPurpose.VERIFY_EMAIL, EMAIL_TOKEN_LIFETIME

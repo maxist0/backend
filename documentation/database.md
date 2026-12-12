@@ -89,7 +89,7 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 
 ## Schema: users and auth
 
-The four tables of the built-in `users` and `auth` modules. Source of truth: the models (`src/app/modules/users/models.py`, `src/app/modules/auth/models.py`) and the Alembic migrations. This section was checked on 2026-12-07 against `\d <table>` of a database migrated to the head revision.
+The tables of the built-in `users` and `auth` modules. Source of truth: the models (`src/app/modules/users/models.py` for every table but `login_challenges`, which is in `src/app/modules/auth/models.py`; [ADR 0032](adr/0032-code-follows-the-url-split.md)) and the Alembic migrations. This section was checked on 2026-12-07 against `\d <table>` of a database migrated to the head revision.
 
 All primary keys are UUIDv7 generated in the application (`pk_<table>`). `created_at` and `updated_at` have the server default `now()`, and `users.password_change_required` has `false` (its revision added it to existing rows); the other defaults (`uuid7()`, `False`, `0`) are set by SQLAlchemy, so those columns have no server default. Timestamps are `timestamptz` in UTC. Your own modules follow the same rules: see [Model conventions](#model-conventions).
 
@@ -97,6 +97,9 @@ All primary keys are UUIDv7 generated in the application (`pk_<table>`). `create
 users 1 ── 1 password_credentials
 users 1 ── n sessions
 users 1 ── n email_tokens
+users 1 ── n mfa_methods        (one per method)
+users 1 ── n mfa_recovery_codes
+users 1 ── n login_challenges
 ```
 
 Their audit events are in the core tables ([Schema: audit trail](#schema-audit-trail-core)).
@@ -150,13 +153,14 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | `replaced_by_id` | uuid | yes | the session that replaced this one (a rotation, or a tolerated reuse within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS`). No foreign key and no index: it is only followed by primary key, and the row that points is never deleted after the row it points at ([ADR 0015](adr/0015-refresh-token-reuse-interval.md)) |
 | `expires_at` | timestamptz | no | `REFRESH_TOKEN_EXPIRE_DAYS` after creation, at most `family_expires_at` |
 | `family_expires_at` | timestamptz | no | absolute end of the family: `SESSION_MAX_LIFETIME_DAYS` after the login, copied on rotation; index `ix_sessions_family_expires_at` |
+| `amr` | varchar(16)[] | no | the `amr` claim of the login (RFC 8176): `{pwd}`, `{pwd,otp,mfa}` or `{pwd,mfa}`; server default `{pwd}`; copied on every rotation ([authentication.md](authentication.md#second-factor)) |
 | `device_id`, `device_name` | varchar(255) | yes | from the `X-Device-*` headers, cut to 255 characters; NULL once the session is rotated |
 | `ip_address` | varchar(45) | yes | NULL once the session is rotated |
 | `user_agent` | varchar(512) | yes | cut to 512 characters; NULL once the session is rotated |
 | `created_at` | timestamptz | no | |
 | `revoked_at` | timestamptz | yes | |
 
-The nightly `auth.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
+The nightly `users.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
 
 ### `email_tokens` (module `auth`)
 
@@ -176,6 +180,52 @@ Single-use tokens mailed to a user. Only the SHA-256 hash of the token value is 
 | `created_at` | timestamptz | no | written by the application (`utcnow()`, the clock of `users.password_changed_at`); the server default only fills rows written outside the ORM. A token not created after the owner's `password_changed_at` is dead ([authentication.md](authentication.md#pending-email-tokens)) |
 
 The cleanup task deletes closed tokens, and with them `new_email` and `previous_email`, after the retention.
+
+### `mfa_methods` (module `users`)
+
+An MFA method a user set up; pending until `confirmed_at` is set. Unique `uq_mfa_methods_user_id_method` (`user_id`, `method`): one method of each type per user.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key |
+| `user_id` | uuid | no | foreign key `ON DELETE CASCADE`; covered by the unique index |
+| `method` | varchar(64) | no | CHECK `ck_mfa_methods_mfamethodtype`: `totp`. SMS or email add a value with a migration that replaces the CHECK |
+| `secret_encrypted` | text | yes | TOTP: the secret, AES-256-GCM under `TOTP_ENCRYPTION_KEY`, as `v1:<base64>`; bound to `user_id` and `id` |
+| `target` | varchar(255) | yes | the phone number or address a method that sends codes uses; unused so far |
+| `label` | varchar(64) | yes | the user's name for the authenticator |
+| `confirmed_at` | timestamptz | yes | NULL: a setup waiting for its first code; deleted by the cleanup after a day |
+| `last_used_step` | bigint | yes | TOTP: the step of the last accepted code; that step and every earlier one are refused |
+| `last_used_at` | timestamptz | yes | |
+| `created_at`, `updated_at` | timestamptz | no | index `ix_mfa_methods_created_at` (cleanup of pending setups) |
+
+### `mfa_recovery_codes` (module `users`)
+
+Ten single-use codes per user, created with the first MFA method. Only the SHA-256 hash of the normalised code (80 random bits) is stored.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key |
+| `user_id` | uuid | no | foreign key `ON DELETE CASCADE`; index `ix_mfa_recovery_codes_user_id_code_hash` (`user_id`, `code_hash`) |
+| `code_hash` | varchar(64) | no | |
+| `used_at` | timestamptz | yes | set when the code signs someone in or confirms a change |
+| `created_at` | timestamptz | no | |
+
+### `login_challenges` (module `auth`)
+
+A sign-in whose password matched, waiting for its MFA code. Only the SHA-256 hash of the challenge token is stored.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key |
+| `user_id` | uuid | no | foreign key `ON DELETE CASCADE`; index `ix_login_challenges_user_id` |
+| `token_hash` | varchar(64) | no | unique (`uq_login_challenges_token_hash`) |
+| `expires_at` | timestamptz | no | `LOGIN_CHALLENGE_TTL_SECONDS` after the password step; index `ix_login_challenges_expires_at` |
+| `attempts` | integer | no | server default `0`; codes tried, at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` |
+| `consumed_at` | timestamptz | yes | set by the sign-in that used it |
+| `password_changed_at` | timestamptz | yes | `users.password_changed_at` at the password step; a change since ends the challenge |
+| `created_at` | timestamptz | no | |
+
+The cleanup task deletes a challenge once it has expired or was used.
 
 ## Schema: audit trail (core)
 
@@ -288,6 +338,7 @@ A user override holds a user id, which is personal data for as long as the accou
 | `a88f0eec0caa` | add the core tables `outbox` and `inbox` (new tables; no lock on existing tables) |
 | `c3d81f0b6a27` | add the audit trail (`audit_events`, `audit_subjects`, `audit_event_pii`, `audit_checkpoints`, the `audit_*` functions, the revokes for `app_rw`) and `users.lock_notice_sent_at`; drop `auth_audit_log` with its rows (development data only, [roadmap section 4](roadmap.md#4-m0-foundation)); the downgrade restores it empty |
 | `391827d7d636` | add the core tables `runtime_flags`, `runtime_flag_overrides` and `runtime_settings` (new tables; no lock on existing tables) |
+| `ecf8e367073d` | add `mfa_methods`, `mfa_recovery_codes`, `login_challenges` and `sessions.amr` (constant default `{pwd}`, no table rewrite; the new foreign keys lock `users` briefly, so `lock_timeout` 5 s); the downgrade drops the tables with their rows |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

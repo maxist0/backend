@@ -3,7 +3,7 @@
 import pytest
 
 from app.modules.auth.dependencies import refresh_cookie_name
-from tests.helpers import SettingsFactory
+from tests.helpers import STRONG_TOTP_ENCRYPTION_KEY, SettingsFactory
 
 GUARDED = {
     "JWT_SECRET_KEY": "k" * 48,
@@ -11,6 +11,7 @@ GUARDED = {
     "CORS_ORIGINS": ["https://app.example.com"],
     "JWT_ISSUER": "https://api.example.com",
     "JWT_AUDIENCE": "https://api.example.com",
+    "TOTP_ENCRYPTION_KEY": STRONG_TOTP_ENCRYPTION_KEY,
     "ADMIN_ENABLED": False,
 }
 

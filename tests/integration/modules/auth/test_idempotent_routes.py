@@ -210,7 +210,7 @@ class TestResetPassword:
         assert_replayed(first, retry)
         assert without_key.status_code == 400
         assert without_key.json()["code"] == "token_used"
-        assert audit_count(db, "password_reset_completed", "alice") == 1
+        assert audit_count(db, "auth.password_reset_completed", "alice") == 1
 
     def test_an_invalid_token_leaves_no_key(self, client: TestClient, db: Db) -> None:
         key = new_idempotency_key()
@@ -236,7 +236,7 @@ class TestVerifyEmail:
 
         assert first.status_code == 204
         assert_replayed(first, retry)
-        assert audit_count(db, "email_verified", "alice") == 1
+        assert audit_count(db, "auth.email_verified", "alice") == 1
 
     def test_a_token_of_a_blocked_account_is_closed_and_a_retry_answers_alike(
         self, client: TestClient, db: Db, captured_emails: CapturedEmails
@@ -342,7 +342,7 @@ class TestChangePassword:
         assert first.status_code == 204
         assert with_old_token.status_code == 401
         assert_replayed(first, retry)
-        assert audit_count(db, "password_changed", "alice") == 1
+        assert audit_count(db, "users.password_changed", "alice") == 1
 
     def test_a_wrong_password_is_replayed_and_counted_once(
         self, client: TestClient, db: Db

@@ -165,8 +165,8 @@ backend/
 │   │   └── templates/         # base.html, the email layout
 │   └── modules/
 │       ├── __init__.py        # MODULES: the registered modules
-│       ├── users/             # User model, profile routes, CurrentUser, OptionalUser, Idempotent
-│       ├── auth/              # credentials, sessions, tokens, flows, admin views
+│       ├── users/             # the account: /users/me routes, credentials, sessions, email tokens, MFA, mails, admin views
+│       ├── auth/              # the sign-in flows under /auth: register, login and its MFA step, refresh, logout, reset, verify
 │       └── audit/             # admin views of the audit trail (search API with roadmap M2.3)
 ├── tests/
 │   ├── helpers.py             # shared test helpers
@@ -176,7 +176,7 @@ backend/
 └── documentation/             # topic pages and ADRs
 ```
 
-A module uses only these file names, and only those it needs: `__init__.py`, `router.py`, `schemas.py`, `service.py`, `crud.py`, `models.py`, `dependencies.py`, `errors.py`, `tasks.py`, `admin.py` and a `templates/` folder. `service` and `crud` may also be packages, split by use case or table ([ADR 0018](documentation/adr/0018-service-and-crud-packages.md)). A unit test enforces this. The rules are in [AGENTS.md → Module layout](AGENTS.md#module-layout).
+A module uses only these names, and only those it needs: `__init__.py`, a `router/` package (one file per route), `schemas.py`, `service.py`, `crud.py`, `models.py`, `dependencies.py`, `errors.py`, `tasks.py`, `admin.py` and a `templates/` folder. `service`, `crud` and `schemas` may also be packages, split by use case or table ([ADR 0018](documentation/adr/0018-service-and-crud-packages.md), [ADR 0032](documentation/adr/0032-code-follows-the-url-split.md)). A unit test enforces this. The rules are in [AGENTS.md → Module layout](AGENTS.md#module-layout).
 
 ## How it fits together
 
@@ -228,7 +228,7 @@ Every setting is an environment variable read by `Settings` (`src/app/core/confi
 | `test`, `stage` | on | JSON | ignored | the runtime injects variables; startup guard on |
 | `prod` | off | JSON | ignored | startup guard on; admin panel only with `ADMIN_ENABLED=true` |
 
-**Startup guard** (every environment except `dev` and `unittest`). The application refuses to start, and names the offending variables, when `JWT_SECRET_KEY` is the public default or shorter than 32 characters, when `JWT_ISSUER` or `JWT_AUDIENCE` is the public default `api`, when `FRONTEND_URL` is the development default or not `https`, when `FORWARDED_ALLOW_IPS` trusts every peer (`*`, `0.0.0.0/0` or `::/0`: every client could then choose its own address for the rate limits and the logs), or, with the admin panel enabled, when `ADMIN_PASSWORD` or `ADMIN_SECRET_KEY` is a default or shorter than 32 characters.
+**Startup guard** (every environment except `dev` and `unittest`). The application refuses to start, and names the offending variables, when `JWT_SECRET_KEY` is the public default or shorter than 32 characters, when `JWT_ISSUER` or `JWT_AUDIENCE` is the public default `api`, when `TOTP_ENCRYPTION_KEY` is the public default, when `FRONTEND_URL` is the development default or not `https`, when `FORWARDED_ALLOW_IPS` trusts every peer (`*`, `0.0.0.0/0` or `::/0`: every client could then choose its own address for the rate limits and the logs), or, with the admin panel enabled, when `ADMIN_PASSWORD` or `ADMIN_SECRET_KEY` is a default or shorter than 32 characters.
 
 **App**
 
@@ -310,6 +310,10 @@ The worker also reads `PROMETHEUS_MULTIPROC_DIR` (not a setting; default `<tmp>/
 | `PASSWORD_HASH_CONCURRENCY` | `4` | `>= 1`. Concurrent Argon2 operations per process (the bound is N × this value with N processes); each needs `ARGON2_MEMORY_KIB` of RAM |
 | `LOGIN_MAX_ATTEMPTS` | `5` | `1..100` (NIST SP 800-63B-4 3.2.2). Consecutive failed password logins that set a timed lock |
 | `LOGIN_LOCKOUT_SECONDS` | `900` | `1..86400`. Length of the timed lock |
+| `TOTP_ENCRYPTION_KEY` | public dev value | Secret. Base64 of exactly 32 bytes (`openssl rand -base64 32`); encrypts the TOTP secrets (AES-256-GCM). The startup guard refuses the default. A changed or lost key makes every enrolled authenticator unusable ([authentication.md](documentation/authentication.md#secrets-at-rest)) |
+| `TOTP_ISSUER` | unset (`APP_NAME`) | `1..64` characters. The issuer an authenticator app shows |
+| `LOGIN_CHALLENGE_TTL_SECONDS` | `300` | `30..900`. How long a sign-in waits for the MFA code after the password matched |
+| `LOGIN_CHALLENGE_MAX_ATTEMPTS` | `5` | `1..10`. Codes one sign-in challenge takes; wrong codes also count towards `LOGIN_MAX_ATTEMPTS` |
 | `RATE_LIMIT_ENABLED` | `true` | Switches every rate limit off when `false`; for diagnosis only. The limits themselves are in code next to the routes ([api.md](documentation/api.md#limits)) |
 | `AUTH_CLEANUP_RETENTION_DAYS` | `30` | `1..365`. Days that ended sessions and closed email tokens are kept before the nightly cleanup deletes them; a session counts as ended when its family has ended |
 | `IDEMPOTENCY_RETENTION_HOURS` | `24` | `1..168`. Hours an `Idempotency-Key` and its stored response are kept; the hourly task `maintenance.idempotency_cleanup` deletes them within the next hour. Stored responses can hold personal data ([database.md](documentation/database.md#schema-idempotency_keys-core)) |
@@ -466,9 +470,10 @@ The numbers are stable: other documents and ADRs refer to them. Closed issues st
 37. Stored idempotent responses can hold personal data (the `UserResponse` of a registration or a profile change) and are deleted only by the hourly `maintenance.idempotency_cleanup`; while no scheduler runs, they stay longer than `IDEMPOTENCY_RETENTION_HOURS`, like the sessions and email tokens of `auth.cleanup`. An account deletion flow (not built yet) must delete the user's rows (`scope = 'user:<id>'`). [D9, M1.4]
 38. A login holds one pooled database connection while it waits for the admission limiter (`PASSWORD_HASH_CONCURRENCY`) and during the Argon2 verify: the username lookup starts the transaction, and `authenticate_user` commits only after a failure or a cleared lock. A burst of logins from many addresses can therefore use up the pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`, per process) and make other requests wait for `DB_POOL_TIMEOUT`. The rate limits and the admission limiter bound the burst, but do not remove the cause. [M1.3]
 39. `PATCH /users/me` cannot clear `display_name`: an omitted field and an explicit `null` both keep the current value (`update_profile` ignores `None`). Telling them apart needs `model_fields_set` and is a contract change. [M1.4]
-40. **Accepted for now:** `UserResponse` carries placeholder values (`roles=["test"]`, `permissions=["posts:create", "posts:read"]`, a fixed `preferences` object and an empty `profile_picture_url`), and the three `/auth/2fa/*` routes answer 501. They stay until the authorisation model is decided (D3); do not build on them.
+40. **Accepted for now:** `UserResponse` carries placeholder values (`roles=["test"]`, `permissions=["posts:create", "posts:read"]`, a fixed `preferences` object and an empty `profile_picture_url`). They stay until Roadmap M1.1 and M1.4 replace them; do not build on them. The former `/auth/2fa/*` stubs were replaced by the second factor (Roadmap M1.0).
 41. **Accepted in the 2026-11 cleanup:** the admin user list keeps sqladmin's export on, which writes the list columns (username, email address, display name) of every user. Only a signed-in admin can use it. [D2]
 42. An email address with non-ASCII characters in the local part or the domain passes validation (`EmailStr` uses `email-validator` with SMTPUTF8 allowed, checked with pydantic on 2026-12-09). Whether the SMTP server and `fastapi-mail` deliver to such an address is untested. [M2.4]
+43. **Accepted for now (2026-12-11):** wrong MFA codes count towards the timed lock like passwords, and an expired lock starts a new series. Someone who knows the password therefore gets `LOGIN_MAX_ATTEMPTS` code guesses per `LOGIN_LOCKOUT_SECONDS` without end: about 480 a day with the defaults, a chance of roughly 0.14 % a day to hit one of the three valid TOTP codes. A cumulative counter of failed codes that only a right code or an admin resets (NIST SP 800-63B-4 3.2.2) would close it. [M1.3]
 
 ## Open decisions
 

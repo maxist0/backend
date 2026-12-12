@@ -1,12 +1,12 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0032)
 date: 2026-12-09
 decision-makers: project owner
 ---
 
 # A module's service and crud may be packages
 
-Amends [ADR 0008](0008-module-layout-and-users-auth-split.md).
+Amends [ADR 0008](0008-module-layout-and-users-auth-split.md). [ADR 0032](0032-code-follows-the-url-split.md) adds `schemas` to the splittable layers and makes `router` always a package.
 
 ## Context and Problem Statement
 

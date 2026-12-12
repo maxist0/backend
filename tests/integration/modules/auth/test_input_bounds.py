@@ -28,7 +28,7 @@ class TestInputBounds:
         client.cookies.clear()
 
         assert r.status_code == 200, r.text
-        assert audit_count(db, "login_success", "alice") == 1
+        assert audit_count(db, "auth.login_success", "alice") == 1
         assert db.scalar("SELECT max(length(user_agent)) FROM sessions") <= 512
         assert db.scalar("SELECT max(length(user_agent)) FROM audit_event_pii") == 512
 
@@ -44,7 +44,7 @@ class TestInputBounds:
         assert r.status_code == 200, r.text
         column = "device_name" if header == "X-Device-Name" else "device_id"
         assert db.scalar(f"SELECT max(length({column})) FROM sessions") <= 255
-        assert audit_count(db, "login_success", "alice") == 1
+        assert audit_count(db, "auth.login_success", "alice") == 1
 
     @pytest.mark.usefixtures("captured_emails")
     def test_long_user_agent_on_refresh_succeeds(self, client: TestClient) -> None:
@@ -136,8 +136,8 @@ class TestInputBounds:
         assert r.json()["code"] == "invalid_credentials"
         assert "refresh_token" not in client.cookies
         assert log_events(caplog, "auth.login_attempt_unknown_user")
-        assert audit_count(db, "login_failed", "kate") == 0
-        assert audit_count(db, "login_success", "kate") == 0
+        assert audit_count(db, "users.login_failed", "kate") == 0
+        assert audit_count(db, "auth.login_success", "kate") == 0
         assert db.scalar("SELECT failed_login_attempts FROM users") == 0
 
     def test_reset_mail_is_sent_to_the_stored_address(

@@ -4,7 +4,7 @@ Decisions that shape the backend. Each record uses the [MADR 4.0](https://adr.gi
 
 Naming: `NNNN-kebab-title.md`, numbered in the order the decisions were taken. A record is never rewritten after acceptance. A later decision supersedes it with a new ADR and a status change.
 
-The first eight decisions were taken by the owner on 2026-11-16, the next two on 2026-11-17, ADR 0011 (open decision D6) was recorded on 2026-11-22, and ADR 0012 (open decision D10) the same day. ADRs 0001 to 0011 are implemented in steps S1–S3 of the 2026-11 cleanup (S1 structure, S2 taskiq reliability, S3 style pass, strict ruff/mypy, docs); ADR 0012 in step B1.1 of review phase 2 (data layer). ADR 0013 (open decision D4) and ADR 0014 (open decision D9) were decided and implemented on 2026-11-23. ADRs 0015 and 0016 were decided on 2026-12-07 with the rest of the API contract (review phase 2, block B2), and ADR 0017 with it, implemented on 2026-12-08. ADR 0018 was decided on 2026-12-09 with the code clean-up before roles and permissions. ADRs 0019 and 0020 record owner decisions of the roadmap rewrite of 2026-12-10 and were implemented with Roadmap M0.1, ADR 0024 with M0.3, ADR 0025 with M0.4, ADR 0029 with M0.6 (2026-12-11). ADR 0030 replaced ADR 0011 on 2026-12-11, after ty 1.0. ADRs 0022 and 0023 were decided on 2026-12-11 while refining Roadmap M1 and stay proposed until M1.1 and M1.2 are built. The number 0021 is reserved for the admin plane (M2.6), 0026 to 0028 for the deployment, storage and AI decisions.
+The first eight decisions were taken by the owner on 2026-11-16, the next two on 2026-11-17, ADR 0011 (open decision D6) was recorded on 2026-11-22, and ADR 0012 (open decision D10) the same day. ADRs 0001 to 0011 are implemented in steps S1–S3 of the 2026-11 cleanup (S1 structure, S2 taskiq reliability, S3 style pass, strict ruff/mypy, docs); ADR 0012 in step B1.1 of review phase 2 (data layer). ADR 0013 (open decision D4) and ADR 0014 (open decision D9) were decided and implemented on 2026-11-23. ADRs 0015 and 0016 were decided on 2026-12-07 with the rest of the API contract (review phase 2, block B2), and ADR 0017 with it, implemented on 2026-12-08. ADR 0018 was decided on 2026-12-09 with the code clean-up before roles and permissions. ADRs 0019 and 0020 record owner decisions of the roadmap rewrite of 2026-12-10 and were implemented with Roadmap M0.1, ADR 0024 with M0.3, ADR 0025 with M0.4, ADR 0029 with M0.6 (2026-12-11). ADR 0030 replaced ADR 0011 on 2026-12-11, after ty 1.0. ADR 0031 was decided and implemented with Roadmap M1.0 on 2026-12-11, ADR 0032 on 2026-12-12 with the move of the account code to `users`. ADRs 0022 and 0023 were decided on 2026-12-11 while refining Roadmap M1 and stay proposed until M1.1 and M1.2 are built. The number 0021 is reserved for the admin plane (M2.6), 0026 to 0028 for the deployment, storage and AI decisions.
 
 | ADR | Title | Status | Date | Open decision |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0005](0005-single-asgi-request-middleware.md) | One ASGI request middleware | accepted | 2026-11-16 | |
 | [0006](0006-slim-admin-via-services.md) | Slim admin that calls services | accepted, amended by 0020 | 2026-11-16 | |
 | [0007](0007-test-split-unit-integration.md) | Test split: unit and integration | accepted | 2026-11-16 | |
-| [0008](0008-module-layout-and-users-auth-split.md) | Fixed module layout, users separate from auth, core consolidation | accepted, amended by 0018, 0019, 0025 | 2026-11-16 | |
+| [0008](0008-module-layout-and-users-auth-split.md) | Fixed module layout, users separate from auth, core consolidation | accepted, amended by 0018, 0019, 0025; URL part superseded by 0032 | 2026-11-16 | |
 | [0009](0009-taskiq-redis-stream-broker-and-delayed-retries.md) | Taskiq on a Redis stream with acknowledgements and delayed retries | accepted | 2026-11-17 | |
 | [0010](0010-token-emails-rekeyed-in-the-worker.md) | Token emails are re-keyed in the worker; tasks get a database session | accepted, amended by 0024 | 2026-11-17 | |
 | [0011](0011-type-checking-mypy-and-pyright-strict.md) | Type checking: mypy and pyright strict are gates, ty is informational | superseded by 0030 | 2026-11-22 | D6 |
@@ -25,7 +25,7 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0015](0015-refresh-token-reuse-interval.md) | A short reuse interval for the previous refresh token | accepted | 2026-12-07 | |
 | [0016](0016-forced-password-change-as-restricted-session.md) | A forced password change makes the account a restricted session | accepted | 2026-12-07 | |
 | [0017](0017-cursor-pagination.md) | Cursor pagination in the core | accepted | 2026-12-08 | |
-| [0018](0018-service-and-crud-packages.md) | A module's service and crud may be packages | accepted | 2026-12-09 | |
+| [0018](0018-service-and-crud-packages.md) | A module's service and crud may be packages | accepted, amended by 0032 | 2026-12-09 | |
 | [0019](0019-default-module-set-and-layers.md) | A default module set in three layers | accepted | 2026-12-10 | |
 | [0020](0020-module-contract-v2.md) | Module contract v2: a module declares everything the platform aggregates | accepted, amended by 0029 | 2026-12-10 | D2 (admin contributions) |
 | [0022](0022-permissions-platform-roles-and-declared-permissions.md) | Permissions in PostgreSQL: fixed role sets, permissions declared by modules, platform roles | proposed | 2026-12-11 | D3 |
@@ -34,5 +34,7 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0025](0025-tamper-evident-audit-trail.md) | Tamper-evident audit trail: pseudonymised hash chain, sealer, checkpoints, 365-day retention | accepted | 2026-12-10 | |
 | [0029](0029-runtime-flags-settings-and-kill-switches.md) | Runtime flags, settings and kill switches: PostgreSQL snapshot per process, announced over Redis pub/sub | accepted | 2026-12-11 | |
 | [0030](0030-type-checking-with-ty.md) | Type checking with ty as the only gate | accepted | 2026-12-11 | D6 |
+| [0031](0031-second-factor-totp-and-login-challenge.md) | MFA: TOTP with recovery codes, a login challenge, and a schema open for more methods | accepted | 2026-12-11 | |
+| [0032](0032-code-follows-the-url-split.md) | The code follows the URL split: `users` for `/users/me`, `auth` for `/auth`; router packages | accepted | 2026-12-12 | |
 
 Conventions that follow from these decisions are in [AGENTS.md](../../AGENTS.md).

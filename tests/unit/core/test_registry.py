@@ -58,7 +58,8 @@ class TestBuiltInModules:
             "audit",
         ]
         assert registry.task_modules["auth.cleanup"] == "auth"
-        assert registry.task_modules["email.send_token_email"] == "auth"
+        assert registry.task_modules["auth.send_token_email"] == "auth"
+        assert registry.task_modules["users.send_token_email"] == "users"
         assert registry.admin_views
 
     def test_users_and_auth_have_no_kill_switch(self) -> None:

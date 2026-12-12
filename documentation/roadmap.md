@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-10):** the readability refactor of the core and the built-in modules is done. M0 is sharpened and in progress; nothing in M1 to M3 or in track I is built yet.
+**Status (2026-12-11):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done; nothing else in M1 to M3 or in track I is built yet.
 
 ## Contents
 
@@ -183,6 +183,7 @@ Owner decisions taken while planning. Each gets an ADR when its item starts; the
 | 0027 | Object storage on Garage | |
 | 0028 | AI module on PydanticAI with OpenAI and Anthropic | |
 | 0029 | Runtime flags, settings and kill switches (M0.6); recorded 2026-12-11 | amends 0020 |
+| 0031 | MFA: TOTP with recovery codes, a login challenge, `amr` in the token, a schema open for SMS and email (M1.0); recorded 2026-12-11 | |
 
 Other decisions of the day: no SSO; account deletion is a soft delete with a 30-day grace period, then anonymisation; feature flags are built in, no external service; support reads inbound mail over IMAP; deployment files move to their own infrastructure repository.
 
@@ -400,9 +401,19 @@ Refined on 2026-12-11 with the owner ([ADR 0022](adr/0022-permissions-platform-r
 
 ### M1.0 TOTP (pulled forward from M1.3)
 
-- [ ] TOTP with recovery codes (hashed, single use); the three `/auth/2fa/*` stubs go away. Evaluate `pyotp` (maintained as of 2026-12-10).
-- [ ] Tokens carry `amr`, so a session can prove a second factor. Platform roles (M1.1) depend on it.
-- *An account with TOTP cannot sign in without the second factor or a recovery code; a used recovery code fails the second time.*
+Done on 2026-12-11 ([ADR 0031](adr/0031-second-factor-totp-and-login-challenge.md), [authentication.md](authentication.md#mfa)).
+
+- [x] TOTP with recovery codes (hashed, single use); the three `/auth/2fa/*` stubs go away. pyotp 2.12.5 (MIT, maintained, no known advisory as of 2026-12-11).
+- [x] Tokens carry `amr`, so a session can prove a second factor. Platform roles (M1.1) depend on it.
+- [x] Owner decisions of the implementation (2026-12-11), beyond the draft:
+  - a two-step sign-in: `POST /auth/login` answers a challenge (stored as a hash, 5 minutes, 5 codes, single use) and `POST /auth/login/mfa` the session;
+  - the TOTP secret is AES-256-GCM encrypted under a new `TOTP_ENCRYPTION_KEY`;
+  - wrong codes count towards the account lock; the password step does not reset the counter;
+  - enabling TOTP signs out every other session; notice mails on enable, disable and a recovery-code sign-in; an admin action removes a user's second factors;
+  - the schema and the API are open for more methods (SMS, email): `mfa_methods` has one row per user and method, the answers list `methods` and `enrollable_methods`, and the second step dispatches on `method`. Only TOTP is built;
+  - after the security review of the same day: on an account with a second factor a right password no longer resets the failure counter, only a right code does; a password-only login rechecks for a second factor under the user lock before its session is written. Known issue 43 (no cumulative cap on code guesses) is open for M1.3.
+  - on 2026-12-12 (ADR 0032): the code follows the URL split; the MFA setup and the account's data moved to `users` (`/users/me/mfa`, `/users/me/mfa/recovery-codes`), the login step stays in `auth` (`/auth/login/mfa`); names are `mfa` throughout; routers are packages with one file per route.
+- *An account with TOTP cannot sign in without the second factor or a recovery code; a used recovery code fails the second time.* `tests/integration/modules/auth/test_login_mfa.py` proves both.
 
 ### M1.1 `permissions`
 
@@ -686,9 +697,10 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 | 37 idempotent responses with personal data | M1.4 |
 | 38 login holds a pooled connection during Argon2 | M1.3 |
 | 39 `display_name` cannot be cleared | M1.4 |
-| 40 placeholder roles, permissions, preferences, 2FA stubs | M1.1, M1.0, M1.4 |
+| 40 placeholder roles, permissions, preferences (the 2FA stubs went with M1.0) | M1.1, M1.4 |
 | 41 sqladmin export of the user list | M2.6 |
 | 42 non-ASCII email addresses | M2.4 |
+| 43 no cumulative cap on MFA code guesses | M1.3 |
 
 ## 11. Where the old roadmap went
 

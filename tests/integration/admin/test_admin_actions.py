@@ -56,11 +56,11 @@ def fail_audit_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _fail(*_args: object, **_kwargs: object) -> Never:
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr("app.modules.auth.service._shared.record_audit", _fail)
+    monkeypatch.setattr("app.modules.users.service._shared.record_audit", _fail)
 
 
 def audit_rows(db: Db, event: str) -> list[dict[str, Any]]:
-    """`auth.<event>` events: target user id, actor type and details.
+    """`users.<event>` events: target user id, actor type and details.
 
     Any: the values are the columns as the driver returns them.
     """
@@ -70,7 +70,7 @@ def audit_rows(db: Db, event: str) -> list[dict[str, Any]]:
             "SELECT s.user_id::text AS user_id, e.actor_type, e.details "
             "FROM audit_events e "
             "JOIN audit_subjects s ON s.pseudonym::text = e.target_ref "
-            "WHERE e.event_type = 'auth.' || :e ORDER BY e.id",
+            "WHERE e.event_type = 'users.' || :e ORDER BY e.id",
             e=event,
         )
     ]
@@ -105,7 +105,7 @@ class TestUserActions:
             db.scalar(
                 "SELECT DISTINCT p.ip_address FROM audit_event_pii p "
                 "JOIN audit_events e ON e.id = p.event_id "
-                "WHERE e.event_type = 'auth.account_locked'"
+                "WHERE e.event_type = 'users.account_locked'"
             )
             == "testclient"
         )

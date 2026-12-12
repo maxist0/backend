@@ -8,7 +8,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 
 from app.core import DbSession, Settings, SettingsDep, by_ip, hit
 from app.modules.auth.errors import InvalidRefreshTokenError
-from app.modules.auth.service import authenticate_user
+from app.modules.auth.service import MfaChallenge, authenticate_user
 from app.modules.users import User
 
 REFRESH_COOKIE = "refresh_token"
@@ -29,8 +29,10 @@ async def authenticate_form_user(
     request: Request,
     db: DbSession,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
-) -> User:
+) -> User | MfaChallenge:
     """Authenticate via the OAuth2 password form (`/auth/login`, Swagger).
+
+    Returns the user, or the MFA challenge if the account has MFA.
 
     Raises:
         RateLimitedError: More than 10 attempts in 15 minutes for this
@@ -43,12 +45,13 @@ async def authenticate_form_user(
         "10/15 minutes",
         key=f"{by_ip(request)}\0{form_data.username.lower()}",
     )
-    user = await authenticate_user(db, form_data.username, form_data.password, request)
-
-    # Stamp every subsequent log in this request with the authenticated user.
-    structlog.contextvars.bind_contextvars(user_id=str(user.id))
-
-    return user
+    result = await authenticate_user(
+        db, form_data.username, form_data.password, request
+    )
+    if isinstance(result, User):
+        # Stamp every subsequent log in this request with the signed-in user.
+        structlog.contextvars.bind_contextvars(user_id=str(result.id))
+    return result
 
 
 async def get_refresh_token_from_cookie(request: Request, settings: SettingsDep) -> str:

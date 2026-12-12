@@ -3,7 +3,8 @@
 Every route that creates something or has a side effect is marked. Never
 marked: routes whose response carries credentials (login, refresh: a token
 or `Set-Cookie` must never be stored or replayed), the logouts (idempotent by
-nature) and the 2FA stubs.
+nature) and the MFA routes (a secret, recovery codes or a session in the
+answer, or a code spent).
 """
 
 from fastapi.dependencies.models import Dependant
@@ -28,9 +29,12 @@ NEVER_MARKED = {
     ("POST", "/api/v1/auth/refresh"),
     ("POST", "/api/v1/auth/logout"),
     ("POST", "/api/v1/auth/logout-all"),
-    ("POST", "/api/v1/auth/2fa/enable"),
-    ("POST", "/api/v1/auth/2fa/disable"),
-    ("POST", "/api/v1/auth/2fa/verify"),
+    # Their answers carry a credential or a fresh cookie, or prove a factor.
+    ("POST", "/api/v1/auth/login/mfa"),
+    ("POST", "/api/v1/users/me/mfa/totp"),
+    ("POST", "/api/v1/users/me/mfa/totp/confirm"),
+    ("DELETE", "/api/v1/users/me/mfa/totp"),
+    ("POST", "/api/v1/users/me/mfa/recovery-codes"),
 }
 
 
@@ -54,7 +58,7 @@ def test_exactly_the_approved_routes_are_marked(
     assert {route for route, marked in routes.items() if marked} == MARKED
 
 
-def test_credential_logout_and_2fa_routes_are_never_marked(
+def test_credential_logout_and_mfa_routes_are_never_marked(
     settings_factory: SettingsFactory,
 ) -> None:
     routes = _routes(settings_factory)

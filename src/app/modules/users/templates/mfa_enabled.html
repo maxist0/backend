@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block title %}Two-step verification was turned on{% endblock %}
+
+{% block header %}Two-step verification was turned on{% endblock %}
+
+{% block content %}
+<p>Hi <strong>{{ username }}</strong>,</p>
+<p>Two-step verification with an authenticator app was turned on for your account. Signing in now needs your password and a code from the app. All other devices were signed out.</p>
+<p>Keep your recovery codes in a safe place: they let you sign in if you lose the app.</p>
+<p>If this wasn't you, someone knows your password and is signed in to your account. Reset your password and contact support.</p>
+<a class="btn" href="{{ frontend_url }}">Open {{ app_name }}</a>
+{% endblock %}

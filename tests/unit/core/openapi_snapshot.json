@@ -65,6 +65,7 @@
         "description": "Authenticated email change (requires current password).",
         "properties": {
           "current_password": {
+            "maxLength": 128,
             "title": "Current Password",
             "type": "string"
           },
@@ -87,6 +88,7 @@
         "description": "Authenticated password change (requires current password).",
         "properties": {
           "current_password": {
+            "maxLength": 128,
             "title": "Current Password",
             "type": "string"
           },
@@ -102,6 +104,22 @@
           "new_password"
         ],
         "title": "ChangePasswordRequest",
+        "type": "object"
+      },
+      "ConfirmTotpRequest": {
+        "additionalProperties": false,
+        "description": "Finish setting up the authenticator app with one of its codes.",
+        "properties": {
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "ConfirmTotpRequest",
         "type": "object"
       },
       "EmailVerifyRequest": {
@@ -172,6 +190,12 @@
             "title": "Expires In",
             "type": "integer"
           },
+          "mfa_required": {
+            "const": false,
+            "default": false,
+            "title": "Mfa Required",
+            "type": "boolean"
+          },
           "password_change_required": {
             "description": "An administrator forced a password change: until `PUT /users/me/password` succeeds, routes other than the profile, the password change, refresh and the logouts answer 403 `password_change_required`.",
             "title": "Password Change Required",
@@ -194,6 +218,194 @@
           "password_change_required"
         ],
         "title": "LoginResponse",
+        "type": "object"
+      },
+      "MfaChallengeResponse": {
+        "description": "The password matched; the sign-in waits for an MFA code.",
+        "properties": {
+          "challenge_token": {
+            "description": "Send it with a code to `POST /auth/login/mfa`.",
+            "title": "Challenge Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Seconds until the challenge ends.",
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "methods": {
+            "description": "The kinds of code the account can use for this sign-in.",
+            "items": {
+              "$ref": "#/components/schemas/MfaCodeMethod"
+            },
+            "title": "Methods",
+            "type": "array"
+          },
+          "mfa_required": {
+            "const": true,
+            "default": true,
+            "title": "Mfa Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "challenge_token",
+          "expires_in",
+          "methods"
+        ],
+        "title": "MfaChallengeResponse",
+        "type": "object"
+      },
+      "MfaCodeMethod": {
+        "description": "What proves an MFA step: a code of a set-up method or a recovery code.",
+        "enum": [
+          "totp",
+          "recovery_code"
+        ],
+        "title": "MfaCodeMethod",
+        "type": "string"
+      },
+      "MfaLoginRequest": {
+        "additionalProperties": false,
+        "description": "The MFA step of a sign-in: the challenge and one code.",
+        "properties": {
+          "challenge_token": {
+            "maxLength": 128,
+            "title": "Challenge Token",
+            "type": "string"
+          },
+          "code": {
+            "maxLength": 32,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          },
+          "method": {
+            "$ref": "#/components/schemas/MfaCodeMethod"
+          }
+        },
+        "required": [
+          "challenge_token",
+          "method",
+          "code"
+        ],
+        "title": "MfaLoginRequest",
+        "type": "object"
+      },
+      "MfaMethodResponse": {
+        "description": "A confirmed MFA method of the signed-in user.",
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "title": "Confirmed At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "method": {
+            "$ref": "#/components/schemas/MfaMethodType"
+          }
+        },
+        "required": [
+          "id",
+          "method",
+          "label",
+          "confirmed_at",
+          "last_used_at"
+        ],
+        "title": "MfaMethodResponse",
+        "type": "object"
+      },
+      "MfaMethodType": {
+        "description": "A kind of MFA method a user can set up; the column stores the values.\n\nOnly TOTP exists. A new method (SMS, email) adds a value here and a\nmigration that replaces the CHECK constraint; see\n`documentation/authentication.md#mfa`.",
+        "enum": [
+          "totp"
+        ],
+        "title": "MfaMethodType",
+        "type": "string"
+      },
+      "MfaOverviewResponse": {
+        "description": "The signed-in user's MFA methods and what can be added.",
+        "properties": {
+          "enrollable_methods": {
+            "description": "Methods this server can set up and the user has not set up yet.",
+            "items": {
+              "$ref": "#/components/schemas/MfaMethodType"
+            },
+            "title": "Enrollable Methods",
+            "type": "array"
+          },
+          "methods": {
+            "items": {
+              "$ref": "#/components/schemas/MfaMethodResponse"
+            },
+            "title": "Methods",
+            "type": "array"
+          },
+          "recovery_codes_remaining": {
+            "title": "Recovery Codes Remaining",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "methods",
+          "recovery_codes_remaining",
+          "enrollable_methods"
+        ],
+        "title": "MfaOverviewResponse",
+        "type": "object"
+      },
+      "MfaProofRequest": {
+        "additionalProperties": false,
+        "description": "The current password and an MFA code, to change the MFA setup.",
+        "properties": {
+          "code": {
+            "maxLength": 32,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          },
+          "current_password": {
+            "maxLength": 128,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "method": {
+            "$ref": "#/components/schemas/MfaCodeMethod"
+          }
+        },
+        "required": [
+          "current_password",
+          "method",
+          "code"
+        ],
+        "title": "MfaProofRequest",
         "type": "object"
       },
       "PasswordForgotRequest": {
@@ -330,6 +542,24 @@
         "title": "ReadinessResponse",
         "type": "object"
       },
+      "RecoveryCodesResponse": {
+        "description": "New recovery codes; shown only in this answer.",
+        "properties": {
+          "recovery_codes": {
+            "description": "Single-use codes for signing in without the MFA method. Every earlier code stops working. Empty if the account kept its codes.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Recovery Codes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "recovery_codes"
+        ],
+        "title": "RecoveryCodesResponse",
+        "type": "object"
+      },
       "RegisterRequest": {
         "additionalProperties": false,
         "description": "User registration request.",
@@ -416,6 +646,35 @@
         "title": "RootResponse",
         "type": "object"
       },
+      "StartTotpRequest": {
+        "additionalProperties": false,
+        "description": "Start setting up an authenticator app (requires the current password).",
+        "properties": {
+          "current_password": {
+            "maxLength": 128,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          }
+        },
+        "required": [
+          "current_password"
+        ],
+        "title": "StartTotpRequest",
+        "type": "object"
+      },
       "TokenResponse": {
         "description": "A new access token (RFC 6749 section 5.1).",
         "properties": {
@@ -440,6 +699,33 @@
           "expires_in"
         ],
         "title": "TokenResponse",
+        "type": "object"
+      },
+      "TotpEnrollmentResponse": {
+        "description": "The secret to add to an authenticator app, as text and as a QR-code URI.",
+        "properties": {
+          "method_id": {
+            "format": "uuid",
+            "title": "Method Id",
+            "type": "string"
+          },
+          "otpauth_uri": {
+            "description": "`otpauth://totp/...` URI; render it as a QR code.",
+            "title": "Otpauth Uri",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Base32 secret for manual entry.",
+            "title": "Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method_id",
+          "secret",
+          "otpauth_uri"
+        ],
+        "title": "TotpEnrollmentResponse",
         "type": "object"
       },
       "UpdateProfileRequest": {
@@ -607,81 +893,6 @@
           }
         },
         "summary": "API entry points"
-      }
-    },
-    "/api/v1/auth/2fa/disable": {
-      "post": {
-        "description": "Not implemented yet; always answers 501.",
-        "operationId": "disable_2fa_api_v1_auth_2fa_disable_post",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "501": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            },
-            "description": "Not Implemented: `not_implemented`"
-          }
-        },
-        "summary": "Disable two-factor authentication (not implemented)",
-        "tags": [
-          "authentication"
-        ]
-      }
-    },
-    "/api/v1/auth/2fa/enable": {
-      "post": {
-        "description": "Not implemented yet; always answers 501.",
-        "operationId": "enable_2fa_api_v1_auth_2fa_enable_post",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "501": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            },
-            "description": "Not Implemented: `not_implemented`"
-          }
-        },
-        "summary": "Enable two-factor authentication (not implemented)",
-        "tags": [
-          "authentication"
-        ]
-      }
-    },
-    "/api/v1/auth/2fa/verify": {
-      "post": {
-        "description": "Not implemented yet; always answers 501.",
-        "operationId": "verify_2fa_api_v1_auth_2fa_verify_post",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "501": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            },
-            "description": "Not Implemented: `not_implemented`"
-          }
-        },
-        "summary": "Verify a two-factor code (not implemented)",
-        "tags": [
-          "authentication"
-        ]
       }
     },
     "/api/v1/auth/email/verify": {
@@ -853,7 +1064,7 @@
     },
     "/api/v1/auth/login": {
       "post": {
-        "description": "Sign in with the OAuth2 password form (`username`, `password`).\n\nReturns an access token and the user. The refresh token is set as an\nhttpOnly cookie for the auth routes. A wrong password, an unknown user and\na locked or deactivated account all get the same 401. With\n`password_change_required` the session is restricted until the password\nis changed (`PUT /users/me/password`).\n\nAt most 20 attempts per minute from one client address (an IPv6 client\nper /64, and 100 per minute per /48), and 10 per 15 minutes for one\nusername from one address, whether the account exists or not; more get\n429 with `Retry-After`.",
+        "description": "Sign in with the OAuth2 password form (`username`, `password`).\n\nReturns an access token and the user. The refresh token is set as an\nhttpOnly cookie for the auth routes. A wrong password, an unknown user and\na locked or deactivated account all get the same 401. With\n`password_change_required` the session is restricted until the password\nis changed (`PUT /users/me/password`).\n\nAn account with MFA gets `mfa_required: true`, a `challenge_token` and\nthe usable `methods` instead, and no cookie; the sign-in finishes at\n`POST /auth/login/mfa` within `expires_in` seconds.\n\nAt most 20 attempts per minute from one client address (an IPv6 client\nper /64, and 100 per minute per /48), and 10 per 15 minutes for one\nusername from one address, whether the account exists or not; more get\n429 with `Retry-After`.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -870,7 +1081,22 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LoginResponse"
+                  "discriminator": {
+                    "mapping": {
+                      "false": "#/components/schemas/LoginResponse",
+                      "true": "#/components/schemas/MfaChallengeResponse"
+                    },
+                    "propertyName": "mfa_required"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/LoginResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MfaChallengeResponse"
+                    }
+                  ],
+                  "title": "Response Login Api V1 Auth Login Post"
                 }
               }
             },
@@ -918,6 +1144,78 @@
           }
         },
         "summary": "Sign in",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/login/mfa": {
+      "post": {
+        "description": "Finish a sign-in with the `challenge_token` of `POST /auth/login` and a code.\n\n`method` is `totp` for a code of the authenticator app or\n`recovery_code` for one of the recovery codes; each code works once.\nReturns what a sign-in without MFA returns, and sets the refresh\ncookie. A wrong code gets 401 `invalid_mfa_code` and counts\nlike a wrong password towards the account lock. 401\n`login_challenge_invalid` means the sign-in must start again: the\nchallenge expired, was used, had 5 codes already, or the account was\nlocked, deactivated or its password changed. At most 20 attempts per\nminute from one client address; more get 429 with `Retry-After`.",
+        "operationId": "login_mfa_api_v1_auth_login_mfa_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `login_challenge_invalid`, `invalid_mfa_code`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `cross_site_request`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "summary": "Finish signing in with an MFA code",
         "tags": [
           "authentication"
         ]
@@ -1534,6 +1832,412 @@
           }
         ],
         "summary": "Change the email address",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/v1/users/me/mfa": {
+      "get": {
+        "description": "List the signed-in user's MFA methods.\n\nAlso says how many recovery codes are unused and which methods can\nstill be set up (`enrollable_methods`).",
+        "operationId": "get_my_mfa_api_v1_users_me_mfa_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaOverviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Show the MFA setup",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/v1/users/me/mfa/recovery-codes": {
+      "post": {
+        "description": "Replace the recovery codes; requires the current password and a code.\n\nEvery earlier recovery code stops working; the new ones are shown only\nin this answer. 400 `mfa_not_enabled` without an MFA method. A wrong\ncode counts like a wrong password towards the account lock. At most 5\nattempts per 15 minutes per user; more get 429 with `Retry-After`.",
+        "operationId": "regenerate_my_recovery_codes_api_v1_users_me_mfa_recovery_codes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `wrong_password`, `mfa_not_enabled`, `wrong_mfa_code`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Create new recovery codes",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/v1/users/me/mfa/totp": {
+      "delete": {
+        "description": "Remove the authenticator app; requires the current password and a code.\n\nThe code is one of an MFA method or a recovery code. Removing the last\nMFA method deletes the recovery codes too. A wrong code gets 400\n`wrong_mfa_code` and counts like a wrong password towards the account\nlock; 404 `mfa_method_not_found` without an authenticator app. At most 5\nattempts per 15 minutes per user; more get 429 with `Retry-After`.",
+        "operationId": "remove_my_totp_api_v1_users_me_mfa_totp_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `wrong_password`, `wrong_mfa_code`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `mfa_method_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Remove the authenticator app",
+        "tags": [
+          "users"
+        ]
+      },
+      "post": {
+        "description": "Create a TOTP secret for an authenticator app; requires the current password.\n\nShow `otpauth_uri` as a QR code (and `secret` for manual entry), then\nsend one code of the app to `POST /users/me/mfa/totp/confirm`. Until\nthen the account signs in without it; a new request replaces an\nunconfirmed secret, and one left unconfirmed is deleted after a day.\n409 `mfa_method_exists` if an authenticator app is set up already. At\nmost 5 attempts per 15 minutes per user; more get 429 with `Retry-After`.",
+        "operationId": "start_my_totp_api_v1_users_me_mfa_totp_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartTotpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrollmentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `wrong_password`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `mfa_method_exists`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Start setting up an authenticator app",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/v1/users/me/mfa/totp/confirm": {
+      "post": {
+        "description": "Turn on the authenticator app with one of its current codes.\n\nFrom now on signing in needs a code. Every other session of the user is\nsigned out; the calling session stays. The answer holds the recovery\ncodes, shown only once (empty if the account kept unused codes). 400\n`wrong_mfa_code` for a wrong code, `no_pending_mfa_method` without a\nsetup. At most 10 attempts per 15 minutes per user; more get 429 with\n`Retry-After`.",
+        "operationId": "confirm_my_totp_api_v1_users_me_mfa_totp_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmTotpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `no_pending_mfa_method`, `wrong_mfa_code`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Finish setting up the authenticator app",
         "tags": [
           "users"
         ]

@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-from tests.helpers import BACKEND_DIR, SettingsFactory
+from tests.helpers import BACKEND_DIR, STRONG_TOTP_ENCRYPTION_KEY, SettingsFactory
 
 STRONG = {
     "JWT_SECRET_KEY": "k" * 48,
@@ -26,19 +26,22 @@ STRONG = {
     "CORS_ORIGINS": ["https://app.example.com"],
     "JWT_ISSUER": "https://api.example.com",
     "JWT_AUDIENCE": "https://api.example.com",
+    "TOTP_ENCRYPTION_KEY": STRONG_TOTP_ENCRYPTION_KEY,
 }
 DEFAULTS = {
     "JWT_SECRET_KEY": "your-super-secret-jwt-key-change-in-production",
     "ADMIN_PASSWORD": "admin",
     "ADMIN_SECRET_KEY": "admin-secret-key-change-in-production",
     "DB_APP_PASSWORD": "app_rw",
+    "TOTP_ENCRYPTION_KEY": "ZGV2LW9ubHktdG90cC1rZXktMzItYnl0ZXMtbG9uZyE=",
 }
 
 
 class TestStartupGuard:
     @pytest.mark.parametrize("env", ["prod", "stage", "test"])
     @pytest.mark.parametrize(
-        "unset", ["JWT_SECRET_KEY", "ADMIN_PASSWORD", "ADMIN_SECRET_KEY"]
+        "unset",
+        ["JWT_SECRET_KEY", "ADMIN_PASSWORD", "ADMIN_SECRET_KEY", "TOTP_ENCRYPTION_KEY"],
     )
     def test_default_secret_outside_dev_refuses_to_start(
         self, settings_factory: SettingsFactory, env: str, unset: str
@@ -68,6 +71,7 @@ class TestStartupGuard:
             CORS_ORIGINS=STRONG["CORS_ORIGINS"],
             JWT_ISSUER=STRONG["JWT_ISSUER"],
             JWT_AUDIENCE=STRONG["JWT_AUDIENCE"],
+            TOTP_ENCRYPTION_KEY=STRONG["TOTP_ENCRYPTION_KEY"],
             ADMIN_ENABLED=admin_enabled,
         )
 
@@ -82,7 +86,13 @@ class TestStartupGuard:
 
     @pytest.mark.parametrize(
         "unset",
-        ["JWT_SECRET_KEY", "ADMIN_PASSWORD", "ADMIN_SECRET_KEY", "DB_APP_PASSWORD"],
+        [
+            "JWT_SECRET_KEY",
+            "ADMIN_PASSWORD",
+            "ADMIN_SECRET_KEY",
+            "DB_APP_PASSWORD",
+            "TOTP_ENCRYPTION_KEY",
+        ],
     )
     def test_explicitly_passing_the_default_value_is_also_refused(
         self, settings_factory: SettingsFactory, unset: str

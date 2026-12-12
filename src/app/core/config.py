@@ -3,6 +3,7 @@
 Sources, `ENVIRONMENT` and the startup guard: documentation/environment.md.
 """
 
+import base64
 import ipaddress
 import os
 import re
@@ -40,6 +41,11 @@ _MIN_JWT_SECRET_LENGTH = 32
 # The admin password guards every account; ADMIN_SECRET_KEY signs the admin
 # session (HMAC), so it gets the same floor as the JWT key.
 _MIN_ADMIN_SECRET_LENGTH = 32
+# Public dev default of TOTP_ENCRYPTION_KEY (base64 of 32 bytes), refused by
+# the guard. A key change makes every stored TOTP secret unreadable.
+_DEFAULT_TOTP_ENCRYPTION_KEY = "ZGV2LW9ubHktdG90cC1rZXktMzItYnl0ZXMtbG9uZyE="
+# AES-256-GCM key length in bytes.
+_TOTP_KEY_BYTES = 32
 
 # [project].name in pyproject.toml; [project].version is the only version source.
 _DISTRIBUTION_NAME = "api"
@@ -310,6 +316,16 @@ class Settings(DatabaseSettings):
     LOGIN_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=100)
     LOGIN_LOCKOUT_SECONDS: int = Field(default=900, ge=1, le=86_400)
 
+    # MFA. The TOTP secrets are stored encrypted with AES-256-GCM
+    # under this key (base64 of 32 bytes, `openssl rand -base64 32`).
+    TOTP_ENCRYPTION_KEY: SecretStr = SecretStr(_DEFAULT_TOTP_ENCRYPTION_KEY)
+    # Issuer shown in the authenticator app; APP_NAME when unset.
+    TOTP_ISSUER: str | None = Field(default=None, min_length=1, max_length=64)
+    # A login whose password matched waits this long for its MFA code,
+    # with at most this many codes, before the client must sign in again.
+    LOGIN_CHALLENGE_TTL_SECONDS: int = Field(default=300, ge=30, le=900)
+    LOGIN_CHALLENGE_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=10)
+
     # Rate limits of the routes (policies are in code next to the routes).
     # Off only for diagnosis: the limits are the main control against
     # credential guessing and mail flooding.
@@ -433,6 +449,26 @@ class Settings(DatabaseSettings):
                 ) from None
         return value
 
+    @field_validator("TOTP_ENCRYPTION_KEY")
+    @classmethod
+    def _require_aes_256_key(cls, value: SecretStr) -> SecretStr:
+        """Accept only the base64 encoding of exactly 32 bytes."""
+        try:
+            key = base64.b64decode(value.get_secret_value(), validate=True)
+        except ValueError:  # binascii.Error, a subclass
+            key = b""
+        if len(key) != _TOTP_KEY_BYTES:
+            raise ValueError(
+                "TOTP_ENCRYPTION_KEY must be the base64 encoding of 32 bytes "
+                "(openssl rand -base64 32)."
+            )
+        return value
+
+    @property
+    def totp_encryption_key(self) -> bytes:
+        """The decoded AES-256 key of the TOTP secrets."""
+        return base64.b64decode(self.TOTP_ENCRYPTION_KEY.get_secret_value())
+
     @field_validator("CORS_ORIGINS")
     @classmethod
     def _require_explicit_origins(cls, origins: list[str]) -> list[str]:
@@ -490,6 +526,11 @@ class Settings(DatabaseSettings):
                 ),
                 ("JWT_ISSUER", self.JWT_ISSUER, _DEFAULT_JWT_ISSUER),
                 ("JWT_AUDIENCE", self.JWT_AUDIENCE, _DEFAULT_JWT_AUDIENCE),
+                (
+                    "TOTP_ENCRYPTION_KEY",
+                    self.TOTP_ENCRYPTION_KEY.get_secret_value(),
+                    _DEFAULT_TOTP_ENCRYPTION_KEY,
+                ),
             )
             if value == default
         )

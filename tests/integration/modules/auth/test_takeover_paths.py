@@ -201,7 +201,7 @@ class TestLogoutWithRotatedToken:
         assert db.scalar("SELECT count(*) FROM sessions WHERE NOT is_revoked") == 0
         assert successor
         assert refresh_with(client, successor.refresh)[0].status_code == 401
-        assert audit_count(db, "session_revoked", "alice") == 1
+        assert audit_count(db, "auth.session_revoked", "alice") == 1
 
     def test_second_logout_is_idempotent_and_keeps_the_reason(
         self, client: TestClient, db: Db, alice: Tokens
@@ -245,13 +245,15 @@ class TestPasswordConfirmationLockout:
         assert row["is_locked"] is True
         assert row["locked_until"] is not None, "a timed lock, as after failed logins"
         assert row["failed_login_attempts"] == MAXIMUM_LOGIN_ATTEMPTS
-        assert audit_count(db, "account_locked", "alice") == 1
-        assert audit_count(db, "login_failed", "alice") == MAXIMUM_LOGIN_ATTEMPTS - 1
+        assert audit_count(db, "users.account_locked", "alice") == 1
+        assert (
+            audit_count(db, "users.login_failed", "alice") == MAXIMUM_LOGIN_ATTEMPTS - 1
+        )
 
         # Locked: the correct password is refused too, here and at login.
         assert confirm(client, alice.access, PASSWORD).status_code == 400
         assert {"context": "password_confirmation", "reason": "account_locked"} in [
-            e["details"] for e in audit_events(db, "login_failed", "alice")
+            e["details"] for e in audit_events(db, "users.login_failed", "alice")
         ]
         assert login(client, username="alice").status_code == 401
         # Like a login lockout, the timed lock does not end the sessions.

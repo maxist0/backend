@@ -10,7 +10,7 @@ import pytest
 import app.core.logging as app_logging
 from app.core.config import get_settings
 from app.core.logging import get_logger, setup_logging
-from tests.helpers import SettingsFactory
+from tests.helpers import STRONG_TOTP_ENCRYPTION_KEY, SettingsFactory
 
 
 @pytest.fixture
@@ -76,6 +76,7 @@ class TestRenderer:
                 CORS_ORIGINS=["https://app.example.com"],
                 JWT_ISSUER="https://api.example.com",
                 JWT_AUDIENCE="https://api.example.com",
+                TOTP_ENCRYPTION_KEY=STRONG_TOTP_ENCRYPTION_KEY,
                 ADMIN_ENABLED=False,
             )
         )

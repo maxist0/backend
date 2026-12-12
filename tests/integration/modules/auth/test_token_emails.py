@@ -31,9 +31,9 @@ from app.core.tasks import (
     build_retry_middleware,
     build_retry_source,
 )
-from app.modules.auth import crud, service
-from app.modules.auth.models import EmailToken
 from app.modules.auth.tasks import send_token_email_task
+from app.modules.users import crud, service
+from app.modules.users.models import EmailToken
 from tests.helpers import (
     PASSWORD,
     PII_EMAIL,
@@ -101,7 +101,7 @@ class TestRedisHoldsNothingPersonal:
         [(_entry_id, fields)] = entries
         assert fields is not None
         message = json.loads(fields[b"data"])
-        assert message["task_name"] == "email.send_token_email"
+        assert message["task_name"] == "auth.send_token_email"
         # The relay passes the outbox payload as keyword arguments.
         assert message["args"] == []
         assert message["kwargs"] == {"token_id": token_id}
@@ -117,7 +117,7 @@ class TestRedisHoldsNothingPersonal:
 
         mailer = _TimingOutMailer()
         monkeypatch.setattr("app.core.mail.get_mailer", lambda: mailer)
-        monkeypatch.setattr("app.modules.auth.tasks.get_mailer", lambda: mailer)
+        monkeypatch.setattr("app.modules.users.service.mail.get_mailer", lambda: mailer)
 
         async def _worker_takes_the_entry() -> None:
             settings = get_settings()
@@ -145,7 +145,7 @@ class TestRedisHoldsNothingPersonal:
             assert raw_schedule is not None
             schedule = json.loads(raw_schedule)
             assert r.xlen(TASK_STREAM) == 0
-        assert schedule["task_name"] == "email.send_token_email"
+        assert schedule["task_name"] == "auth.send_token_email"
         assert schedule["args"] == []
         assert schedule["kwargs"] == {"token_id": token_id}
         # The retry carries the same outbox message id: the inbox records a
@@ -505,8 +505,8 @@ class TestBrokerOutage:
 
         assert unpublished_topics(db) == [
             "auth.email_token_issued",
-            "auth.email_token_issued",
-            "auth.email_change_requested",
+            "users.email_token_issued",
+            "users.email_change_requested",
         ]
         repair()
         call_in_app(client, lambda: relay_now(app_of(client)))
@@ -545,7 +545,7 @@ class TestForgotPasswordForBlockedAccounts:
         assert r.content == b""
         assert captured_emails == []
         assert _open_tokens(db, "alice", "reset_password") == []
-        [event] = audit_events(db, "password_reset_requested", "alice")
+        [event] = audit_events(db, "auth.password_reset_requested", "alice")
         assert (event["actor_type"], event["details"]) == (
             "anonymous",
             {"email_sent": False, "reason": detail},

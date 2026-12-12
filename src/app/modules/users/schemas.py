@@ -1,9 +1,57 @@
 """Request and response schemas of the users module."""
 
+import re
+import uuid
 from datetime import datetime
-from typing import Any
+from enum import StrEnum
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    EmailStr,
+    Field,
+)
+
+from app.modules.users.models import MfaMethodType
+
+# Matched with `fullmatch`: `$` in `match` would accept a trailing newline.
+_USERNAME_RE = re.compile(r"[a-zA-Z0-9_-]+")
+
+
+def is_username(value: str) -> bool:
+    """Tell whether `value` is a well-formed username (ASCII only).
+
+    A login name is looked up only when this holds: `lower()` in the
+    database folds some non-ASCII letters onto ASCII ones.
+    """
+    return _USERNAME_RE.fullmatch(value) is not None
+
+
+def _reject_whitespace_and_control_chars(value: object) -> object:
+    """Reject instead of silently stripping, e.g. a trailing newline.
+
+    `EmailStr` strips surrounding whitespace and accepts the
+    `"Name <addr>"` form; an address field must contain only the address.
+    """
+    if isinstance(value, str) and any(
+        ch.isspace() or not ch.isprintable() for ch in value
+    ):
+        raise ValueError("Email must not contain whitespace or control characters")
+    return value
+
+
+# RFC 5321-valid address (email-validator via pydantic[email]), stored lower case.
+NormalizedEmail = Annotated[
+    EmailStr,
+    BeforeValidator(_reject_whitespace_and_control_chars),
+    AfterValidator(str.lower),
+    Field(max_length=255),
+]
+CurrentPassword = Annotated[str, Field(max_length=128)]
+NewPassword = Annotated[str, Field(min_length=8, max_length=128)]
 
 
 class UpdateProfileRequest(BaseModel):
@@ -38,3 +86,101 @@ class UserResponse(BaseModel):
     # Placeholder until user preferences exist. Any keeps the published schema
     # an open object (`additionalProperties: true`).
     preferences: dict[str, Any] | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    """Authenticated password change (requires current password)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: CurrentPassword
+    new_password: NewPassword
+
+
+class ChangeEmailRequest(BaseModel):
+    """Authenticated email change (requires current password)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: CurrentPassword
+    new_email: NormalizedEmail
+
+
+class MfaCodeMethod(StrEnum):
+    """What proves an MFA step: a code of a set-up method or a recovery code."""
+
+    TOTP = "totp"
+    RECOVERY_CODE = "recovery_code"
+
+
+# A current TOTP code or a recovery code (`xxxx-xxxx-xxxx-xxxx`, any case,
+# with or without the hyphens).
+MfaCode = Annotated[str, Field(min_length=6, max_length=32)]
+
+
+class StartTotpRequest(BaseModel):
+    """Start setting up an authenticator app (requires the current password)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: CurrentPassword
+    label: str | None = Field(None, min_length=1, max_length=64)
+
+
+class TotpEnrollmentResponse(BaseModel):
+    """The secret to add to an authenticator app, as text and as a QR-code URI."""
+
+    method_id: uuid.UUID
+    secret: str = Field(description="Base32 secret for manual entry.")
+    otpauth_uri: str = Field(
+        description="`otpauth://totp/...` URI; render it as a QR code."
+    )
+
+
+class ConfirmTotpRequest(BaseModel):
+    """Finish setting up the authenticator app with one of its codes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(..., pattern=r"^[0-9]{6}$")
+
+
+class MfaProofRequest(BaseModel):
+    """The current password and an MFA code, to change the MFA setup."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: CurrentPassword
+    method: MfaCodeMethod
+    code: MfaCode
+
+
+class RecoveryCodesResponse(BaseModel):
+    """New recovery codes; shown only in this answer."""
+
+    recovery_codes: list[str] = Field(
+        description=(
+            "Single-use codes for signing in without the MFA method. Every "
+            "earlier code stops working. Empty if the account kept its codes."
+        )
+    )
+
+
+class MfaMethodResponse(BaseModel):
+    """A confirmed MFA method of the signed-in user."""
+
+    id: uuid.UUID
+    method: MfaMethodType
+    label: str | None
+    confirmed_at: datetime
+    last_used_at: datetime | None
+
+
+class MfaOverviewResponse(BaseModel):
+    """The signed-in user's MFA methods and what can be added."""
+
+    methods: list[MfaMethodResponse]
+    recovery_codes_remaining: int
+    enrollable_methods: list[MfaMethodType] = Field(
+        description="Methods this server can set up and the user has not set up yet."
+    )

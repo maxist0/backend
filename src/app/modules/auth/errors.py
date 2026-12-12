@@ -1,6 +1,6 @@
 """Error codes of the auth module."""
 
-from app.core import AppError, BadRequest, Conflict, Unauthorized
+from app.core import BadRequest, Conflict, Unauthorized
 
 
 class UserExistsError(Conflict):
@@ -8,13 +8,6 @@ class UserExistsError(Conflict):
 
     code = "user_exists"
     detail = "The username or email address is already registered."
-
-
-class InvalidCredentialsError(Unauthorized):
-    """Login refused: unknown user, wrong password, locked or inactive account."""
-
-    code = "invalid_credentials"
-    detail = "Invalid username or password"
 
 
 class InvalidRefreshTokenError(Unauthorized):
@@ -56,34 +49,6 @@ class TokenUsedError(BadRequest):
     detail = "The token has already been used"
 
 
-class WrongPasswordError(BadRequest):
-    """The current password given to confirm a change is wrong."""
-
-    code = "wrong_password"
-    detail = "Current password is incorrect"
-
-
-class PasswordUnchangedError(BadRequest):
-    """The new password is the current one; refused on every change and reset."""
-
-    code = "password_unchanged"
-    detail = "The new password must differ from the current one"
-
-
-class EmailTakenError(Conflict):
-    """The new email address belongs to another account."""
-
-    code = "email_taken"
-    detail = "Email already in use"
-
-
-class EmailUnchangedError(BadRequest):
-    """The new email address is the current one."""
-
-    code = "email_unchanged"
-    detail = "The new email address is the current address"
-
-
 class EmailAlreadyVerifiedError(BadRequest):
     """A verification email was requested for a verified address."""
 
@@ -91,9 +56,19 @@ class EmailAlreadyVerifiedError(BadRequest):
     detail = "Email is already verified"
 
 
-class TwoFactorNotImplementedError(AppError):
-    """Two-factor authentication is not available yet."""
+class LoginChallengeInvalidError(Unauthorized):
+    """The login challenge is unknown, used, expired or out of attempts.
 
-    status = 501
-    code = "not_implemented"
-    detail = "Two-factor authentication is not yet implemented"
+    Also when the account was locked, deactivated or its password changed
+    since the password step; the client signs in again.
+    """
+
+    code = "login_challenge_invalid"
+    detail = "The sign-in has expired; sign in again"
+
+
+class InvalidMfaCodeError(Unauthorized):
+    """The code given at the MFA step of the login is wrong or used."""
+
+    code = "invalid_mfa_code"
+    detail = "Invalid verification code"

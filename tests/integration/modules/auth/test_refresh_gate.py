@@ -57,7 +57,7 @@ class TestRefreshGate:
         refresh_with(client, t0.refresh)
         refresh_with(client, t0.refresh)
 
-        [event] = audit_events(db, "session_revoked", "alice")
+        [event] = audit_events(db, "auth.session_revoked", "alice")
         assert event["actor_type"] == "system"
         assert event["details"]["reason"] == "reuse_detected"
         assert event["details"]["revoked_sessions"] >= 1

@@ -49,9 +49,9 @@ The annotated file tree is in [README → Project layout](README.md#project-layo
 
 ## Core vs modules
 
-- `src/app/core/` is the infrastructure. `src/app/modules/` holds the modules. Three modules are built in: `users` (the `User` entity, profile, later settings), `auth` (how a user proves identity: credentials, sessions, tokens) and `audit` (the admin views of the audit trail). The audit trail itself is core: every module writes to it with `record_audit` ([documentation/audit.md](documentation/audit.md)). See [ADR 0008](documentation/adr/0008-module-layout-and-users-auth-split.md).
+- `src/app/core/` is the infrastructure. `src/app/modules/` holds the modules. Three modules are built in: `users` (the account and everything the signed-in user manages under `/users/me`: profile, password, email, MFA, and the account's data: credentials, sessions, email tokens, MFA methods), `auth` (the sign-in flows under `/auth`: register, login with its MFA step, refresh, logout, password reset, email verification) and `audit` (the admin views of the audit trail). The audit trail itself is core: every module writes to it with `record_audit` ([documentation/audit.md](documentation/audit.md)). See [ADR 0008](documentation/adr/0008-module-layout-and-users-auth-split.md) and [ADR 0032](documentation/adr/0032-code-follows-the-url-split.md).
 - **Imports point one way: `core ← users ← auth ← app modules`.** The core never imports from `app.modules`; `users` never imports `auth`; a module never imports a module that depends on it. Modules import infrastructure from `app.core`, and `CurrentUser`, `OptionalUser`, `User` from `app.modules.users`.
-- **URLs follow the resource, code follows the responsibility.** Endpoints for the signed-in user live under `/users/me/...`; flows for signed-out users live under `/auth/...`. `PUT /users/me/password` and `PUT /users/me/email` need credentials and verification, so the `auth` module serves them (OpenAPI tag `users`).
+- **The code follows the URL.** Everything the signed-in user manages lives under `/users/me/...` and in the module `users`; the sign-in flows live under `/auth/...` and in the module `auth`. The account's data and its building blocks (password check and lockout, session revocation, email tokens, MFA checks, the mails) are in `users`, so `auth` imports `users` and never the other way round ([ADR 0032](documentation/adr/0032-code-follows-the-url-split.md)).
 - `app.core` is a facade. Modules import only from `app.core`, never from its submodules; `tests/unit/core/test_import_direction.py` enforces it. Importing `app.core` reads no settings and opens no connection.
 - Inside the core it is the other way round: a core file imports the submodule it needs (`from app.core.config import Settings`), never the `app.core` facade, and a file in a core package (`idempotency/`) imports its siblings, never its own package `__init__`. The same test enforces it.
 - An app built on this boilerplate adds modules. If a task seems to need a core edit, stop and ask: either the core has a gap (a core change with an ADR) or the code belongs in a module.
@@ -63,7 +63,7 @@ Every module uses the same file names, and only these. A module creates the file
 ```
 src/app/modules/<name>/
   __init__.py       module = Module(...) and the module's public exports
-  router.py         HTTP routes: thin, typed, one service call each
+  router/           HTTP routes: thin, typed, one service call each; always a package (below)
   schemas.py        Pydantic request/response models
   service.py        business logic; owns the transaction
   crud.py           database queries; no business rules, never commits
@@ -75,10 +75,14 @@ src/app/modules/<name>/
   templates/        email templates (never named `base.html`; that is the core layout)
 ```
 
-`service.py` and `crud.py` may each become a package of the same name when the file grows past about 500 lines ([ADR 0018](documentation/adr/0018-service-and-crud-packages.md)); `auth` does this:
+`router` is always a package, one file per route, named after the route ([ADR 0032](documentation/adr/0032-code-follows-the-url-split.md)). `service.py`, `crud.py` and `schemas.py` may each become a package of the same name when the file grows past about 500 lines ([ADR 0018](documentation/adr/0018-service-and-crud-packages.md)); `users` and `auth` do this for `service` and `crud`:
 
 ```
 src/app/modules/<name>/
+  router/
+    __init__.py     router = APIRouter(prefix=..., tags=...) and include_router(...) of each file; no routes
+    _shared.py      helpers used by several route files (cookies, response builders); imports no sibling
+    me.py           one file per route or one route's steps (`login.py` holds `/login` and `/login/mfa`)
   service/
     __init__.py     re-exports the public names and lists them in `__all__`; no logic
     _shared.py      helpers used by several flows; imports no sibling
@@ -88,10 +92,10 @@ src/app/modules/<name>/
     sessions.py     one file per table or topic (`email_tokens.py`, `audit.py`, ...)
 ```
 
-- Split the service by use case and crud by table. Keep a module either a file or a package, never both, and keep the package flat (no subfolders).
+- Split the router by route, the service by use case and crud by table. Keep a layer either a file or a package, never both, and keep the package flat (no subfolders).
 - Callers outside the package keep `from app.modules.<name> import service` and call `service.<name>(...)`; a service file calls crud as `crud.<name>(...)` through the package.
 - A file inside the package imports from its sibling files (`from app.modules.<name>.service._shared import audit`), never from its own package `__init__`. Helpers used by several files drop the leading underscore; helpers used by one file keep it.
-- A test that monkeypatches a name patches the file that uses it (`app.modules.auth.service.login.verify_password`); patching the package only reaches callers outside it.
+- A test that monkeypatches a name patches the file that uses it (`app.modules.users.service.credentials.verify_password`); patching the package only reaches callers outside it.
 - `tests/unit/core/test_module_layout.py` and `tests/unit/core/test_import_direction.py` enforce these rules.
 
 ## Adding a module
@@ -113,7 +117,7 @@ Step by step with a complete example: [documentation/modules.md](documentation/m
 - Dependencies use `Annotated`: `db: DbSession`, `user: CurrentUser`. Never instantiate `AsyncSession` yourself. Use `Depends(..., scope="function")` only when cleanup must happen before the response is sent.
 - Lifespan is the only startup/shutdown mechanism. No `on_event`, no work at import time.
 - No shared base classes for crud/service; keep modules explicit and standalone.
-- User hooks for modules are the `CurrentUser`/`OptionalUser` aliases only (plus the route helpers `by_user` and `Idempotent`). `CurrentUser` answers 403 `password_change_required` while a forced password change is pending, so a route with it lists `PasswordChangeRequiredError` (from `app.modules.users`) in its `responses`; `OptionalUser` treats such an account as anonymous. `CurrentUserAllowPasswordChange` and `IdempotentAllowPasswordChange` are for the built-in password and profile routes only ([ADR 0016](documentation/adr/0016-forced-password-change-as-restricted-session.md)). A module declares its permissions, flags and runtime settings in its `Module`. Flags and runtime settings work now: read them with `flag_enabled(name, user_id=..., org_id=...)` and `runtime_setting(name, type)` from `app.core` at the point of decision, never at import ([documentation/runtime-config.md](documentation/runtime-config.md)). Permissions take effect with Roadmap M1.1. Do not build a role, flag or settings mechanism of your own in a module, and write no kill-switch check: the core puts one on the module's routes and tasks. The 2FA stubs stay.
+- User hooks for modules are the `CurrentUser`/`OptionalUser` aliases only (plus the route helpers `by_user` and `Idempotent`). `CurrentUser` answers 403 `password_change_required` while a forced password change is pending, so a route with it lists `PasswordChangeRequiredError` (from `app.modules.users`) in its `responses`; `OptionalUser` treats such an account as anonymous. `CurrentUserAllowPasswordChange` and `IdempotentAllowPasswordChange` are for the built-in password and profile routes only ([ADR 0016](documentation/adr/0016-forced-password-change-as-restricted-session.md)). A module declares its permissions, flags and runtime settings in its `Module`. Flags and runtime settings work now: read them with `flag_enabled(name, user_id=..., org_id=...)` and `runtime_setting(name, type)` from `app.core` at the point of decision, never at import ([documentation/runtime-config.md](documentation/runtime-config.md)). Permissions take effect with Roadmap M1.1. Do not build a role, flag or settings mechanism of your own in a module, and write no kill-switch check: the core puts one on the module's routes and tasks. MFA belongs to `users` (setup) and `auth` (login step) ([authentication.md](documentation/authentication.md#mfa)); a module that needs proof of it reads the `amr` claim (`TokenData.amr`), never its own check.
 
 ## Errors and responses
 
@@ -140,7 +144,7 @@ Step by step with a complete example: [documentation/modules.md](documentation/m
 
 House style, enforced by ruff (rule sets `D` with the google convention, and `ERA`).
 
-- English throughout. Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with single backticks. An example is `token_link` in `src/app/modules/auth/tasks.py`.
+- English throughout. Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with single backticks. An example is `token_link` in `src/app/modules/users/service/mail.py`.
 - Docstrings are required on public functions and classes in `core/` and on service functions. Route docstrings are user-facing: they render in Swagger.
 - A docstring is one summary line, plus `Args:`/`Returns:`/`Raises:` where the function is public or its arguments are not obvious; a private helper usually needs only the summary line. Reasoning longer than a few lines (lock order, timing, commit points, a flow's edge cases) lives once in the topic page under `documentation/`, and the docstring links its section (`See documentation/authentication.md#serialisation.`). Route docstrings, Pydantic model docstrings and `Field(description=...)` render in OpenAPI and are written for API consumers.
 - An inline comment explains only a WHY the code cannot express: a security invariant, a lock order, a library quirk with a source link, or a non-obvious bound.
@@ -171,7 +175,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 
 - SQLAlchemy 2 style only: `Mapped[...]`, `mapped_column`, `select()`; no legacy `Query`. The driver is psycopg 3.
 - Models live in `src/app/modules/<name>/models.py` and subclass `Base` from `app.core`. Alembic collects them through `MODULES`. The core owns some tables itself: `idempotency_keys`, `outbox`, `inbox`, the audit tables (`audit_events`, `audit_subjects`, `audit_event_pii`, `audit_checkpoints`) and the runtime tables (`runtime_flags`, `runtime_flag_overrides`, `runtime_settings`); `tests/unit/core/test_model_registry.py` lists them as `CORE_TABLES`. `app_rw` cannot update or delete an audit row.
-- Lock order: `idempotency_keys` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](documentation/authentication.md#serialisation)).
+- Lock order: `idempotency_keys` → `email_tokens` → `login_challenges` → `users` → `sessions` → `password_credentials` → `mfa_methods` → `mfa_recovery_codes` ([authentication.md](documentation/authentication.md#serialisation)).
 - Avoid lazy loads in async code: use `selectinload`/`joinedload` or `await session.refresh(obj, [...])`.
 - `expire_on_commit=False` is set; still re-read objects you need after a commit if another transaction may have changed them.
 - Model change → autogenerate → read the generated file, fix types and names, add indexes → `uv run alembic upgrade head` locally only. Downgrade must work. Prefer expand/contract for data migrations.
@@ -190,7 +194,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 - A task gets its database session with `db: TaskDbSession = TaskiqDepends()` (`TaskiqDepends` from `taskiq`). One session per run; the task's service owns the transaction. Do not catch database errors in a task to log their text: the `task` decorator already replaces them by `TaskDatabaseError` with types and SQLSTATE only.
 - Delivery is **at least once** ([ADR 0009](documentation/adr/0009-taskiq-redis-stream-broker-and-delayed-retries.md)): a task can run twice, so every task is idempotent. While a module's kill switch is off, its tasks are skipped and their messages dropped ([runtime-config.md](documentation/runtime-config.md#kill-switches)); work that must survive a switch-off needs a periodic catch-up.
 - Retries: a task with the label `retry_on_error=True` that raises `TransientTaskError` runs again after `TASKIQ_RETRY_DELAY_SECONDS`, at most `TASKIQ_RETRY_COUNT` times. Raise it only for errors that may pass (network, timeouts, a busy server). Its message must hold no personal data. Mail tasks raise `mail_delivery_error(exc) from None`. Delayed retries are schedules that the scheduler sends: a worker without a scheduler never retries (`run.py dev` starts both).
-- Periodic tasks use the label `schedule=[{"cron": "0 3 * * *"}]`; times are UTC on every host, so do not set `cron_offset`. Exactly one scheduler runs, but a periodic task must still be idempotent. Batch large deletes (one transaction per batch, `FOR UPDATE SKIP LOCKED`, no user lock), as `auth.cleanup` does.
+- Periodic tasks use the label `schedule=[{"cron": "0 3 * * *"}]`; times are UTC on every host, so do not set `cron_offset`. Exactly one scheduler runs, but a periodic task must still be idempotent. Batch large deletes (one transaction per batch, `FOR UPDATE SKIP LOCKED`, no user lock), as `users.cleanup` does.
 - The retry and Prometheus middlewares belong to the worker (`app.worker`) only. Building the worker broker in an API process would put the API's `/metrics` into prometheus_client's multiprocess mode.
 
 ## Testing

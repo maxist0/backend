@@ -2,12 +2,14 @@
 
 How users prove their identity: registration, login, sessions, tokens, locks, emails and the admin actions. Form: explanation with reference tables. The routes are listed in [api.md](api.md#module-routes); the table definitions are in [database.md](database.md#schema-users-and-auth).
 
-The code is in two built-in modules ([ADR 0008](adr/0008-module-layout-and-users-auth-split.md)):
+The code is in two built-in modules, split by URL ([ADR 0032](adr/0032-code-follows-the-url-split.md)):
 
 | Module | Owns |
 |---|---|
-| `src/app/modules/users/` | the `User` model, the profile routes, `CurrentUser` and `OptionalUser` |
-| `src/app/modules/auth/` | credentials, sessions, email tokens, the flows below and their audit events (`AuditEventType`, written to the core audit trail, [audit.md](audit.md)), the admin views and the mail tasks |
+| `src/app/modules/users/` | everything under `/users/me` (profile, password change, email change, MFA setup and recovery codes); the account's data (`users`, `password_credentials`, `sessions`, `email_tokens`, `mfa_methods`, `mfa_recovery_codes`) and its building blocks: the password check with the lockout (`service/credentials.py`), the session revocation, the email tokens, the MFA code check, the mails and their templates; `CurrentUser` and `OptionalUser`; the admin views of users and sessions; its audit events `users.*` |
+| `src/app/modules/auth/` | the sign-in flows under `/auth` (register, login with its MFA step, refresh, logouts, password reset, email verification); the table `login_challenges`; its audit events `auth.*`; thin mail tasks that send through `users` |
+
+`auth` imports `users`, never the other way round. Audit event types carry the prefix of the module that writes them ([audit.md](audit.md)): the lockout is in `users`, so a failed login writes `users.login_failed`, while a successful one writes `auth.login_success`.
 
 Token encoding, Argon2 hashing and token hashing are core infrastructure in `src/app/core/security.py`, so `users` can resolve the current user without importing `auth`.
 
@@ -15,13 +17,14 @@ Token encoding, Argon2 hashing and token hashing are core infrastructure in `src
 
 | Token | Format | Lifetime | Stored |
 |---|---|---|---|
-| Access token | JWT, HS256 pinned in code, header `typ: at+jwt`. Claims `iss` (`JWT_ISSUER`), `aud` (`JWT_AUDIENCE`), `exp`, `iat`, `nbf`, `sub` (user UUID), `jti`, `sid` (session family id); no personal data | `ACCESS_TOKEN_EXPIRE_MINUTES` (15), never past the end of its session family; `expires_in` in the response says the actual value | not stored |
+| Access token | JWT, HS256 pinned in code, header `typ: at+jwt`. Claims `iss` (`JWT_ISSUER`), `aud` (`JWT_AUDIENCE`), `exp`, `iat`, `nbf`, `sub` (user UUID), `jti`, `sid` (session family id), `amr` ([The `amr` claim](#the-amr-claim)); no personal data | `ACCESS_TOKEN_EXPIRE_MINUTES` (15), never past the end of its session family; `expires_in` in the response says the actual value | not stored |
 | Refresh token | opaque, 32 random bytes (urlsafe) | `REFRESH_TOKEN_EXPIRE_DAYS` (30), never past the end of its family: `SESSION_MAX_LIFETIME_DAYS` (90) after the login | SHA-256 hash in `sessions`, Postgres only; cookie, see [The refresh cookie](#the-refresh-cookie) |
 | Email token | opaque, random (`token_urlsafe(32)`) | password reset 1 hour; verification and email change 24 hours | SHA-256 hash in `email_tokens` |
+| Login challenge | opaque, random (`token_urlsafe(32)`) | `LOGIN_CHALLENGE_TTL_SECONDS` (300), single use, at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` codes | SHA-256 hash in `login_challenges` ([MFA](#mfa)) |
 
 **Absolute session lifetime.** A login starts a session family that ends `SESSION_MAX_LIFETIME_DAYS` later (`sessions.family_expires_at`). Every rotation copies that end unchanged and gives the new session `min(now + REFRESH_TOKEN_EXPIRE_DAYS, family end)`; a CHECK constraint makes sure no session expires after its family. An access token issued shortly before the family end expires with the family. A refresh after the family end is refused like any expired token (401 `invalid_refresh_token`), and the user must log in again. Active use therefore keeps a login alive for at most `SESSION_MAX_LIFETIME_DAYS` ([OWASP Session Management Cheat Sheet, absolute timeout](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)). The setting must be at least `REFRESH_TOKEN_EXPIRE_DAYS`; it applies to logins made after a change.
 
-Decoding reads the algorithm from a fixed list, never from the token. It requires `exp`, `iat`, `nbf`, `sub`, `jti`, `sid`, `iss` and `aud`; `iss` must equal `JWT_ISSUER` and `aud` must equal `JWT_AUDIENCE` exactly (a list is refused); the header `typ` must be `at+jwt` (explicit typing, RFC 8725 section 3.11 and RFC 9068), so no other JWT signed with the key passes as an access token; `sub` and `sid` must be UUIDs. A token without these claims, issued before they existed, gets 401 and the client refreshes. Access tokens are stateless and stay valid until they expire, with these exceptions: a deleted, deactivated or admin-locked user gets 401 at once (`CurrentUser` reads the user on every request), so does every token issued before the account's last password change or reset, and a forced password change restricts them at once ([Forced password change](#forced-password-change)). Revoking a session alone therefore ends refresh, not access tokens already issued.
+Decoding reads the algorithm from a fixed list, never from the token. It requires `exp`, `iat`, `nbf`, `sub`, `jti`, `sid`, `iss`, `aud` and `amr`; `iss` must equal `JWT_ISSUER` and `aud` must equal `JWT_AUDIENCE` exactly (a list is refused); the header `typ` must be `at+jwt` (explicit typing, RFC 8725 section 3.11 and RFC 9068), so no other JWT signed with the key passes as an access token; `sub` and `sid` must be UUIDs. A token without these claims, issued before they existed, gets 401 and the client refreshes. Access tokens are stateless and stay valid until they expire, with these exceptions: a deleted, deactivated or admin-locked user gets 401 at once (`CurrentUser` reads the user on every request), so does every token issued before the account's last password change or reset, and a forced password change restricts them at once ([Forced password change](#forced-password-change)). Revoking a session alone therefore ends refresh, not access tokens already issued.
 
 **Access tokens after a password change.** `CurrentUser` (and `OptionalUser`) compares the token's `iat` with `users.password_changed_at` and refuses an older token with 401 `unauthorized` and `WWW-Authenticate: Bearer`, the answer of any invalid token; the log gets `auth.access_token_outdated` with the `user_id`. After a reset no session is left, so the user signs in again. After `PUT /users/me/password` the caller's own access token is refused too; its session is kept, so the client refreshes once and goes on with the new token. `iat` has whole seconds, so the change time is cut to whole seconds before the comparison (`iat < floor(password_changed_at)`): a token issued in the same second as the change is kept, even if it was issued up to one second before the change. Both values come from the application clock (`utcnow()` writes `password_changed_at`), so database clock skew does not matter; the API hosts' clocks must agree to within that second. The users module reads `iat` from `TokenData.issued_at`, which the core decoder (`decode_token` in `src/app/core/security.py`) fills after PyJWT has validated the claim: parsing the JWT again in a module would duplicate the core's token handling, so the core got this one additive field (owner decision, 2026-11-22, no ADR).
 
@@ -50,6 +53,8 @@ login    ──▶ rate limits (per address; per address and username), then
                  └▶ refresh token: sha256 → sessions (family_id, family end, device, ip), Postgres only,
                                    cookie __Secure-refresh_token (HttpOnly, SameSite=Strict, Path=<API_PREFIX>/auth)
                  (password_change_required: true → a restricted session until the password changes)
+             with MFA: no session yet, a login challenge instead
+             ──▶ POST /auth/login/mfa with a TOTP or recovery code ──▶ the tokens above
 refresh  ──▶ atomic UPDATE ... RETURNING on the session row (not revoked, not expired)
          ├─ success: a new pair in the same family, never expiring after the family end
          ├─ the previous token within REFRESH_TOKEN_REUSE_INTERVAL_SECONDS, successor unused:
@@ -73,7 +78,7 @@ A refresh that fails with 401 clears the refresh cookie (known issue 25).
 
 ### Refresh rotation
 
-`refresh_session` (`src/app/modules/auth/service/sessions.py`) reads the token's owner and family without a lock (both columns never change), counts a live token against the family's limit ([Rate limits](#rate-limits)) and then takes the user lock ([Serialisation](#serialisation)). A revocation of this user (logout-all, password reset or change, admin lock) therefore waits until the successor session is committed and revokes it as well.
+`refresh_session` (`src/app/modules/auth/service/sessions.py`, on the session crud of `users`) reads the token's owner and family without a lock (both columns never change), counts a live token against the family's limit ([Rate limits](#rate-limits)) and then takes the user lock ([Serialisation](#serialisation)). A revocation of this user (logout-all, password reset or change, admin lock) therefore waits until the successor session is committed and revokes it as well.
 
 - **The gate** is one `UPDATE ... WHERE NOT is_revoked AND expires_at > statement_timestamp() RETURNING` (`rotate_session`): of several concurrent calls with the same token exactly one gets the row. No session expires after its family's end (a CHECK constraint), so the gate also refuses every token of an ended family. The consumed row is revoked as `rotated`, points at its successor (`replaced_by_id`, the id the caller gives the new session) and drops its IP address, user agent and device: it stays only for reuse detection, which needs none of them. The successor is written and committed in the same transaction.
 - **The clock** is `statement_timestamp()` in the gate, in the reuse-interval gate and in the owner read's `live` flag, never `now()`: `now()` is the start of the transaction, which may lie long before a statement that waited on the user lock. `live` uses the gate's predicate, so it can turn false before the gate runs, never true.
@@ -106,7 +111,7 @@ One code for every closure keeps the answer from telling the holder of a link an
 
 ## Password checks
 
-Password login (`authenticate_user`) and the confirmation of the current password before a password or email change (`confirm_password`), both in `src/app/modules/auth/service/login.py`, share the failure counter, the timed lock and the timing rules.
+Password login (`authenticate_user`) and the confirmation of the current password before a password or email change (`confirm_password`), both in `src/app/modules/users/service/credentials.py`, share the failure counter, the timed lock and the timing rules.
 
 ### Login steps
 
@@ -141,7 +146,7 @@ Each process admits at most `PASSWORD_HASH_CONCURRENCY` password evaluations at 
 
 ### Password confirmation
 
-A wrong current password on `PUT /users/me/password` or `PUT /users/me/email` increments the same failure counter (`LOGIN_MAX_ATTEMPTS`) and sets the same timed lock as failed logins, with `login_failed` and `account_locked` audit events (`context` `password_confirmation`, actor the user). As after a login lockout, sessions stay valid; while the lock lasts, both endpoints answer 400 `wrong_password` even for the correct password, and the password login answers 401. A correct password resets the counter. An expired timed lock counts as no lock, so wrong confirmations after a lock ran out start a new series.
+A wrong current password on `PUT /users/me/password` or `PUT /users/me/email` increments the same failure counter (`LOGIN_MAX_ATTEMPTS`) and sets the same timed lock as failed logins, with `login_failed` and `account_locked` audit events (`context` `password_confirmation`, actor the user). As after a login lockout, sessions stay valid; while the lock lasts, both endpoints answer 400 `wrong_password` even for the correct password, and the password login answers 401. A correct password resets the counter, except on an account with a confirmed second factor: there only a correct code resets it ([MFA](#sign-in)). An expired timed lock counts as no lock, so wrong confirmations after a lock ran out start a new series.
 
 `confirm_password` reads the lock state first: on a locked account it commits a `login_failed` event (reason `account_locked`), waits like a verify and refuses. A wrong password is counted like a login and committed with its audit event or the lock. A correct one resets the counter with a conditional `UPDATE` (`reset_failed_logins`), so a lock a parallel wrong guess committed meanwhile still wins (400 `wrong_password`, without a wait: the verify ran). The reset is committed before the caller goes on: that releases the user row lock before the caller hashes a new password or touches `email_tokens` (lock order `email_tokens` → `users`). It returns the credential version read with the verified hash, which the password and email change compare under the user lock ([Serialisation](#serialisation)).
 
@@ -162,11 +167,89 @@ The admin action "Force password change" sets `users.password_change_required` (
 - The idempotency scope of `Idempotent` treats it as anonymous too, with the other checks of `OptionalUser`: a replay skips the route's `CurrentUser`, so it must never hand a restricted session an answer stored before the restriction. `PUT /users/me/password` uses `IdempotentAllowPasswordChange`, which keeps the user scope, so a retry after a lost answer (after the change cleared the flag) replays the 204.
 - A password change or reset clears the flag in the statement that writes `password_changed_at`. The admin action sets it only when the account has a password credential. It does not invalidate a pending email-change token: it is not a revocation, the restricted account cannot request a new change, and the password change that ends the restriction invalidates every open email token ([ADR 0016](adr/0016-forced-password-change-as-restricted-session.md)).
 
+## MFA
+
+An account can add multi-factor authentication (MFA): an authenticator app (TOTP, RFC 6238) with ten recovery codes. The setup, the removal and the code check are in `users` (`src/app/modules/users/service/mfa.py`, routes in `router/mfa.py` under `/users/me/mfa`); the MFA step of the sign-in is in `auth` (`src/app/modules/auth/service/mfa_login.py`, route `POST /auth/login/mfa` in `router/login.py`). The decision and the rejected options are in [ADR 0031](adr/0031-second-factor-totp-and-login-challenge.md).
+
+### Setup
+
+1. `POST /users/me/mfa/totp` confirms the current password like a login ([Password confirmation](#password-confirmation)), then takes the user lock and writes a pending row in `mfa_methods`. An earlier pending row of the method is replaced. It returns the base32 secret and the `otpauth://totp/<issuer>:<username>?secret=...&issuer=...` URI (issuer `TOTP_ISSUER`, else `APP_NAME`). The frontend renders the URI as a QR code; the server sends no image. An existing confirmed TOTP method answers 409 `mfa_method_exists`.
+2. `POST /users/me/mfa/totp/confirm` checks one code of the app against the pending secret under the user lock. A wrong code answers 400 `wrong_mfa_code` and is not counted towards the account lock, because the method is not active yet; the per-user rate limit bounds it. A right code:
+   - revokes every other session of the user (`mfa_enabled`), because they were signed in with the password alone; the caller's session family (`sid`) stays, with its `amr` unchanged;
+   - confirms the method and stores the code's step;
+   - creates ten recovery codes unless unused ones exist, and returns them once;
+   - writes the audit event `users.mfa_enabled` and the outbox message of the notice mail;
+   - commits all of this together.
+
+A setup never confirmed is deleted by the cleanup after a day. The secret is stored encrypted ([Secrets at rest](#secrets-at-rest)). Until the confirmation the account signs in with the password alone.
+
+### Sign-in
+
+```
+POST /auth/login (password form)
+  ├─ no confirmed MFA method: tokens + refresh cookie, amr ["pwd"]                  (unchanged)
+  └─ confirmed MFA method:    200 {mfa_required: true, challenge_token, expires_in, methods}
+                          no cookie; login_challenges row (SHA-256 of the token, password_changed_at)
+POST /auth/login/mfa {challenge_token, method, code}
+  ├─ gate: UPDATE login_challenges SET attempts = attempts + 1
+  │        WHERE token_hash = … AND consumed_at IS NULL AND expires_at > statement_timestamp()
+  │          AND attempts < LOGIN_CHALLENGE_MAX_ATTEMPTS RETURNING …   → none: 401 login_challenge_invalid
+  ├─ user lock; inactive, locked (timed or admin), or password changed since the password step
+  │                                                                   → 401 login_challenge_invalid
+  ├─ wrong or spent code → failure counter + users.login_failed (reason wrong_mfa_code), commit
+  │                                                                   → 401 invalid_mfa_code
+  └─ right code → challenge consumed, counter reset, auth.login_success {mfa}, session, commit
+                   → LoginResponse + refresh cookie; amr ["pwd","otp","mfa"] or ["pwd","mfa"]
+```
+
+- **Answers.** `POST /auth/login` has two answer shapes, told apart by `mfa_required`. `methods` lists what the challenge accepts: the confirmed MFA methods, plus `recovery_code` while unused codes remain. A client sends one of them as `method`.
+- **The password step keeps the failure counter.** It checks what the success `UPDATE` of a plain login checks (no lock, credential version unchanged; [Login steps](#login-steps)), writes the challenge and the audit event `auth.login_password_verified`, and commits. It does not reset `failed_login_attempts`: otherwise every correct password would buy `LOGIN_MAX_ATTEMPTS - 1` more code guesses. For the same reason a correct password confirmation (`PUT /users/me/password`, `PUT /users/me/email`, the MFA routes) leaves the counter alone on such an account. Only a correct code resets it: the completed MFA step, a removal or new recovery codes. Repeated locks still allow guesses over time (known issue 43).
+- **A login overtaken by a change.** The password step commits its success and decides "no MFA" before the session is written, and may rehash in between. A password-only session is therefore written only after a check under the user lock: if the password changed or was reset, the account was blocked, or TOTP was confirmed in between (each of them revokes the sessions it sees), the login gets 401 `invalid_credentials` and the log `auth.login_overtaken` with the `reason`.
+- **A wrong code counts like a wrong password**: the same counter, the same timed lock at `LOGIN_MAX_ATTEMPTS`, the same lock notice ([Counting failures](#counting-failures)). The audit events (`users.login_failed`, `users.account_locked`) carry `context` `login` and `reason` `wrong_mfa_code`. With the defaults (5 attempts per challenge, a lock at 5 failures) one challenge reaches the lock.
+- **A challenge** lives `LOGIN_CHALLENGE_TTL_SECONDS` (300) on the database clock, takes at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` (5) codes and works once. Its gate is one conditional `UPDATE`, like the refresh gate. A refused challenge is never told apart: the client starts the sign-in again.
+- **Codes.** A TOTP code is accepted for the current step and one step either side (30 s each). A conditional `UPDATE` on `mfa_methods.last_used_step` refuses the step of the last accepted code and every earlier one, so a code works once even within its window (RFC 6238 section 5.2). A recovery code is ignored for case, hyphens and spaces, and reads I and L as 1 and O as 0. One conditional `UPDATE` marks it used. Every step of the window is compared in constant time.
+- **A recovery code sign-in** publishes `auth.recovery_code_used`, and the user gets a notice mail.
+- **Forced password change.** An account with `password_change_required` passes both steps and gets the restricted session ([Forced password change](#forced-password-change)).
+
+### The `amr` claim
+
+Every access token carries `amr` (RFC 8176), and `decode_token` refuses a token without it or with anything but a list of one to eight short names. The value belongs to the login and is stored in `sessions.amr`. Every rotation copies it to the successor, like `family_expires_at`, so a refreshed token proves what the login proved:
+
+| Sign-in | `amr` |
+|---|---|
+| password | `["pwd"]` |
+| password and TOTP code | `["pwd", "otp", "mfa"]` |
+| password and recovery code | `["pwd", "mfa"]` |
+
+`mfa` means "a second factor was shown". Platform permissions (Roadmap M1.1) require it. Enabling TOTP does not upgrade the calling session: it keeps `["pwd"]` until the next sign-in.
+
+### Removal and new recovery codes
+
+`DELETE /users/me/mfa/totp` and `POST /users/me/mfa/recovery-codes` need the current password (confirmed like a login) and a code. The code is `method` plus `code` and may come from any MFA method of the user or be a recovery code. A correct code resets the failure counter; a lock committed meanwhile refuses the change with 400 `wrong_password`. A wrong code answers 400 `wrong_mfa_code`. It counts towards the account lock (`context` `mfa_confirmation`) and is committed before the refusal. Without TOTP the removal answers 404 `mfa_method_not_found`, and new recovery codes without any MFA method 400 `mfa_not_enabled`. Removing the last MFA method also deletes the recovery codes and sends a notice. New recovery codes replace every earlier one. The admin action "Remove MFA" ([Admin panel](#admin-panel)) is the way out for a user who lost both the app and the codes.
+
+The DELETE route takes its proof in a JSON body. None of the MFA routes is `Idempotent`: their answers carry a secret, recovery codes, or a session, and a replay would hand them out again or skip spending a code.
+
+### Secrets at rest
+
+The TOTP secret must be readable by the server, so it is encrypted rather than hashed: AES-256-GCM under `TOTP_ENCRYPTION_KEY` (base64 of 32 bytes; the startup guard refuses the public dev default). Each encryption uses a random 96-bit nonce. The associated data is `<user_id>:<method_id>`, so a ciphertext copied onto another row does not decrypt. The stored form is `v1:<base64(nonce ‖ ciphertext ‖ tag)>`; the version names the key for a later rotation. A changed or lost key makes every stored secret unreadable, and sign-ins with TOTP fail with 500 until the key is restored. Keep the key with the other secrets in the backup. Recovery codes and challenge tokens have 80 and 256 random bits; only their SHA-256 hashes are stored.
+
+### Adding a method
+
+SMS and email codes are planned, not built. A new method:
+
+- adds a value to `MfaMethodType` (`users/models.py`), with a migration that replaces the CHECK constraint;
+- adds the same value to `MfaCodeMethod` (`users/schemas.py`);
+- adds its setup routes in `users/router/mfa.py`;
+- adds a step that sends the code at sign-in, storing the code's hash with the challenge;
+- adds a branch in `check_code` (`users/service/mfa.py`).
+
+`mfa_methods.target` holds the phone number or the address. The answers already list methods (`methods`, `enrollable_methods`), so clients that read them need no change.
+
 ## Two kinds of lock
 
 | | Timed lock | Admin lock |
 |---|---|---|
-| Set by | `LOGIN_MAX_ATTEMPTS` (5) consecutive failed logins | the admin action "Lock selected" |
+| Set by | `LOGIN_MAX_ATTEMPTS` (5) consecutive failed logins or MFA codes | the admin action "Lock selected" |
 | `users` columns | `is_locked` set, `locked_until` set (`LOGIN_LOCKOUT_SECONDS`, 900 s) | `is_locked` set, `locked_until` NULL (indefinite) |
 | Password login | blocked | blocked |
 | Existing sessions, access tokens, refresh | stay valid | access tokens get 401 at once; refresh is denied and the family revoked |
@@ -191,9 +274,9 @@ Keys hold no address, username or email in clear text, only an HMAC keyed from `
 
 ## Serialisation
 
-Refresh and the bulk revocations (`revoke_user_sessions`: logout-all, password reset and change, admin lock and deactivation; `revoke_family`: reuse detection, denied refresh) first take a row lock on the user (`SELECT ... FOR NO KEY UPDATE` on `users`, `lock_user` in `src/app/modules/auth/crud/login_state.py`). They queue per user, so a revocation always sees the successor session of a parallel refresh. The global lock order is `idempotency_keys` → `email_tokens` → `users` → `sessions` → `password_credentials`; the key row of a request with `Idempotency-Key` is inserted before the service runs.
+Refresh and the bulk revocations (`revoke_user_sessions`: logout-all, password reset and change, admin lock and deactivation; `revoke_family`: reuse detection, denied refresh) first take a row lock on the user (`SELECT ... FOR NO KEY UPDATE` on `users`, `lock_user` in `src/app/modules/users/crud/login_state.py`). They queue per user, so a revocation always sees the successor session of a parallel refresh. The global lock order is `idempotency_keys` → `email_tokens` → `login_challenges` → `users` → `sessions` → `password_credentials` → `mfa_methods` → `mfa_recovery_codes` (these two are only written under the user lock, so a removal that spends a recovery code before it deletes the factor cannot deadlock); the key row of a request with `Idempotency-Key` is inserted before the service runs.
 
-**The user lock** (`lock_user` in `src/app/modules/auth/crud/login_state.py`) is `SELECT ... FOR NO KEY UPDATE` on the user row, held until the transaction ends. Every transaction that rotates or revokes refresh sessions takes it before it touches `sessions`, so they queue per user, and the next statement after the wait sees what the previous holder committed (READ COMMITTED takes a new snapshot per statement). `NO KEY UPDATE`, not `UPDATE`, leaves the `KEY SHARE` locks of foreign-key checks free: inserts into `sessions` for this user do not wait (the audit tables have no foreign key to `users`). `lock_and_get_user` returns the row read under the lock and overwrites a cached `User` with it (`populate_existing`). The conditional `UPDATE`s on `users` of the login (success, lock lift, failure count) and of the confirmation lock the row too; they are committed before any Argon2 work.
+**The user lock** (`lock_user` in `src/app/modules/users/crud/login_state.py`) is `SELECT ... FOR NO KEY UPDATE` on the user row, held until the transaction ends. Every transaction that rotates or revokes refresh sessions takes it before it touches `sessions`, so they queue per user, and the next statement after the wait sees what the previous holder committed (READ COMMITTED takes a new snapshot per statement). `NO KEY UPDATE`, not `UPDATE`, leaves the `KEY SHARE` locks of foreign-key checks free: inserts into `sessions` for this user do not wait (the audit tables have no foreign key to `users`). `lock_and_get_user` returns the row read under the lock and overwrites a cached `User` with it (`populate_existing`). The conditional `UPDATE`s on `users` of the login (success, lock lift, failure count) and of the confirmation lock the row too; they are committed before any Argon2 work.
 
 **The email-token lock.** The worker's re-keying locks the token row (`lock_open_email_token`, `FOR NO KEY UPDATE OF email_tokens`), so a redemption or invalidation of that token waits and then sees the new hash, and a token a committed change closed meanwhile is not returned. `email_tokens` comes first in the lock order, so a flow that closes a user's open tokens does so before it takes the user lock. The sub-selects that email-token statements run on `users` (creation time against `password_changed_at`), and the forced-change action runs on `password_credentials`, take no lock.
 
@@ -206,7 +289,7 @@ Refresh and the bulk revocations (`revoke_user_sessions`: logout-all, password r
 - **Inside the limiter.** A failed login commits its counter before it leaves the admission limiter, so the guesses queued behind it see the lock.
 - **Batches.** `auth.cleanup` commits after every batch (see Cleanup below).
 
-**Idempotency keys.** Register, forgot password, reset, verify, resend and the password and email changes accept `Idempotency-Key` ([api.md](api.md#idempotency-keys), [ADR 0014](adr/0014-idempotency-keys-in-postgres-same-transaction.md)); login, refresh, the logouts and the 2FA stubs do not, so no token or refresh cookie is ever stored or replayed. The key row commits with the flow's first commit, which decides what a retry with the same key sees:
+**Idempotency keys.** Register, forgot password, reset, verify, resend and the password and email changes accept `Idempotency-Key` ([api.md](api.md#idempotency-keys), [ADR 0014](adr/0014-idempotency-keys-in-postgres-same-transaction.md)); login, refresh, the logouts and the MFA routes do not, so no token, refresh cookie, TOTP secret or recovery code is ever stored or replayed. The key row commits with the flow's first commit, which decides what a retry with the same key sees:
 
 - Forgot password commits at the same point on every path, also for an unknown address where nothing is written: the commit decides whether a parallel request with the same key gets 409 or a replay, so a later commit would tell unknown from known addresses.
 - A refusal before any commit (a refused token in the reset's pre-check or on verify, a token of a blocked account, `user_exists`, `email_already_verified`, `password_change_required`) leaves no key; the retry runs again and answers alike.
@@ -216,37 +299,42 @@ Refresh and the bulk revocations (`revoke_user_sessions`: logout-all, password r
 
 ## Emails
 
-All mails are sent by tasks in the worker (`src/app/modules/auth/tasks.py`); see [redis.md](redis.md) for the delivery guarantees.
+All mails are sent by tasks in the worker. The templates and the sending are in `users` (`src/app/modules/users/service/mail.py`); each module has thin tasks for its own topics (`users/tasks.py`, `auth/tasks.py`). See [redis.md](redis.md) for the delivery guarantees.
 
-**Token emails** (verification, password reset, email change; [ADR 0010](adr/0010-token-emails-rekeyed-in-the-worker.md)). The request writes the token row with the hash of a value that is never sent and, in the same transaction, an outbox message `auth.email_token_issued` with only the token's id; the relay sends it to the worker after the commit ([outbox.md](outbox.md)). The worker locks that token, gives it a fresh value if it is still open, commits and mails an absolute link: `FRONTEND_URL` plus `FRONTEND_VERIFY_EMAIL_PATH` or `FRONTEND_RESET_PASSWORD_PATH`, plus `?token=…`. Every run (retry, redelivery) sets a new value, so only the latest mail's link works; the expiry stays as the request set it, so a late retry finds the token closed and sends nothing. A newer request closes the older tokens of its purpose, and redeeming a token closes every other open token of the same user and purpose. No token, address or username is stored in Redis.
+**Token emails** (verification, password reset, email change; [ADR 0010](adr/0010-token-emails-rekeyed-in-the-worker.md)). The request writes the token row with the hash of a value that is never sent and, in the same transaction, an outbox message with only the token's id (`auth.email_token_issued` for registration, resend and forgot password, `users.email_token_issued` for an email change); the relay sends it to the worker after the commit ([outbox.md](outbox.md)). The worker locks that token, gives it a fresh value if it is still open, commits and mails an absolute link: `FRONTEND_URL` plus `FRONTEND_VERIFY_EMAIL_PATH` or `FRONTEND_RESET_PASSWORD_PATH`, plus `?token=…`. Every run (retry, redelivery) sets a new value, so only the latest mail's link works; the expiry stays as the request set it, so a late retry finds the token closed and sends nothing. A newer request closes the older tokens of its purpose, and redeeming a token closes every other open token of the same user and purpose. No token, address or username is stored in Redis.
 
 The worker sends nothing when the token is no longer open (expired, redeemed, or closed by a password change, an admin action, a newer request or the redemption of another token of its purpose), for an inactive or admin-locked account, for an already verified address, or for an email change without a new address, and logs `email.not_sent` with a `reason` (`no_open_token`, `account_blocked`, `already_verified`, `no_new_email`, `mail_not_configured`). It invalidates a token skipped for the account's state, so a redelivery after the block is lifted does not mail a link requested while it was in place. Without a mail configuration it sends nothing and leaves the token alone. A sent mail logs `email.sent`. The audit events `email_verification_sent` and `password_reset_requested` record the request; the worker's log records whether a mail went out. A broker outage does not touch the request: the message waits in the outbox and goes out when the broker is back. The four mail tasks use the inbox, so a redelivered message sends no second mail; a retry after a failed send runs again.
 
 | Topic | Payload | Task |
 |---|---|---|
-| `auth.email_token_issued` | `token_id` | `email.send_token_email` |
-| `auth.account_locked` | `user_id` | `email.send_account_locked_notice` |
-| `auth.email_change_requested` | `token_id` | `email.send_email_change_requested_notice` |
-| `auth.email_change_completed` | `token_id` | `email.send_email_change_completed_notice` |
+| `auth.email_token_issued` | `token_id` | `auth.send_token_email` |
+| `auth.email_change_completed` | `token_id` | `auth.send_email_change_completed_notice` |
+| `auth.recovery_code_used` | `user_id` | `auth.send_recovery_code_used_notice` |
+| `users.email_token_issued` | `token_id` | `users.send_token_email` |
+| `users.account_locked` | `user_id` | `users.send_account_locked_notice` |
+| `users.email_change_requested` | `token_id` | `users.send_email_change_requested_notice` |
+| `users.mfa_enabled` | `user_id` | `users.send_mfa_enabled_notice` |
+| `users.mfa_disabled` | `user_id` | `users.send_mfa_disabled_notice` |
 
 **Security notices.**
 
-- The request that sets a timed lock (login or password confirmation) publishes `auth.account_locked`, and the worker mails the account's address: password sign-in is locked until `HH:MM UTC` (rounded up to the minute, with the date when the lock ends on another UTC day), and what to do if it was not the user. The login answer stays the uniform 401.
-- The worker sends nothing when the lock has ended or became an admin lock, when the account is inactive or its address was never verified, or when a lock notice went out to this user in the last 24 hours (`email.not_sent`, `reason` `not_locked`, `admin_locked`, `account_inactive`, `unverified_address`, `recently_notified`). An unverified address may not belong to the user, and after an admin lock the mail would state a wrong end. A guessing attack can lock an account again every `LOGIN_LOCKOUT_SECONDS`; one mail a day tells the user without flooding the inbox or letting anyone who knows a username send that user mail at will. A sent notice sets `users.lock_notice_sent_at`, which alone counts for the 24 hours, and writes the audit event `account_locked_notice_sent` (actor `system`). An admin lock sends no mail.
+- The request that sets a timed lock (login, password confirmation or a wrong MFA code) publishes `users.account_locked`, and the worker mails the account's address: password sign-in is locked until `HH:MM UTC` (rounded up to the minute, with the date when the lock ends on another UTC day), and what to do if it was not the user. The login answer stays the uniform 401.
+- The worker sends nothing when the lock has ended or became an admin lock, when the account is inactive or its address was never verified, or when a lock notice went out to this user in the last 24 hours (`email.not_sent`, `reason` `not_locked`, `admin_locked`, `account_inactive`, `unverified_address`, `recently_notified`). An unverified address may not belong to the user, and after an admin lock the mail would state a wrong end. A guessing attack can lock an account again every `LOGIN_LOCKOUT_SECONDS`; one mail a day tells the user without flooding the inbox or letting anyone who knows a username send that user mail at will. A sent notice sets `users.lock_notice_sent_at`, which alone counts for the 24 hours, and writes the audit event `users.account_locked_notice_sent` (actor `system`). An admin lock sends no mail.
 - An email change notifies the old address twice: when it is requested, to the address the account had then (`previous_email` once this change is confirmed, otherwise the current address; a pending, expired or replaced token does not stop it, the request happened), and when it is confirmed, to `email_tokens.previous_email`, stored in the redemption's commit.
 - The redemption checks the new address again (it may have been taken since the request; the unique constraint decides a race, and the loser gets 409 `email_taken` with everything rolled back) and closes the open reset tokens, whose links went to the old address, in the same commit. These mails carry no token, only a link to `FRONTEND_URL`, and are skipped for an inactive account.
+- An MFA method set up or removed (by the user or the admin), and a sign-in with a recovery code, send a notice to the account's address (OWASP Multifactor Authentication Cheat Sheet). The worker skips a gone or inactive account and an unverified address (`email.not_sent`, `reason` `no_user`, `account_inactive`, `unverified_address`).
 - Notices go only to verified addresses: an address nobody confirmed may belong to someone else, so `previous_email` is stored only when the old address was verified.
 - A redelivery can send a notice twice; the mails carry no token, so a duplicate is harmless. The 24-hour throttle is check, send, record, and not atomic (known issue 27).
 
 ### Cleanup
 
-`auth.cleanup` runs daily at 03:00 UTC. It deletes email tokens whose latest timestamp (`expires_at`, and `used_at` or `invalidated_at` where set) lies more than `AUTH_CLEANUP_RETENTION_DAYS` in the past, and sessions whose family end (`family_expires_at`, and `revoked_at` where later) lies that far in the past. Every session of a family, a rotated one included, therefore stays until its family has ended: a replayed rotated token is either found and revokes the family, or its family has ended and every token of it is refused anyway. Sessions are kept for up to `SESSION_MAX_LIFETIME_DAYS` + `AUTH_CLEANUP_RETENTION_DAYS` (120 days by default). A rotated session keeps no IP address, user agent or device: the rotation sets them to NULL, so only the active session of a family holds them, and the admin session view shows them empty for rotated rows. Deleting a token also deletes its `new_email` and `previous_email`. The task deletes in batches of 1000 rows, one transaction each, at most 100 batches per table and run (the log says `capped=true`; the next night continues), skips rows another transaction holds (`FOR UPDATE SKIP LOCKED`) and takes no user lock, so it never waits on a request. It logs `auth.cleanup_done` with `sessions_deleted` and `email_tokens_deleted`. The audit trail is not touched; it has its own retention ([audit.md](audit.md#retention-and-erasure)).
+`users.cleanup` runs daily at 03:00 UTC. It deletes email tokens whose latest timestamp (`expires_at`, and `used_at` or `invalidated_at` where set) lies more than `AUTH_CLEANUP_RETENTION_DAYS` in the past, and sessions whose family end (`family_expires_at`, and `revoked_at` where later) lies that far in the past. Every session of a family, a rotated one included, therefore stays until its family has ended: a replayed rotated token is either found and revokes the family, or its family has ended and every token of it is refused anyway. Sessions are kept for up to `SESSION_MAX_LIFETIME_DAYS` + `AUTH_CLEANUP_RETENTION_DAYS` (120 days by default). A rotated session keeps no IP address, user agent or device: the rotation sets them to NULL, so only the active session of a family holds them, and the admin session view shows them empty for rotated rows. Deleting a token also deletes its `new_email` and `previous_email`. The task deletes in batches of 1000 rows, one transaction each, at most 100 batches per table and run (the log says `capped=true`; the next night continues), skips rows another transaction holds (`FOR UPDATE SKIP LOCKED`) and takes no user lock, so it never waits on a request. It also deletes MFA setups not confirmed within a day, and logs `users.cleanup_done` with `sessions_deleted`, `email_tokens_deleted` and `pending_mfa_methods_deleted`. `auth.cleanup` runs at the same time and deletes login challenges once they expired or were used (`auth.cleanup_done` with `login_challenges_deleted`). The audit trail is not touched; it has its own retention ([audit.md](audit.md#retention-and-erasure)).
 
 Each batch is its own transaction: short row locks and a bounded amount of WAL per commit, also on a large first backlog. A batch takes milliseconds, so a run stays far below the broker's 600 s redelivery idle time, after which another worker would start the same run. A batch selects rows by `GREATEST` over their timestamps (PostgreSQL ignores NULL arguments) and repeats the condition on the first, NOT NULL column, so the planner uses that column's index, oldest rows first. The task is idempotent: a parallel or later run finds only what the first left.
 
 ## Admin panel
 
-The sqladmin panel at `/admin` is mounted when `ADMIN_ENABLED` is true (unset means: only in `dev`). Its views (users and sessions from `auth`, audit events, subjects and client data from the `audit` module) are read-only; sqladmin answers create, edit and delete with 403. Changes are actions that call auth service functions (`admin_*` in `src/app/modules/auth/service/admin_actions.py`, wired in `src/app/modules/auth/admin.py`):
+The sqladmin panel at `/admin` is mounted when `ADMIN_ENABLED` is true (unset means: only in `dev`). Its views (users and sessions from `users`, audit events, subjects and client data from the `audit` module) are read-only; sqladmin answers create, edit and delete with 403. Changes are actions that call users service functions (`admin_*` in `src/app/modules/users/service/admin_actions.py`, wired in `src/app/modules/users/admin.py`):
 
 | Action | Effect |
 |---|---|
@@ -255,7 +343,8 @@ The sqladmin panel at `/admin` is mounted when `ADMIN_ENABLED` is true (unset me
 | Deactivate selected | ends all sessions |
 | Reactivate selected | the reverse |
 | Force password change | sets `users.password_change_required`: a restricted session until the password changes ([Forced password change](#forced-password-change)) |
-| Verify email | sets `users.is_email_verified` and closes open verification tokens; skips users verified already (audit event `auth.email_verified`, details `{"reason": "admin"}`) |
+| Verify email | sets `users.is_email_verified` and closes open verification tokens; skips users verified already (audit event `users.email_verified`, details `{"reason": "admin"}`) |
+| Remove MFA | deletes every MFA method and recovery code and ends all sessions; skips users without MFA (audit event `users.mfa_disabled`, details `{"reason": "admin"}`; notice mail) |
 | Revoke selected (sessions) | revokes the selected sessions |
 
 Each user or session is one transaction in the lock order above, and each writes an audit event with the actor type `admin`. The panel has one shared login, so the event names no admin; the admin session of roadmap M2.6 adds the person. A row that no longer exists is skipped. There is no create or delete; account deletion is a later GDPR flow. CSRF protection: the session cookie is `SameSite=Strict`, `HttpOnly` and `Secure` outside `dev`/`unittest` (8 hours), and a Fetch Metadata guard answers 403 to every state-changing admin request without `Sec-Fetch-Site: same-origin` (`src/app/core/admin.py`, [ADR 0006](adr/0006-slim-admin-via-services.md)).
@@ -286,6 +375,7 @@ Implemented:
 - Access tokens carry `iss`, `aud` and the `typ` header `at+jwt`, all required and compared exactly, and no personal data.
 - The refresh cookie is `__Secure-refresh_token`, `Secure`, `HttpOnly`, `SameSite=Strict`, with a `Max-Age`, outside `dev` and `unittest`.
 - A forced password change restricts every route with `CurrentUser` until the password changes.
+- Optional MFA: TOTP with single-use recovery codes, a sign-in challenge without a session, codes counted towards the account lock, replay refused per time step, secrets AES-256-GCM encrypted, and the `amr` claim in every access token ([MFA](#mfa)).
 - `EmailStr`-based email validation that rejects whitespace and control characters; `User-Agent` truncated to 512 and `X-Device-*` headers to 255 characters.
 - Error logs carry `error_type` and, for database errors, `db_error_type`, `sqlstate` and `constraint`, never the exception text (`log_unexpected_error` in `src/app/core/errors.py`). SQLAlchemy runs with `hide_parameters`; the database password is masked in logs.
 - Security headers on every response, the 500 included: `Content-Security-Policy: frame-ancestors 'none'`, plus `default-src 'none'` and `Cache-Control: no-store` under `API_PREFIX`; a validated request id; the client IP only from the ASGI scope, with proxy headers trusted only from `FORWARDED_ALLOW_IPS`.

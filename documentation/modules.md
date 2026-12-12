@@ -31,7 +31,7 @@ src/app/modules/notes/
   crud.py         queries
   service.py      business rules and the transaction
   tasks.py        the word-count task
-  router.py       the HTTP routes
+  router/         the HTTP routes: __init__.py and one file per route (notes.py)
   admin.py        a read-only admin view
 ```
 
@@ -370,16 +370,31 @@ async def count_words_task(note_id: str, db: TaskDbSession = TaskiqDepends()) ->
     logger.info("notes.word_count_stored", note_id=note_id, found=found)
 ```
 
-A task that must run on a schedule adds `schedule=[{"cron": "0 3 * * *"}]` (UTC). The only scheduled task of the built-in modules is `auth.cleanup` in `src/app/modules/auth/tasks.py`.
+A task that must run on a schedule adds `schedule=[{"cron": "0 3 * * *"}]` (UTC). The scheduled tasks of the built-in modules are `users.cleanup` in `src/app/modules/users/tasks.py` and `auth.cleanup` in `src/app/modules/auth/tasks.py`.
 
 ## Step 8: the routes
 
-`router.py` is thin: it validates through the models, calls one service function and returns a typed model. Every route declares `status_code`, a `summary` (imperative, at most 60 characters), a return annotation and the errors it can produce through `problem_responses(...)`. A route with `CurrentUser` lists `Unauthorized` (401) and `PasswordChangeRequiredError` (403 `password_change_required`): while an administrator's forced password change is pending, `CurrentUser` refuses the account on every route until the password is changed, with no code in the module ([authentication.md](authentication.md#forced-password-change)). `OptionalUser` treats such an account as anonymous (None). The permissive alias `CurrentUserAllowPasswordChange` is for the built-in profile and password routes only; a module never needs it. The docstring renders in Swagger, so write it for API consumers. The router carries its own `prefix` and `tags`; `create_app()` adds `API_PREFIX`. The routes that create, change or delete a note carry a per-user rate limit and, last, the `Idempotent` marker, so a client can retry them safely ([Making a route idempotent](module-features.md#making-a-route-idempotent)). The service still checks that the note belongs to the caller.
+The router is a package, always ([ADR 0032](adr/0032-code-follows-the-url-split.md)): `router/__init__.py` builds the module's router with its `prefix` and `tags` and includes one sub-router per route file; each file is named after the route it serves. A route file is thin: it validates through the models, calls one service function and returns a typed model. Every route declares `status_code`, a `summary` (imperative, at most 60 characters), a return annotation and the errors it can produce through `problem_responses(...)`. A route with `CurrentUser` lists `Unauthorized` (401) and `PasswordChangeRequiredError` (403 `password_change_required`): while an administrator's forced password change is pending, `CurrentUser` refuses the account on every route until the password is changed, with no code in the module ([authentication.md](authentication.md#forced-password-change)). `OptionalUser` treats such an account as anonymous (None). The permissive alias `CurrentUserAllowPasswordChange` is for the built-in profile and password routes only; a module never needs it. The docstring renders in Swagger, so write it for API consumers. The package's router carries the `prefix` and `tags`; `create_app()` adds `API_PREFIX`. The routes that create, change or delete a note carry a per-user rate limit and, last, the `Idempotent` marker, so a client can retry them safely ([Making a route idempotent](module-features.md#making-a-route-idempotent)). The service still checks that the note belongs to the caller.
 
-`src/app/modules/notes/router.py`:
+`src/app/modules/notes/router/__init__.py`:
 
 ```python
-"""HTTP routes of the notes module: the signed-in user's notes (`/notes`)."""
+"""HTTP routes of the notes module; one file per route, combined here."""
+
+from fastapi import APIRouter
+
+from app.modules.notes.router import notes
+
+router = APIRouter(prefix="/notes", tags=["notes"])
+router.include_router(notes.router)
+
+__all__ = ["router"]
+```
+
+`src/app/modules/notes/router/notes.py`:
+
+```python
+"""Routes under `/notes`: the signed-in user's notes."""
 
 import uuid
 
@@ -408,7 +423,7 @@ from app.modules.users import (
     by_user,
 )
 
-router = APIRouter(prefix="/notes", tags=["notes"])
+router = APIRouter()
 
 
 @router.post(
@@ -531,7 +546,7 @@ async def delete_note(
 
 ## Step 9: the admin view
 
-`admin.py` registers a read-only sqladmin view. Views never write directly: a change is an action that calls a service function and writes an audit event ([audit.md](audit.md#writing-an-event)) (see `src/app/modules/auth/admin.py` and [ADR 0006](adr/0006-slim-admin-via-services.md)). The panel is mounted only when `ADMIN_ENABLED` allows it.
+`admin.py` registers a read-only sqladmin view. Views never write directly: a change is an action that calls a service function and writes an audit event ([audit.md](audit.md#writing-an-event)) (see `src/app/modules/users/admin.py` and [ADR 0006](adr/0006-slim-admin-via-services.md)). The panel is mounted only when `ADMIN_ENABLED` allows it.
 
 `src/app/modules/notes/admin.py`:
 
@@ -1014,7 +1029,7 @@ uv run pytest
 
 | Test | Rule |
 |---|---|
-| `tests/unit/core/test_module_layout.py` | A module contains only the vocabulary files and a flat `templates/` folder (no `base.html`). |
+| `tests/unit/core/test_module_layout.py` | A module contains only the vocabulary files and a flat `templates/` folder (no `base.html`); `router` is always a flat package; `service`, `crud` and `schemas` are a file or a flat package, never both. |
 | `tests/unit/core/test_import_direction.py` | Every module package is listed in `MODULES` under its folder name; modules import `app.core`, not its submodules; the core never imports `app.modules`; a module imports only modules listed before it. |
 | `tests/unit/core/test_model_registry.py` | Importing `app.modules` registers exactly the tables of the modules' `models` files plus the core's own (`idempotency_keys`), without `ENVIRONMENT` and without reading settings; no other table exists; a declared `models` file maps at least one table. |
 | `tests/unit/core/test_idempotency.py` | A route with `Idempotent` uses POST, PUT, PATCH or DELETE, takes no form body, has at least one `rate_limit` before the marker, lists the marker last in its `dependencies`, and its OpenAPI operation documents the header and the idempotency errors. |

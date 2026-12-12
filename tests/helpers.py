@@ -24,6 +24,7 @@ from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
+import pyotp
 import pytest
 import redis as redis_sync
 from fastapi import FastAPI
@@ -89,6 +90,9 @@ NEW_PASSWORD = "NewPassword456!"
 # Marker values that must never reach a log line or Redis.
 PII_USERNAME = "zebra_user_91"
 PII_EMAIL = "zebra.mail91@example.com"
+# A valid TOTP_ENCRYPTION_KEY other than the public default (base64 of 32
+# bytes), for settings outside dev and unittest.
+STRONG_TOTP_ENCRYPTION_KEY = "dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHQ="
 
 # The lockout defaults the suite runs with (Settings defaults; no test
 # environment overrides them).
@@ -565,12 +569,12 @@ def active_session_count(db: Db, username: str) -> int:
     )
 
 
-# Audit events of the auth module about one user (its pseudonym as target).
+# Audit events of one type about one user (its pseudonym as target).
 _AUDIT_EVENTS = (
     "SELECT e.event_type, e.actor_type, e.actor_pseudonym, e.target_ref, "
     "e.details, p.ip_address, p.user_agent "
     "FROM audit_events e LEFT JOIN audit_event_pii p ON p.event_id = e.id "
-    "WHERE e.event_type = 'auth.' || :e"
+    "WHERE e.event_type = :e"
 )
 _AUDIT_TARGET = (
     " AND e.target_type = 'user' AND e.target_ref = ("
@@ -582,7 +586,10 @@ _AUDIT_TARGET = (
 def audit_events(
     db: Db, event: str, username: str | None = None
 ) -> Sequence[RowMapping]:
-    """The `auth.<event>` audit events, optionally about one user, oldest first.
+    """The audit events of type `event`, optionally about one user, oldest first.
+
+    `event` is the stored type with its module: `users.login_failed`,
+    `auth.login_success`.
 
     Each row has `event_type`, `actor_type`, `actor_pseudonym`, `target_ref`,
     `details` (a dict), `ip_address` and `user_agent`.
@@ -596,11 +603,11 @@ def audit_events(
 
 
 def audit_count(db: Db, event: str, username: str | None = None) -> int:
-    """Number of `auth.<event>` audit events, optionally about one user."""
+    """Number of audit events of type `event`, optionally about one user."""
     return len(audit_events(db, event, username))
 
 
-# The subject tells the mails apart (`app.modules.auth.tasks`).
+# The subject tells the mails apart (`app.modules.users.service.mail`).
 _KIND_BY_SUBJECT = {
     "Verify your email address": "verify",
     "Reset your password": "reset",
@@ -608,6 +615,9 @@ _KIND_BY_SUBJECT = {
     "Your account has been locked": "account_locked",
     "A change of your email address was requested": "email_change_requested",
     "Your email address was changed": "email_change_completed",
+    "Two-step verification was turned on": "mfa_enabled",
+    "Two-step verification was turned off": "mfa_disabled",
+    "A recovery code was used to sign in": "recovery_code_used",
 }
 _LINK = re.compile(r'href="([^"]+)"')
 
@@ -618,7 +628,8 @@ class CapturedEmail:
 
     to: str
     # A token mail: verify, reset, change_email. A notice: account_locked,
-    # email_change_requested, email_change_completed.
+    # email_change_requested, email_change_completed, mfa_enabled,
+    # mfa_disabled, recovery_code_used.
     kind: str
     token: str | None  # read from the link in the body; None in a notice
     username: str
@@ -886,6 +897,7 @@ def forge_access_token(
         "exp": now + timedelta(minutes=5),
         "iat": now,
         "nbf": now,
+        "amr": ["pwd"],
     }
     claims.update(overrides)
     for name in drop:
@@ -921,3 +933,98 @@ def assert_replayed(first: Response, retry: Response) -> None:
     assert "Idempotent-Replayed" not in first.headers
     assert retry.headers["X-Request-ID"] != first.headers["X-Request-ID"]
     assert "set-cookie" not in retry.headers
+
+
+MFA = "/api/v1/users/me/mfa"
+MFA_TOTP = f"{MFA}/totp"
+MFA_TOTP_CONFIRM = f"{MFA_TOTP}/confirm"
+MFA_RECOVERY_CODES = f"{MFA}/recovery-codes"
+LOGIN_MFA = "/api/v1/auth/login/mfa"
+
+
+def register_verified(
+    client: TestClient, captured_emails: CapturedEmails, username: str = "alice"
+) -> None:
+    """Register `username` and verify its address (notices go to verified ones)."""
+    register_ok(client, username=username)
+    r = verify_email(
+        client, captured_emails.latest_token(f"{username}@example.com", "verify")
+    )
+    assert r.status_code == 204, r.text
+
+
+@dataclass(frozen=True)
+class Enrolled:
+    """A signed-in user with TOTP turned on."""
+
+    access: str
+    refresh: str
+    secret: str
+    recovery_codes: list[str]
+
+
+def enrol_totp(client: TestClient, username: str = "alice") -> Enrolled:
+    """Sign in with the password and turn TOTP on; the cookie jar stays empty."""
+    tokens = login_tokens(client, username)
+    r = client.post(
+        MFA_TOTP, json={"current_password": PASSWORD}, headers=bearer(tokens.access)
+    )
+    assert r.status_code == 201, r.text
+    secret = r.json()["secret"]
+    r = client.post(
+        MFA_TOTP_CONFIRM,
+        json={"code": pyotp.TOTP(secret).now()},
+        headers=bearer(tokens.access),
+    )
+    assert r.status_code == 200, r.text
+    return Enrolled(tokens.access, tokens.refresh, secret, r.json()["recovery_codes"])
+
+
+def next_totp_code(secret: str) -> str:
+    """The code of the next step: newer than the setup's, inside the window."""
+    return pyotp.TOTP(secret).at(datetime.now(UTC) + timedelta(seconds=30))
+
+
+def wrong_totp_code(secret: str) -> str:
+    """A six-digit code that no step near now accepts."""
+    totp = pyotp.TOTP(secret)
+    now = datetime.now(UTC).timestamp()
+    near = {totp.at(now + offset) for offset in (-60, -30, 0, 30, 60)}
+    return next(c for c in (f"{i:06d}" for i in range(1_000_000)) if c not in near)
+
+
+def amr_of(access_token: str) -> list[str]:
+    """The `amr` claim of an access token (not verified)."""
+    claims: dict[str, Any] = jwt.decode(
+        access_token, options={"verify_signature": False}
+    )
+    return claims["amr"]
+
+
+def password_step(client: TestClient, username: str = "alice") -> dict[str, Any]:
+    """The password step of a login with MFA: the challenge."""
+    r = login(client, username=username)
+    assert r.status_code == 200, r.text
+    body: dict[str, Any] = r.json()
+    assert body["mfa_required"] is True, body
+    return body
+
+
+def mfa_step(
+    client: TestClient, challenge: dict[str, Any], code: str, method: str = "totp"
+) -> Response:
+    """POST /auth/login/mfa with the challenge of `password_step`."""
+    return client.post(
+        LOGIN_MFA,
+        json={
+            "challenge_token": challenge["challenge_token"],
+            "method": method,
+            "code": code,
+        },
+    )
+
+
+def assert_problem(r: Response, status: int, code: str) -> None:
+    """The response is a problem document with this status and code."""
+    assert r.status_code == status, r.text
+    assert r.json()["code"] == code

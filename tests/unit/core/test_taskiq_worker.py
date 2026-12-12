@@ -122,7 +122,7 @@ class TestRetries:
         assert scheduled.time is not None
         delay = (scheduled.time - before).total_seconds()
         assert 42 <= delay <= 42 + 1 + 5  # jitter adds up to 1 s
-        assert scheduled.task_name == "email.send_token_email"
+        assert scheduled.task_name == "auth.send_token_email"
         assert scheduled.task_id == "task-1"
         assert int(scheduled.labels["_retries"]) == 1
         # The failed attempt stores no result.

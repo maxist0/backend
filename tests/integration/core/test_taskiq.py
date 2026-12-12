@@ -239,7 +239,7 @@ def test_transient_failure_is_stored_as_a_json_retry_schedule() -> None:
         schedule = json.loads(raw)
         queued_ids = r.lrange(time_key, 0, -1)
 
-    assert schedule["task_name"] == "email.send_token_email"
+    assert schedule["task_name"] == "auth.send_token_email"
     assert schedule["task_id"] == "t-2"
     assert schedule["time"] is not None
     assert queued_ids == [schedule["schedule_id"].encode()]

@@ -71,8 +71,8 @@ class TestTolerated:
             "superseded",
             None,
         ]
-        assert audit_count(db, "refresh_reuse_tolerated", "alice") == 1
-        assert audit_count(db, "session_revoked", "alice") == 0
+        assert audit_count(db, "auth.refresh_reuse_tolerated", "alice") == 1
+        assert audit_count(db, "auth.session_revoked", "alice") == 0
         assert len(log_events(caplog, "auth.refresh_reuse_tolerated")) == 1
         # The new pair rotates normally.
         assert refresh_with(client, again.refresh)[0].status_code == 200
@@ -119,7 +119,7 @@ class TestTolerated:
             )
             == 1
         )
-        assert audit_count(db, "refresh_reuse_tolerated", "alice") == 1
+        assert audit_count(db, "auth.refresh_reuse_tolerated", "alice") == 1
 
 
 class TestStillReuse:
@@ -200,7 +200,7 @@ class TestStillReuse:
 
         assert r.status_code == 401
         assert _live_sessions(db) == 0
-        assert audit_count(db, "refresh_reuse_tolerated", "alice") == 0
+        assert audit_count(db, "auth.refresh_reuse_tolerated", "alice") == 0
 
     def test_logout_with_the_previous_token_stays_reuse(
         self, client: TestClient, db: Db, alice: Tokens
@@ -230,4 +230,4 @@ class TestStillReuse:
 
         assert sorted(r.status_code for r in responses) == [200, 401]
         _assert_family_revoked(db)
-        assert audit_count(db, "refresh_reuse_tolerated", "alice") == 1
+        assert audit_count(db, "auth.refresh_reuse_tolerated", "alice") == 1

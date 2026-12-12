@@ -1,10 +1,14 @@
-"""Built-in users module: the `User` entity, profile and the current user.
+"""Built-in users module: the account and everything the signed-in user manages.
 
-Other modules use the names in `__all__`; it depends on no other module.
+The `User` entity, its credentials, sessions, email tokens and MFA methods,
+the routes under `/users/me`, and the building blocks the sign-in flows of
+the auth module use. Other modules use the names in `__all__`; it depends on
+no other module (ADR 0032).
 """
 
-from app.core import Module
-from app.modules.users import models
+from app.core import AdminContribution, Module, Subscription
+from app.modules.users import models, service, tasks
+from app.modules.users.admin import VIEWS
 from app.modules.users.dependencies import (
     CurrentUser,
     Idempotent,
@@ -16,7 +20,26 @@ from app.modules.users.models import User
 from app.modules.users.router import router
 
 # Every other module depends on the user entity, so it has no kill switch.
-module = Module(name="users", router=router, models=models, can_disable=False)
+module = Module(
+    name="users",
+    router=router,
+    models=models,
+    tasks=tasks,
+    can_disable=False,
+    audit_events=service.AuditEventType,
+    topics=service.TOPICS,
+    subscriptions=(
+        Subscription(service.EMAIL_TOKEN_ISSUED, tasks.send_token_email_task),
+        Subscription(service.ACCOUNT_LOCKED, tasks.send_account_locked_notice_task),
+        Subscription(
+            service.EMAIL_CHANGE_REQUESTED,
+            tasks.send_email_change_requested_notice_task,
+        ),
+        Subscription(service.MFA_ENABLED, tasks.send_mfa_enabled_notice_task),
+        Subscription(service.MFA_DISABLED, tasks.send_mfa_disabled_notice_task),
+    ),
+    admin=AdminContribution(views=VIEWS),
+)
 
 __all__ = [
     "CurrentUser",

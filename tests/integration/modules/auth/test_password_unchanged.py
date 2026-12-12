@@ -64,7 +64,7 @@ class TestPasswordChange:
         assert r.json()["code"] == "password_unchanged"
         assert _credential(db) == before
         assert db.scalar("SELECT failed_login_attempts FROM users") == 0
-        assert audit_count(db, "password_changed", "alice") == 0
+        assert audit_count(db, "users.password_changed", "alice") == 0
 
     def test_a_wrong_current_password_is_still_wrong_password(
         self, client: TestClient, alice: Tokens

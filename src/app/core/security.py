@@ -10,7 +10,7 @@ import hmac
 import secrets
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Final
@@ -37,13 +37,29 @@ class TokenData(BaseModel):
     session_id: str
     # Claim `iat` in whole seconds since the epoch (JWT NumericDate).
     issued_at: int
+    # Claim `amr` (RFC 8176): how the session's login was authenticated,
+    # for example `("pwd",)` or `("pwd", "otp", "mfa")`.
+    amr: tuple[str, ...]
 
 
 # Pinned in code, never taken from configuration or from the token header
 # (RFC 8725 section 3.1, OWASP JWT cheat sheet).
 JWT_ALGORITHM: Final = "HS256"
 # Claims every access token must carry; PyJWT rejects tokens without them.
-_REQUIRED_CLAIMS: Final = ["exp", "iat", "nbf", "sub", "jti", "sid", "iss", "aud"]
+_REQUIRED_CLAIMS: Final = [
+    "exp",
+    "iat",
+    "nbf",
+    "sub",
+    "jti",
+    "sid",
+    "iss",
+    "aud",
+    "amr",
+]
+# Bounds of the `amr` claim: a few short method names (RFC 8176 section 2).
+_MAX_AMR_VALUES: Final = 8
+_MAX_AMR_VALUE_LENGTH: Final = 16
 # Explicit typing (RFC 8725 section 3.11, RFC 9068 section 2.1): another kind
 # of JWT signed with the same key is never taken for an access token.
 ACCESS_TOKEN_TYPE: Final = "at+jwt"  # noqa: S105 - the `typ` header value, not a secret
@@ -53,6 +69,8 @@ def create_access_token(
     user_id: str,
     session_id: str,
     expires_delta: timedelta | None = None,
+    *,
+    amr: Sequence[str],
 ) -> str:
     """Create a JWT access token.
 
@@ -62,6 +80,8 @@ def create_access_token(
             stable across refresh rotation and identifies the caller's
             session.
         expires_delta: Lifetime; `ACCESS_TOKEN_EXPIRE_MINUTES` by default.
+        amr: The authentication methods of the session's login (claim
+            `amr`, RFC 8176), at least one.
 
     Returns:
         The signed token with the `typ` header `at+jwt`.
@@ -80,6 +100,7 @@ def create_access_token(
         "exp": now + expires_delta,
         "iat": now,
         "nbf": now,
+        "amr": list(amr),
     }
 
     return jwt.encode(
@@ -149,13 +170,31 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
         logger.warning("jwt.invalid_token", reason="sid_not_uuid")
         return None
 
+    amr = _parse_amr(payload.get("amr"))
+    if amr is None:
+        logger.warning("jwt.invalid_token", reason="invalid_amr")
+        return None
+
     return TokenData(
         user_id=user_id,
         jti=jti,
         session_id=session_id,
         # PyJWT has already checked that `iat` converts with int().
         issued_at=int(payload["iat"]),
+        amr=amr,
     )
+
+
+def _parse_amr(value: object) -> tuple[str, ...] | None:
+    """Return the `amr` claim as a tuple, or None unless a short list of names."""
+    if not isinstance(value, list) or not 0 < len(value) <= _MAX_AMR_VALUES:
+        return None
+    if not all(
+        isinstance(item, str) and 0 < len(item) <= _MAX_AMR_VALUE_LENGTH
+        for item in value
+    ):
+        return None
+    return tuple(value)
 
 
 # One limiter per event loop (RunVar), like anyio's own default thread limiter.

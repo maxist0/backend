@@ -544,7 +544,7 @@ class TestTimedLockEnd:
 
         assert r.status_code == 401
         assert r.json()["code"] == "invalid_credentials"
-        last = audit_events(db, "login_failed", "alice")[-1]
+        last = audit_events(db, "users.login_failed", "alice")[-1]
         assert last["details"]["reason"] == "account_locked"
         assert db.scalar("SELECT is_locked FROM users") is True
 
@@ -563,7 +563,7 @@ class TestTimedLockEnd:
         assert row["is_locked"] is False
         assert row["locked_until"] is None
         assert row["failed_login_attempts"] == 0
-        assert audit_count(db, "account_unlocked", "alice") == 1
+        assert audit_count(db, "users.account_unlocked", "alice") == 1
 
     @pytest.mark.usefixtures("captured_emails")
     def test_failure_counter_restarts_after_the_lock_ended(

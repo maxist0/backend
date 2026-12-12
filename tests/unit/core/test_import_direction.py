@@ -1,4 +1,4 @@
-"""Imports point one way: `core <- users <- auth <- app modules` (ADR 0001, 0008).
+"""Imports point one way: `core <- users <- auth <- app modules` (ADR 0001, 0032).
 
 The allowed module-to-module direction comes from `MODULES` itself: a module
 is listed after the modules it depends on, so it may import only modules
@@ -127,17 +127,17 @@ def test_modules_import_the_core_only_through_its_facade() -> None:
 
 
 def _layer_packages() -> list[tuple[str, Path]]:
-    """`service`/`crud` packages of all modules, as (dotted name, directory)."""
+    """Layer packages of all modules, as (dotted name, directory)."""
     return [
         (f"{MODULES_PACKAGE}.{name}.{layer}", MODULES_DIR / name / layer)
         for name in _module_packages()
-        for layer in ("service", "crud")
+        for layer in ("service", "crud", "router", "schemas")
         if (MODULES_DIR / name / layer / "__init__.py").is_file()
     ]
 
 
 def test_layer_package_files_import_siblings_not_their_package() -> None:
-    """Files in a split `service`/`crud` import from a sibling, never the facade.
+    """Files in a layer package import from a sibling, never the facade.
 
     The package `__init__.py` imports every file; a file that imports it back
     depends on the import order and can see a half-initialised package.

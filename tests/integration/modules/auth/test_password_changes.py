@@ -40,11 +40,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
 from app.core import hash_password, verify_password
-from app.modules.auth.service import login as login_service
-from app.modules.auth.service import password as password_service
+from app.modules.auth.service import password_reset as reset_service
 from app.modules.auth.tasks import send_token_email_task
 from app.modules.users import User
 from app.modules.users.dependencies import get_optional_user
+from app.modules.users.service import credentials as login_service
+from app.modules.users.service import password as change_service
 from tests.helpers import (
     NEW_PASSWORD,
     PASSWORD,
@@ -142,7 +143,7 @@ class TestResetEndsEverySession:
         register_ok(client, username="alice")
         login_tokens(client, "alice")
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(password_service, "hash_password", _fail)
+        monkeypatch.setattr(reset_service, "hash_password", _fail)
 
         assert reset_password(client, token).status_code == 500
 
@@ -166,7 +167,7 @@ class TestResetEndsEverySession:
     ) -> None:
         register_ok(client, username="alice")
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(password_service, "hash_password", gate.wrap(hash_password))
+        monkeypatch.setattr(reset_service, "hash_password", gate.wrap(hash_password))
 
         pending = gate.background(reset_password, client, token)
         assert gate.reached.wait(30)
@@ -257,7 +258,7 @@ class TestChangeRacingAReset:
         register_ok(client, username="alice")
         access = login_tokens(client, "alice").access
         token = request_reset(client, captured_emails)
-        monkeypatch.setattr(password_service, "hash_password", gate.wrap(hash_password))
+        monkeypatch.setattr(change_service, "hash_password", gate.wrap(hash_password))
 
         pending = gate.background(change_password, client, access, new="Intruder123!")
         assert gate.reached.wait(30)
@@ -268,7 +269,7 @@ class TestChangeRacingAReset:
         assert r.status_code == 400
         assert r.json()["code"] == "wrong_password"
         assert db.scalar("SELECT failed_login_attempts FROM users") == 0
-        assert audit_count(db, "password_changed", "alice") == 0
+        assert audit_count(db, "users.password_changed", "alice") == 0
         assert login(client, username="alice", password=NEW_PASSWORD).status_code == 200
         assert (
             login(client, username="alice", password="Intruder123!").status_code == 401
@@ -505,7 +506,7 @@ class TestRehash:
         register_ok(client, username="alice")
         outdated = _outdated_hash()
         db.execute("UPDATE password_credentials SET password_hash = :h", h=outdated)
-        monkeypatch.setattr("app.modules.auth.crud.update_password_hash", _fail)
+        monkeypatch.setattr("app.modules.users.crud.update_password_hash", _fail)
         caplog.set_level(logging.INFO)
 
         r = login(client, username="alice")
@@ -517,13 +518,14 @@ class TestRehash:
         [event] = log_events(caplog, "auth.password_rehash_failed")
         assert event["error_type"] == "RuntimeError"
 
-    def test_a_password_change_during_the_rehash_is_kept(
+    def test_a_password_change_during_the_rehash_wins(
         self,
         client: TestClient,
         db: Db,
         monkeypatch: pytest.MonkeyPatch,
         gate: _Gate,
     ) -> None:
+        """The change is kept; the login that verified the old one gets no session."""
         register_ok(client, username="alice")
         access = login_tokens(client, "alice").access
         db.execute(
@@ -535,7 +537,8 @@ class TestRehash:
         assert gate.reached.wait(30)
         assert change_password(client, access, new=NEW_PASSWORD).status_code == 204
         gate.release.set()
-        assert pending.result(timeout=60).status_code == 200
+        assert pending.result(timeout=60).status_code == 401
+        assert active_session_count(db, "alice") == 1
         client.cookies.clear()
 
         assert login(client, username="alice", password=NEW_PASSWORD).status_code == 200
@@ -569,7 +572,7 @@ class TestLockRace:
         assert r.status_code == 401
         row = db.one("SELECT is_locked, locked_until > now() AS future FROM users")
         assert (row["is_locked"], row["future"]) == (True, True)
-        assert audit_count(db, "account_unlocked", "alice") == 0
+        assert audit_count(db, "users.account_unlocked", "alice") == 0
 
     def test_a_confirmation_refused_by_a_parallel_lock_is_audited(
         self, client: TestClient, db: Db, monkeypatch: pytest.MonkeyPatch
@@ -592,9 +595,9 @@ class TestLockRace:
 
         assert r.status_code == 400
         assert r.json()["code"] == "wrong_password"
-        assert [e["details"] for e in audit_events(db, "login_failed", "alice")] == [
-            {"context": "password_confirmation", "reason": "account_locked"}
-        ]
+        assert [
+            e["details"] for e in audit_events(db, "users.login_failed", "alice")
+        ] == [{"context": "password_confirmation", "reason": "account_locked"}]
 
 
 class TestLocksAreReleasedBeforeArgon2:
@@ -678,7 +681,7 @@ class TestLocksAreReleasedBeforeArgon2:
         access = login_tokens(client, "alice").access
         found: list[str] = []
         monkeypatch.setattr(
-            password_service,
+            change_service,
             "hash_password",
             self._spy(
                 db,
@@ -703,7 +706,7 @@ class TestLocksAreReleasedBeforeArgon2:
         token = request_reset(client, captured_emails)
         found: list[str] = []
         monkeypatch.setattr(
-            password_service,
+            reset_service,
             "hash_password",
             self._spy(
                 db,

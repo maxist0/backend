@@ -1,12 +1,12 @@
 ---
-status: accepted (amended by ADR 0018)
+status: accepted (amended by ADR 0018; the part "URLs follow the resource, code follows the responsibility" superseded by ADR 0032)
 date: 2026-11-16
 decision-makers: project owner
 ---
 
 # Fixed module layout, a users module separate from auth, and core consolidation
 
-Amends [ADR 0001](0001-core-and-module-contract.md).
+Amends [ADR 0001](0001-core-and-module-contract.md). Since 2026-12-12 the code follows the URL split instead: everything under `/users/me` is in `users`, the sign-in flows under `/auth` are in `auth`, and the account's data moved to `users` ([ADR 0032](0032-code-follows-the-url-split.md)).
 
 ## Context and Problem Statement
 

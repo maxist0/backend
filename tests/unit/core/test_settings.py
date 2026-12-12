@@ -14,7 +14,7 @@ from app.core.config import (
     database_settings,
     get_settings,
 )
-from tests.helpers import SettingsFactory
+from tests.helpers import STRONG_TOTP_ENCRYPTION_KEY, SettingsFactory
 
 
 class TestExplicitEnvironment:
@@ -107,6 +107,7 @@ class TestEnvLocal:
         fresh_settings.setenv("CORS_ORIGINS", '["https://app.example.com"]')
         fresh_settings.setenv("JWT_ISSUER", "https://api.example.com")
         fresh_settings.setenv("JWT_AUDIENCE", "https://api.example.com")
+        fresh_settings.setenv("TOTP_ENCRYPTION_KEY", STRONG_TOTP_ENCRYPTION_KEY)
         fresh_settings.setenv("ADMIN_ENABLED", "false")
 
         assert get_settings().APP_NAME == "api"

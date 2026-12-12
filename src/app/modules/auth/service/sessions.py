@@ -19,17 +19,17 @@ from app.core import (
     hit,
     utcnow,
 )
-from app.modules.auth import crud
 from app.modules.auth.errors import InvalidRefreshTokenError, SessionNotFoundError
-from app.modules.auth.models import Session
-from app.modules.auth.service._shared import (
+from app.modules.auth.service._shared import AMR_PASSWORD, AuditEventType, audit
+from app.modules.users import User
+from app.modules.users import crud as users_crud
+from app.modules.users.errors import InvalidCredentialsError
+from app.modules.users.models import Session
+from app.modules.users.service import (
     DEVICE_HEADER_MAX_LENGTH,
     USER_AGENT_MAX_LENGTH,
-    AuditEventType,
-    audit,
     bounded_header,
 )
-from app.modules.users import User
 
 logger = get_logger(__name__)
 
@@ -50,10 +50,12 @@ _REPLACED_REASONS = frozenset({"rotated", "superseded"})
 
 @dataclass(frozen=True)
 class SessionFamily:
-    """The rotation family of one login: its id and its absolute end."""
+    """The rotation family of one login: its id, its absolute end and `amr`."""
 
     id: uuid.UUID
     expires_at: datetime
+    # How the login was authenticated (RFC 8176), e.g. `("pwd",)`.
+    amr: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -74,11 +76,14 @@ async def create_session_tokens(
     request: Request | None = None,
     family: SessionFamily | None = None,
     session_id: uuid.UUID | None = None,
+    *,
+    amr: tuple[str, ...] = AMR_PASSWORD,
 ) -> SessionTokens:
     """Create an access token and a refresh token (persisted as a session).
 
     Commits the caller's transaction with the new session; for a rotation
-    that is the commit of the consumed predecessor too. See
+    that is the commit of the consumed predecessor too. A new password-only
+    login is refused if the account changed since the password check. See
     `documentation/authentication.md#tokens`.
 
     Args:
@@ -87,16 +92,26 @@ async def create_session_tokens(
         request: For the session's client address, user agent and device.
         family: The rotated session's family; None starts a new one (login).
         session_id: The id the rotated predecessor already points at.
+        amr: How a new login was authenticated; a rotation keeps the
+            family's.
 
     Returns:
         The access token, the raw refresh token and the lifetimes of both.
+
+    Raises:
+        InvalidCredentialsError: A password-only login, and since the
+            password was checked the account was blocked, its password
+            changed, or it confirmed an MFA method.
     """
+    if family is None and amr == AMR_PASSWORD:
+        await _refuse_changed_password_login(db, user)
     settings = get_settings()
     now = utcnow()
     if family is None:
         family = SessionFamily(
             id=uuid.uuid7(),
             expires_at=now + timedelta(days=settings.SESSION_MAX_LIFETIME_DAYS),
+            amr=amr,
         )
     access_lifetime = max(
         timedelta(0),
@@ -105,7 +120,9 @@ async def create_session_tokens(
             family.expires_at - now,
         ),
     )
-    access_token = create_access_token(str(user.id), str(family.id), access_lifetime)
+    access_token = create_access_token(
+        str(user.id), str(family.id), access_lifetime, amr=family.amr
+    )
 
     # The raw token goes to the client only; the session stores its hash.
     raw_refresh = secrets.token_urlsafe(32)
@@ -119,12 +136,13 @@ async def create_session_tokens(
         family_id=family.id,
         expires_at=refresh_expires_at,
         family_expires_at=family.expires_at,
+        amr=list(family.amr),
         device_id=bounded_header(request, "x-device-id", DEVICE_HEADER_MAX_LENGTH),
         device_name=bounded_header(request, "x-device-name", DEVICE_HEADER_MAX_LENGTH),
         ip_address=request.client.host if request and request.client else None,
         user_agent=bounded_header(request, "user-agent", USER_AGENT_MAX_LENGTH),
     )
-    await crud.create_session(db, session)
+    await users_crud.create_session(db, session)
     await db.commit()
 
     return SessionTokens(
@@ -133,6 +151,32 @@ async def create_session_tokens(
         expires_in=int(access_lifetime.total_seconds()),
         refresh_max_age=max(0, int((refresh_expires_at - now).total_seconds())),
     )
+
+
+async def _refuse_changed_password_login(db: AsyncSession, user: User) -> None:
+    """Refuse a password-only session if the account changed since the login.
+
+    The login committed its success before this transaction, and may have
+    rehashed in between. A password reset or change, a block or a TOTP
+    setup committed meanwhile revoked the sessions it saw, so this one must
+    not appear after it. Under the user lock, the order is fixed. See
+    `documentation/authentication.md#mfa`.
+    """
+    user_id = user.id
+    seen = user.password_changed_at
+    # Overwrites `user` with the row read under the lock (populate_existing).
+    current = await users_crud.lock_and_get_user(db, user_id)
+    if current is None or not current.is_active or current.is_admin_locked():
+        reason = "account_blocked"
+    elif current.password_changed_at != seen:
+        reason = "password_changed"
+    elif await users_crud.has_mfa(db, user_id):
+        reason = "mfa_enabled"
+    else:
+        return
+    await db.rollback()
+    logger.warning("auth.login_overtaken", user_id=str(user_id), reason=reason)
+    raise InvalidCredentialsError
 
 
 async def refresh_session(
@@ -157,7 +201,7 @@ async def refresh_session(
     """
     token_hash_val = hash_token(raw_token)
 
-    owner = await crud.get_session_owner(db, token_hash_val)
+    owner = await users_crud.get_session_owner(db, token_hash_val)
     if owner is None:
         raise InvalidRefreshTokenError
     # Only a live token is counted: a rotated one must always reach the reuse
@@ -165,11 +209,11 @@ async def refresh_session(
     if owner.live:
         await hit("auth.refresh.family", "10/minute", key=str(owner.family_id))
 
-    user = await crud.lock_and_get_user(db, owner.user_id)
+    user = await users_crud.lock_and_get_user(db, owner.user_id)
     # A timed lock does not end sessions; only the admin lock does.
     if user is None or not user.is_active or user.is_admin_locked():
         # Not "rotated": a retry with the same cookie is a plain 401, not reuse.
-        revoked = await crud.revoke_family(
+        revoked = await users_crud.revoke_family(
             db, owner.user_id, owner.family_id, reason="account_disabled"
         )
         logger.warning(
@@ -191,12 +235,12 @@ async def refresh_session(
         raise InvalidRefreshTokenError
 
     successor_id = uuid.uuid7()
-    family_expires_at = await crud.rotate_session(db, token_hash_val, successor_id)
-    if family_expires_at is None:
-        sess = await crud.get_session_by_token_hash(db, token_hash_val)
+    rotated = await users_crud.rotate_session(db, token_hash_val, successor_id)
+    if rotated is None:
+        sess = await users_crud.get_session_by_token_hash(db, token_hash_val)
         if sess is not None and sess.revoke_reason == "rotated":
-            family_expires_at = await _tolerate_reuse(db, sess, successor_id, request)
-        if family_expires_at is None:
+            rotated = await _tolerate_reuse(db, sess, successor_id, request)
+        if rotated is None:
             if sess is not None and sess.revoke_reason in _REPLACED_REASONS:
                 await _revoke_reused_family(db, sess, request)
             await db.rollback()  # end the transaction: releases the user lock
@@ -207,7 +251,7 @@ async def refresh_session(
         db,
         user,
         request,
-        SessionFamily(owner.family_id, family_expires_at),
+        SessionFamily(owner.family_id, rotated.expires_at, tuple(rotated.amr)),
         session_id=successor_id,
     )
     logger.info("auth.token_refreshed")
@@ -219,23 +263,23 @@ async def _tolerate_reuse(
     sess: Session,
     successor_id: uuid.UUID,
     request: Request | None,
-) -> datetime | None:
+) -> users_crud.RotatedFamily | None:
     """Give a new pair to a rotated token presented again within the interval.
 
     Once, and only while its successor is unused; audited and counted. See
     `documentation/authentication.md#reuse-interval`.
 
     Returns:
-        The family's end for the new pair, or None if the reuse is not
-        tolerated (interval 0 or over, successor already used or revoked).
+        The family's end and `amr` for the new pair, or None if the reuse is
+        not tolerated (interval 0 or over, successor already used or revoked).
     """
     seconds = get_settings().REFRESH_TOKEN_REUSE_INTERVAL_SECONDS
     if seconds == 0:
         return None
-    family_expires_at = await crud.supersede_successor(
+    rotated = await users_crud.supersede_successor(
         db, sess.id, successor_id, timedelta(seconds=seconds)
     )
-    if family_expires_at is None:
+    if rotated is None:
         return None
     REFRESH_TOKEN_REUSE_TOLERATED.inc()
     logger.warning(
@@ -250,7 +294,7 @@ async def _tolerate_reuse(
         request,
         {"family_id": str(sess.family_id), "interval_seconds": seconds},
     )
-    return family_expires_at
+    return rotated
 
 
 async def _revoke_reused_family(
@@ -269,7 +313,7 @@ async def _revoke_reused_family(
         family_id=str(sess.family_id),
         user_id=str(sess.user_id),
     )
-    revoked = await crud.revoke_family(
+    revoked = await users_crud.revoke_family(
         db, sess.user_id, sess.family_id, reason="reuse_detected"
     )
     await audit(
@@ -307,11 +351,11 @@ async def logout_session(
             family is revoked.
     """
     token_hash_val = hash_token(raw_token)
-    owner = await crud.get_session_owner(db, token_hash_val)
+    owner = await users_crud.get_session_owner(db, token_hash_val)
     if owner is None:
         raise SessionNotFoundError
-    await crud.lock_user(db, owner.user_id)
-    sess = await crud.get_session_by_token_hash(db, token_hash_val)
+    await users_crud.lock_user(db, owner.user_id)
+    sess = await users_crud.get_session_by_token_hash(db, token_hash_val)
     if sess is None:
         await db.rollback()
         raise SessionNotFoundError
@@ -320,7 +364,7 @@ async def logout_session(
             await _revoke_reused_family(db, sess, request)
         await db.rollback()
         return
-    await crud.revoke_active_session(db, sess.id, reason="logout")
+    await users_crud.revoke_active_session(db, sess.id, reason="logout")
     await audit(
         db,
         AuditEventType.SESSION_REVOKED,
@@ -342,7 +386,7 @@ async def logout_all_sessions(
     Returns:
         The number of revoked sessions.
     """
-    revoked = await crud.revoke_user_sessions(db, user_id, reason="logout_all")
+    revoked = await users_crud.revoke_user_sessions(db, user_id, reason="logout_all")
     await audit(
         db,
         AuditEventType.SESSION_REVOKED,

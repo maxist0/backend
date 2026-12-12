@@ -313,7 +313,7 @@ def captured_emails(monkeypatch: pytest.MonkeyPatch) -> CapturedEmails:
     # Both lookups: `send_templated_email` asks `app.core.mail`, the mail
     # task checks the configuration through its own import.
     monkeypatch.setattr("app.core.mail.get_mailer", lambda: mailer)
-    monkeypatch.setattr("app.modules.auth.tasks.get_mailer", lambda: mailer)
+    monkeypatch.setattr("app.modules.users.service.mail.get_mailer", lambda: mailer)
     return emails
 
 

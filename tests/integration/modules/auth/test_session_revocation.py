@@ -137,7 +137,7 @@ class TestSessionRevocation:
         assert active_session_count(db, "alice") == 0
         assert refresh_with(client, a.refresh)[0].status_code == 401
         assert refresh_with(client, b.refresh)[0].status_code == 401
-        assert audit_count(db, "session_revoked", "alice") >= 1
+        assert audit_count(db, "auth.session_revoked", "alice") >= 1
 
     @pytest.mark.usefixtures("captured_emails")
     def test_logout_all_does_not_touch_other_users_sessions(

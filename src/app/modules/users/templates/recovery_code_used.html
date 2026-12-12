@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block title %}A recovery code was used to sign in{% endblock %}
+
+{% block header %}A recovery code was used to sign in{% endblock %}
+
+{% block content %}
+<p>Hi <strong>{{ username }}</strong>,</p>
+<p>Someone signed in to your account with your password and one of your recovery codes. That code no longer works.</p>
+<p>If you lost your authenticator app, set up a new one and create new recovery codes.</p>
+<p>If this wasn't you, your password and your recovery codes are known to someone else. Reset your password, create new recovery codes and contact support.</p>
+<a class="btn" href="{{ frontend_url }}">Open {{ app_name }}</a>
+{% endblock %}

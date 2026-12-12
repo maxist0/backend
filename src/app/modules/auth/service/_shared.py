@@ -1,28 +1,18 @@
-"""Helpers shared by the auth flows: audit events, headers, email tokens, topics."""
+"""Helpers shared by the auth flows: audit events, topics, `amr`, email tokens."""
 
-import secrets
 import uuid
 from collections.abc import Mapping
-from datetime import timedelta
 from enum import StrEnum
 from typing import NoReturn
 
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import (
-    ActorType,
-    AppError,
-    AuditValue,
-    get_logger,
-    hash_token,
-    publish,
-    record_audit,
-    utcnow,
-)
-from app.modules.auth import crud
+from app.core import ActorType, AppError, AuditValue, get_logger, publish
 from app.modules.auth.errors import TokenExpiredError, TokenInvalidError, TokenUsedError
-from app.modules.auth.models import EmailToken, EmailTokenPurpose
+from app.modules.users import crud as users_crud
+from app.modules.users.models import EmailTokenPurpose
+from app.modules.users.service import record_account_event
 
 logger = get_logger(__name__)
 
@@ -32,20 +22,14 @@ class AuditEventType(StrEnum):
 
     REGISTER = "register"
     LOGIN_SUCCESS = "login_success"
-    LOGIN_FAILED = "login_failed"
-    ACCOUNT_LOCKED = "account_locked"
-    ACCOUNT_UNLOCKED = "account_unlocked"
+    # The password of a login matched; it waits for the MFA code.
+    LOGIN_PASSWORD_VERIFIED = "login_password_verified"  # noqa: S105 - audit event name, not a secret
     EMAIL_VERIFICATION_SENT = "email_verification_sent"
     EMAIL_VERIFIED = "email_verified"
     EMAIL_CHANGED = "email_changed"
-    PASSWORD_CHANGED = "password_changed"  # noqa: S105 - audit event name, not a secret
     PASSWORD_RESET_REQUESTED = "password_reset_requested"  # noqa: S105 - audit event name, not a secret
     PASSWORD_RESET_COMPLETED = "password_reset_completed"  # noqa: S105 - audit event name, not a secret
     SESSION_REVOKED = "session_revoked"
-    ACCOUNT_DEACTIVATED = "account_deactivated"
-    ACCOUNT_REACTIVATED = "account_reactivated"
-    PASSWORD_CHANGE_FORCED = "password_change_forced"  # noqa: S105 - audit event name, not a secret
-    ACCOUNT_LOCKED_NOTICE_SENT = "account_locked_notice_sent"
     # The previous refresh token was presented again within
     # REFRESH_TOKEN_REUSE_INTERVAL_SECONDS and got a new pair.
     REFRESH_REUSE_TOLERATED = "refresh_reuse_tolerated"
@@ -54,34 +38,18 @@ class AuditEventType(StrEnum):
 # The `name` of the module in the package `__init__`.
 _MODULE = "auth"
 
-# The outbox topics of the module; the mail tasks subscribe to them
-# (`module` in the package `__init__`). Each message carries one row id.
+# The outbox topics of the module; its tasks subscribe to them and send the
+# mails through the users module. Each message carries one row id.
 EMAIL_TOKEN_ISSUED = "auth.email_token_issued"  # noqa: S105 - topic name, not a secret
-ACCOUNT_LOCKED = "auth.account_locked"
-EMAIL_CHANGE_REQUESTED = "auth.email_change_requested"
 EMAIL_CHANGE_COMPLETED = "auth.email_change_completed"
-TOPICS = (
-    EMAIL_TOKEN_ISSUED,
-    ACCOUNT_LOCKED,
-    EMAIL_CHANGE_REQUESTED,
-    EMAIL_CHANGE_COMPLETED,
-)
+RECOVERY_CODE_USED = "auth.recovery_code_used"
+TOPICS = (EMAIL_TOKEN_ISSUED, EMAIL_CHANGE_COMPLETED, RECOVERY_CODE_USED)
 
-# Header values are client-controlled; cut them to the column sizes of
-# `sessions` (models.py) and `audit_event_pii` before storing them.
-USER_AGENT_MAX_LENGTH = 512
-DEVICE_HEADER_MAX_LENGTH = 255
-
-# Counted from the request; a retried mail task keeps this expiry.
-EMAIL_TOKEN_LIFETIME = timedelta(hours=24)
-
-
-def bounded_header(request: Request | None, name: str, max_length: int) -> str | None:
-    """Return a request header cut to `max_length` characters (or None)."""
-    if request is None:
-        return None
-    value = request.headers.get(name)
-    return value[:max_length] if value is not None else None
+# The `amr` claim (RFC 8176) of a login: the password alone, with a TOTP
+# code, or with a recovery code (an MFA proof without a registered name).
+AMR_PASSWORD = ("pwd",)
+AMR_TOTP = ("pwd", "otp", "mfa")
+AMR_RECOVERY_CODE = ("pwd", "mfa")
 
 
 async def audit(
@@ -92,60 +60,11 @@ async def audit(
     details: Mapping[str, AuditValue] | None = None,
     *,
     actor: ActorType = ActorType.USER,
-    ip_address: str | None = None,
 ) -> None:
-    """Add an audit event about the account `user_id` to the caller's transaction.
-
-    The account is the event's target, and also its actor for
-    `ActorType.USER`. The client IP comes from `request`, or from
-    `ip_address` for callers without one (the admin panel actions). See
-    `documentation/audit.md#actors`.
-    """
-    if request is not None and request.client is not None:
-        ip_address = request.client.host
-    await record_audit(
-        db,
-        f"{_MODULE}.{event.value}",
-        actor_type=actor,
-        actor_user_id=user_id if actor is ActorType.USER else None,
-        target_user_id=user_id,
-        details=details,
-        ip_address=ip_address,
-        user_agent=bounded_header(request, "user-agent", USER_AGENT_MAX_LENGTH),
+    """Add an `auth.<event>` audit event about `user_id`; see `record_account_event`."""
+    await record_account_event(
+        db, f"{_MODULE}.{event.value}", user_id, request, details, actor=actor
     )
-
-
-async def open_email_token(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    purpose: EmailTokenPurpose,
-    valid_for: timedelta,
-    new_email: str | None = None,
-) -> uuid.UUID:
-    """Replace the user's open tokens of `purpose` by a new one; no commit.
-
-    The stored hash belongs to a value that is never sent; the worker
-    re-keys the token. See `documentation/authentication.md#emails`.
-
-    Returns:
-        The new token's id, for `publish_token_email` before the commit.
-    """
-    token_id = uuid.uuid7()
-    await crud.invalidate_tokens_for_user_purpose(db, user_id, purpose)
-    await crud.create_email_token(
-        db,
-        EmailToken(
-            id=token_id,
-            user_id=user_id,
-            purpose=purpose,
-            token_hash=hash_token(secrets.token_urlsafe(32)),
-            new_email=new_email,
-            # The clock of `users.password_changed_at`, compared at redemption.
-            created_at=utcnow(),
-            expires_at=utcnow() + valid_for,
-        ),
-    )
-    return token_id
 
 
 async def publish_token_email(db: AsyncSession, token_id: uuid.UUID) -> None:
@@ -158,7 +77,7 @@ async def publish_token_email(db: AsyncSession, token_id: uuid.UUID) -> None:
 
 
 def refuse_email_token(
-    state: crud.EmailTokenState | None, *purposes: EmailTokenPurpose
+    state: users_crud.EmailTokenState | None, *purposes: EmailTokenPurpose
 ) -> NoReturn:
     """Raise the error that names why an email token was refused.
 

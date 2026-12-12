@@ -61,12 +61,13 @@ Background work is a taskiq task ([ADR 0009](adr/0009-taskiq-redis-stream-broker
 
 **Retries.** A task with `retry_on_error=True` that raises `TransientTaskError` (or a transient database error) runs again after `TASKIQ_RETRY_DELAY_SECONDS`, at most `TASKIQ_RETRY_COUNT` times. Raise `TransientTaskError` only for errors that may pass (network, timeouts, a busy server); everything else fails at once. Its message must hold no personal data. Mail tasks raise `mail_delivery_error(exc) from None`, which picks the transient or the permanent mail error. A delayed retry is a JSON schedule in Redis (`taskiq_retry:*` in db 1) that the scheduler sends, so **a worker without a running scheduler never retries**. Retry schedules never expire (known issue 24).
 
-**Scheduled tasks.** A task with the label `schedule=[{"cron": "0 3 * * *"}]` runs on the scheduler. taskiq 0.13 matches cron fields against UTC, so the time is UTC on every host; do not set `cron_offset`. A periodic task must still be idempotent. Batch large deletes (one transaction per batch, `FOR UPDATE SKIP LOCKED`, no user lock), as `auth.cleanup` does. The built-in scheduled tasks:
+**Scheduled tasks.** A task with the label `schedule=[{"cron": "0 3 * * *"}]` runs on the scheduler. taskiq 0.13 matches cron fields against UTC, so the time is UTC on every host; do not set `cron_offset`. A periodic task must still be idempotent. Batch large deletes (one transaction per batch, `FOR UPDATE SKIP LOCKED`, no user lock), as `users.cleanup` does. The built-in scheduled tasks:
 
 | Task name | Schedule (UTC) | Purpose |
 |---|---|---|
 | `maintenance.taskiq_heartbeat` | every 5 minutes | logs `taskiq.heartbeat`, so worker and scheduler liveness is visible |
-| `auth.cleanup` | daily 03:00 | deletes ended sessions and closed email tokens after `AUTH_CLEANUP_RETENTION_DAYS` |
+| `users.cleanup` | daily 03:00 | deletes ended sessions and closed email tokens after `AUTH_CLEANUP_RETENTION_DAYS`, and MFA setups not confirmed within a day |
+| `auth.cleanup` | daily 03:00 | deletes login challenges that expired or were used |
 
 **Known limits.** There is no dead-letter queue and no delivery cap (known issue 21). When the scheduler fails to send a due retry, it does not try again until it restarts (known issue 22).
 

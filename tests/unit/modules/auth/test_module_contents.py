@@ -7,10 +7,9 @@ from tests.helpers import declared_tasks, module_tables
 # Queued messages carry these names; renaming one strands messages in Redis.
 TASK_NAMES = [
     "auth.cleanup",
-    "email.send_account_locked_notice",
-    "email.send_email_change_completed_notice",
-    "email.send_email_change_requested_notice",
-    "email.send_token_email",
+    "auth.send_email_change_completed_notice",
+    "auth.send_recovery_code_used_notice",
+    "auth.send_token_email",
 ]
 
 
@@ -19,11 +18,7 @@ def test_the_module_is_registered() -> None:
 
 
 def test_declares_its_tables() -> None:
-    assert module_tables(module) == {
-        "email_tokens",
-        "password_credentials",
-        "sessions",
-    }
+    assert module_tables(module) == {"login_challenges"}
 
 
 def test_declares_its_tasks_under_stable_names() -> None:

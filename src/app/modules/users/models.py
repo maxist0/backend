@@ -1,14 +1,41 @@
-"""ORM model of the users module: the `User` entity.
+"""ORM models of the users module: the account and what belongs to it.
 
-`User` has no relationships to other modules, so this module depends on none.
+The `User` entity, its password credential, sessions, email tokens, MFA
+methods and recovery codes. The sign-in flows that use them are in the auth
+module; this module depends on no other.
 """
 
+import uuid
 from datetime import datetime
+from enum import Enum as PyEnum
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, false, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    false,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core import Base, Timestamps, UUIDPrimaryKey, utcnow
+from app.core import (
+    Base,
+    CreatedAt,
+    Timestamps,
+    UUIDPrimaryKey,
+    utcnow,
+    value_enum,
+)
 
 # Names of the unique constraints, for telling conflicts apart
 # (`constraint_name`).
@@ -33,7 +60,7 @@ def lock_is_active(
 
 
 class User(UUIDPrimaryKey, Timestamps, Base):
-    """A user account; credentials and sessions belong to the auth module."""
+    """A user account."""
 
     __tablename__ = "users"
 
@@ -101,3 +128,205 @@ class User(UUIDPrimaryKey, Timestamps, Base):
         `documentation/authentication.md#two-kinds-of-lock`.
         """
         return self.is_locked and self.locked_until is None
+
+
+class PasswordCredential(UUIDPrimaryKey, Timestamps, Base):
+    """The Argon2 password hash of a user (one per user)."""
+
+    __tablename__ = "password_credentials"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+
+    def __str__(self) -> str:
+        """Label in the admin panel, without the hash."""
+        return f"PasswordCredential(user_id={self.user_id})"
+
+    user: Mapped[User] = relationship()
+
+
+class MfaMethodType(PyEnum):
+    """A kind of MFA method a user can set up; the column stores the values.
+
+    Only TOTP exists. A new method (SMS, email) adds a value here and a
+    migration that replaces the CHECK constraint; see
+    `documentation/authentication.md#mfa`.
+    """
+
+    TOTP = "totp"
+
+
+class MfaMethod(UUIDPrimaryKey, Timestamps, Base):
+    """An MFA method a user set up; pending until `confirmed_at` is set."""
+
+    __tablename__ = "mfa_methods"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    method: Mapped[MfaMethodType] = mapped_column(
+        value_enum(MfaMethodType), nullable=False
+    )
+    # TOTP: the shared secret, AES-256-GCM encrypted (`v1:<base64>`).
+    secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Where a delivered code goes (phone number, email address); for methods
+    # that send codes, none of which exists yet.
+    target: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # TOTP: the time step of the last accepted code; a code of this step or
+    # an earlier one is refused (RFC 6238 section 5.2).
+    last_used_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    def __str__(self) -> str:
+        """Label in the admin panel, without the secret."""
+        state = "confirmed" if self.confirmed_at else "pending"
+        return f"{self.method.value} ({state}, user_id={self.user_id})"
+
+    user: Mapped[User] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "method", name="uq_mfa_methods_user_id_method"),
+        Index("ix_mfa_methods_created_at", "created_at"),
+    )
+
+
+class MfaRecoveryCode(UUIDPrimaryKey, CreatedAt, Base):
+    """A single-use MFA recovery code; only its SHA-256 hash is stored."""
+
+    __tablename__ = "mfa_recovery_codes"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index("ix_mfa_recovery_codes_user_id_code_hash", "user_id", "code_hash"),
+    )
+
+
+class EmailTokenPurpose(PyEnum):
+    """What an email token proves; the column stores the values."""
+
+    VERIFY_EMAIL = "verify_email"
+    CHANGE_EMAIL = "change_email"
+    RESET_PASSWORD = "reset_password"  # noqa: S105 - token purpose, not a secret
+
+
+class EmailToken(UUIDPrimaryKey, CreatedAt, Base):
+    """A single-use token mailed to the user; only its SHA-256 hash is stored."""
+
+    __tablename__ = "email_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    purpose: Mapped[EmailTokenPurpose] = mapped_column(
+        value_enum(EmailTokenPurpose), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    new_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The address an email change replaced, for the notice to it.
+    previous_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    invalidated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    def __str__(self) -> str:
+        """Label in the admin panel, without the hash."""
+        return f"{self.purpose.value} (user_id={self.user_id})"
+
+    user: Mapped[User] = relationship()
+
+    __table_args__ = (
+        Index("ix_email_tokens_token_hash", "token_hash"),
+        Index("ix_email_tokens_expires_at", "expires_at"),
+        Index("ix_email_tokens_user_purpose", "user_id", "purpose"),
+    )
+
+
+class Session(UUIDPrimaryKey, CreatedAt, Base):
+    """A refresh-token session; rotated tokens stay for reuse detection."""
+
+    __tablename__ = "sessions"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    revoke_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The session that replaced this one. No foreign key: only followed by
+    # primary key, and a foreign key would only add work to the cleanup.
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Absolute end of the login's rotation family, copied on every rotation;
+    # no session of the family expires later (CHECK below).
+    family_expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    # Claim `amr` (RFC 8176) of the login, copied on every rotation.
+    amr: Mapped[list[str]] = mapped_column(
+        ARRAY(String(16)), nullable=False, server_default=text("'{pwd}'")
+    )
+
+    device_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    def __str__(self) -> str:
+        """Label in the admin panel, without the hash."""
+        status = "revoked" if self.is_revoked else "active"
+        device = self.device_name or "unknown"
+        return f"Session({status}, device={device}, ip={self.ip_address})"
+
+    user: Mapped[User] = relationship()
+
+    __table_args__ = (
+        Index("ix_sessions_user_id", "user_id"),
+        Index("ix_sessions_family_id", "family_id"),
+        # The cleanup task deletes in batches ordered by this column.
+        Index("ix_sessions_family_expires_at", "family_expires_at"),
+        CheckConstraint(
+            "expires_at <= family_expires_at", name="expires_within_family"
+        ),
+    )
