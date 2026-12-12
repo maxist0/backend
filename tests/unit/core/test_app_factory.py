@@ -43,6 +43,8 @@ class TestImport:
     def test_import_without_environment_fails_clearly(self) -> None:
         """No silent fallback to dev, even next to a .env.local."""
         env = {k: v for k, v in os.environ.items() if k != "ENVIRONMENT"}
+        # Plain traceback text: FORCE_COLOR (set in CI) makes Python colour it.
+        env["PYTHON_COLORS"] = "0"
 
         proc = subprocess.run(
             [sys.executable, "-c", "import app.main"],

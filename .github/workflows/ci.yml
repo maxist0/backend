@@ -22,7 +22,6 @@ env:
   # (tests/conftest.py).
   HYPOTHESIS_PROFILE: ci
   RUFF_OUTPUT_FORMAT: github
-  FORCE_COLOR: '1'
 
 jobs:
   quality:

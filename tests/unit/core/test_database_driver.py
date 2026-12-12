@@ -105,10 +105,12 @@ class TestEventLoopGuard:
 
         asyncio.run(_check(), loop_factory=LOOP_FACTORY)
 
-    @pytest.mark.skipif(
-        sys.platform != "win32", reason="ProactorEventLoop is Windows-only"
-    )
     def test_proactor_loop_is_refused_with_launch_hints(self) -> None:
+        # A check in the body, not `skipif`: ty narrows on `sys.platform` and
+        # so does not look for the Windows-only loop on other platforms.
+        if sys.platform != "win32":
+            pytest.skip("ProactorEventLoop is Windows-only")
+
         async def _check() -> None:
             database.ensure_supported_event_loop()
 

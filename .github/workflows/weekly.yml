@@ -12,7 +12,6 @@ permissions:
 
 env:
   UV_VERSION: '0.13.8'
-  FORCE_COLOR: '1'
 
 jobs:
   thorough:

@@ -442,7 +442,7 @@ def login_tokens(client: TestClient, username: str, password: str = PASSWORD) ->
     """
     r = login(client, username=username, password=password)
     assert r.status_code == 200, r.text
-    refresh = client.cookies.get("refresh_token")
+    refresh = r.cookies.get("refresh_token")
     assert refresh
     client.cookies.clear()
     return Tokens(access=r.json()["access_token"], refresh=refresh)
@@ -459,7 +459,9 @@ def refresh_with(
     r = client.post(
         "/api/v1/auth/refresh", headers={"Cookie": f"refresh_token={refresh_token}"}
     )
-    new_refresh = client.cookies.get("refresh_token")
+    # From this response's Set-Cookie, not the client's jar: parallel calls
+    # (`run_parallel`) share the jar, and another thread may clear it first.
+    new_refresh = r.cookies.get("refresh_token")
     client.cookies.clear()
     if r.status_code != 200:
         return r, None

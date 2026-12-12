@@ -224,6 +224,9 @@ extend-allowed-calls = ["sqlalchemy.orm.attributes.set_committed_value"]
 
 [tool.ty.environment]
 python-version = "3.14"
+# The platform of CI and the images. Without it ty assumes the machine's own,
+# so a Windows checkout passed what CI on Linux refused.
+python-platform = "linux"
 
 [tool.ty.src]
 # Applied migrations in alembic/versions are never edited, so they are not
