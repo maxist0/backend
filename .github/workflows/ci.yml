@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# A newer push to the same branch or PR cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: no job writes to the repository.
+permissions:
+  contents: read
+
+env:
+  # The uv used locally; a new uv is an explicit change, like the lock file.
+  UV_VERSION: '0.13.8'
+  # Hypothesis: no example database, the reproducing blob printed on failure
+  # (tests/conftest.py).
+  HYPOTHESIS_PROFILE: ci
+  RUFF_OUTPUT_FORMAT: github
+  FORCE_COLOR: '1'
+
+jobs:
+  quality:
+    name: Lock, lint (incl. security rules), format, types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-python: true
+      - name: uv.lock matches pyproject.toml
+        run: uv lock --check
+      # ty resolves imports against the installed packages, so the full dev
+      # environment is needed, not only the lint group.
+      - run: uv sync --locked
+      # The rule set includes `S` (flake8-bandit), the security lint.
+      - name: Ruff lint
+        run: uv run --no-sync ruff check src tests run.py alembic
+      - name: Ruff format
+        run: uv run --no-sync ruff format --check src tests run.py alembic
+      - name: Types (ty)
+        run: uv run --no-sync ty check
+
+  tests:
+    name: Tests (unit + integration, coverage gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-python: true
+      - run: uv sync --locked
+      # Testcontainers start Postgres and Redis on the runner's Docker. The
+      # suite includes the migration checks (pytest-alembic), the contract
+      # fuzzing (Schemathesis) and the property tests (Hypothesis); the order
+      # is random (pytest-randomly), and the seed is in the first lines of the
+      # log (`--randomly-seed=<n>` reproduces it).
+      - name: pytest
+        run: uv run --no-sync pytest --cov-report=xml
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      # Every package in uv.lock, all groups included; no install needed.
+      - name: uv audit
+        run: uv audit --frozen
+
+  # Single required status check for branch protection.
+  ci-ok:
+    name: CI passed
+    if: ${{ always() }}
+    needs: [quality, tests, audit]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any needed job failed or was cancelled
+        run: |
+          echo '${{ toJSON(needs) }}' | jq -e '[.[] | .result] | all(. == "success" or . == "skipped")'

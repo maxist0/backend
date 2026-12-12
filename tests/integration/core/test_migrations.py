@@ -7,7 +7,8 @@ see the values of a CHECK constraint, so the enum checks are compared with
 the models here. Everything is derived from `Base.metadata`, so a new
 module's tables are covered without an edit here. Alembic gets a `Config`
 without an ini file: the ini's logging setup would disable the loggers other
-tests assert on.
+tests assert on. pytest-alembic adds its step-by-step checks on the same
+scratch databases.
 """
 
 import re
@@ -18,6 +19,20 @@ from collections.abc import Iterator
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+# pytest-alembic's built-in checks, collected here with the fixtures below:
+# one head; every revision upgrades on its own; the models match the
+# migrated schema; every revision downgrades step by step to base and back.
+# Its experimental `test_downgrade_leaves_no_trace` cannot run here: it holds
+# one transaction around all revisions, and a revision with an
+# `autocommit_block()` must commit; the catalog comparison below replaces it.
+from pytest_alembic.tests import (  # noqa: F401 - collected as tests of this module
+    test_model_definitions_match_ddl,
+    test_single_head_revision,
+    test_up_down_consistency,
+    test_upgrade,
+)
 from sqlalchemy import Engine, Enum, create_engine, text
 from sqlalchemy.exc import OperationalError
 
@@ -62,6 +77,22 @@ def scratch_db(
             conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
 
 
+@pytest.fixture
+def alembic_config() -> Config:
+    """pytest-alembic's configuration: the scripts, without the ini file."""
+    return _alembic_config()
+
+
+@pytest.fixture
+def alembic_engine(scratch_db: Engine) -> Engine:
+    """pytest-alembic's database, a fresh scratch database per test.
+
+    `alembic/env.py` opens its own connection from `DB_NAME`, which
+    `scratch_db` points at the same database.
+    """
+    return scratch_db
+
+
 def _public_tables(engine: Engine) -> set[str]:
     with engine.connect() as conn:
         return set(
@@ -100,6 +131,98 @@ def test_round_trip_leaves_nothing_behind_and_matches_the_models(
 
     command.upgrade(cfg, "head")
     command.check(cfg)
+
+
+# What a revision can change, read from the catalog: relations with their
+# privileges, columns, constraints with their definitions, indexes, triggers,
+# functions, types, default privileges and extensions. Not compared: column
+# positions (a re-added column moves to the end) and Alembic's own
+# alembic_version, which the first upgrade creates and no downgrade drops.
+_SCHEMA_QUERIES = (
+    (
+        # No ACL means the owner's default privileges; a GRANT and its REVOKE
+        # leave them written out. acldefault() makes both read the same.
+        "SELECT 'relation', c.relname, c.relkind::text, coalesce(c.relacl,"
+        " acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::\"char\","
+        " c.relowner))::text"
+        " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE n.nspname = 'public'"
+    ),
+    (
+        "SELECT 'column', c.relname, a.attname,"
+        " format_type(a.atttypid, a.atttypmod) || ' notnull=' || a.attnotnull"
+        " || ' default=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '')"
+        " FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum"
+        " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')"
+        " AND a.attnum > 0 AND NOT a.attisdropped"
+    ),
+    (
+        "SELECT 'constraint', conrelid::regclass::text, conname,"
+        " pg_get_constraintdef(oid)"
+        " FROM pg_constraint WHERE connamespace = 'public'::regnamespace"
+    ),
+    (
+        "SELECT 'index', indexrelid::regclass::text, '', pg_get_indexdef(indexrelid)"
+        " FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid"
+        " WHERE c.relnamespace = 'public'::regnamespace"
+    ),
+    (
+        "SELECT 'trigger', tgrelid::regclass::text, tgname, pg_get_triggerdef(oid)"
+        " FROM pg_trigger WHERE NOT tgisinternal"
+    ),
+    (
+        "SELECT 'function', p.proname, pg_get_function_identity_arguments(p.oid),"
+        " p.prosrc || coalesce(p.proacl, acldefault('f'::\"char\", p.proowner))::text"
+        " FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace"
+    ),
+    (
+        "SELECT 'type', t.typname, t.typtype::text, ''"
+        " FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace"
+        " AND t.typtype IN ('e', 'd', 'r')"
+    ),
+    (
+        "SELECT 'default privileges', defaclrole::regrole::text, defaclobjtype::text,"
+        " defaclacl::text FROM pg_default_acl"
+    ),
+    "SELECT 'extension', extname, extversion, '' FROM pg_extension",
+)
+
+
+def _schema(engine: Engine) -> set[tuple[str, ...]]:
+    with engine.connect() as conn:
+        return {
+            tuple(row)
+            for query in _SCHEMA_QUERIES
+            for row in conn.execute(text(query))
+            if not str(row[1]).startswith("alembic_version")
+        }
+
+
+def test_every_downgrade_restores_the_schema_before_its_upgrade(
+    scratch_db: Engine,
+) -> None:
+    """Each revision, upgraded and downgraded once, leaves the catalog unchanged.
+
+    Revision by revision, with the commits the revisions make (an
+    `autocommit_block()` needs them), on a scratch database.
+    """
+    cfg = _alembic_config()
+    revisions = [
+        script.revision
+        for script in reversed(list(ScriptDirectory.from_config(cfg).walk_revisions()))
+    ]
+    previous = "base"
+    for revision in revisions:
+        before = _schema(scratch_db)
+
+        command.upgrade(cfg, revision)
+        command.downgrade(cfg, previous)
+
+        assert _schema(scratch_db) == before, f"the downgrade of {revision}"
+        command.upgrade(cfg, revision)
+        previous = revision
 
 
 def _enum_columns() -> list[tuple[str, str, Enum]]:

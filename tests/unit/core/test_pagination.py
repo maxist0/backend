@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import BaseModel
 
 from app import main
@@ -84,6 +86,17 @@ class TestCursor:
     )
     def test_anything_else_is_no_cursor(self, cursor: str) -> None:
         assert decode_cursor(cursor) is None
+
+    @given(st.uuids())
+    def test_every_key_round_trips(self, key: uuid.UUID) -> None:
+        assert decode_cursor(encode_cursor(key)) == key
+
+    @given(st.text(max_size=64) | st.from_regex(r"[A-Za-z0-9_-]{22}", fullmatch=True))
+    def test_any_text_is_a_canonical_cursor_or_none(self, cursor: str) -> None:
+        """Never raises; whatever it accepts is exactly the cursor we issue."""
+        key = decode_cursor(cursor)
+
+        assert key is None or encode_cursor(key) == cursor
 
 
 class TestParameters:

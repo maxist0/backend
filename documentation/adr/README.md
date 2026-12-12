@@ -36,5 +36,6 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0030](0030-type-checking-with-ty.md) | Type checking with ty as the only gate | accepted | 2026-12-11 | D6 |
 | [0031](0031-second-factor-totp-and-login-challenge.md) | MFA: TOTP with recovery codes, a login challenge, and a schema open for more methods | accepted | 2026-12-11 | |
 | [0032](0032-code-follows-the-url-split.md) | The code follows the URL split: `users` for `/users/me`, `auth` for `/auth`; router packages | accepted | 2026-12-12 | |
+| [0033](0033-ci-on-github-actions-and-test-tooling.md) | CI on GitHub Actions, with generated and mutation tests | accepted | 2026-12-12 | D5 |
 
 Conventions that follow from these decisions are in [AGENTS.md](../../AGENTS.md).

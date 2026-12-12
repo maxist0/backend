@@ -659,7 +659,7 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 
 ### Q2 CI and supply chain
 
-- [ ] CI platform (D5). Gates: `uv lock --check`, ruff, ty, pytest with coverage, `uv audit`, `alembic check`, gitleaks, semgrep, OpenAPI lint and a diff against the previous release.
+- [ ] CI platform (D5). **Done 2026-12-12** ([ADR 0033](adr/0033-ci-on-github-actions-and-test-tooling.md)): GitHub Actions with `uv lock --check`, ruff (including `S`), ty, pytest with coverage (`alembic check` and pytest-alembic inside), `uv audit`. Open: gitleaks, semgrep, OpenAPI lint and a diff against the previous release.
 - [ ] Image: build, Trivy and Grype, CycloneDX SBOM attached, cosign signature, SLSA provenance.
 - [ ] Renovate for `uv.lock`, base images and CI actions (pinned by SHA).
 - [ ] Conventional Commits enforced; changelog and version tags generated.
@@ -672,7 +672,7 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 ### Q4 Tests and performance
 
 - [ ] Every module item ships with the tests of the definition of done.
-- [ ] Schemathesis against the OpenAPI schema; mutation testing (mutmut) on `auth/service/` nightly.
+- [x] Schemathesis against the OpenAPI schema (every CI run, 10x weekly); mutation testing (mutmut) weekly on the unit-tested security building blocks ([ADR 0033](adr/0033-ci-on-github-actions-and-test-tooling.md)). Open: mutating `auth/service/` against the integration tests (needs a shared test database and serial runs).
 - [ ] k6 load baseline and documented SLOs.
 
 ### Q5 Documentation and compliance

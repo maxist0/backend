@@ -8,6 +8,7 @@ and the rules every module's marked routes follow.
 
 import hashlib
 import hmac
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -15,6 +16,8 @@ import pytest
 from fastapi import params
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import RouteContext, iter_route_contexts
+from hypothesis import given
+from hypothesis import strategies as st
 
 from app.core import idempotency
 from app.core.idempotency import (
@@ -27,6 +30,9 @@ from app.main import create_app
 from tests.helpers import SettingsFactory
 
 UUID_KEY = "019abcde-f012-7345-8678-9abcdef01234"
+# The documented key format (documentation/module-features.md), written out
+# here so a change of the parser's pattern fails a test.
+KEY_PATTERN = r"[A-Za-z0-9+/=_.:~-]{16,255}"
 SECRET = "s" * 40
 
 
@@ -72,6 +78,22 @@ class TestParseKey:
         with pytest.raises(IdempotencyKeyInvalidError):
             parse_key([UUID_KEY, UUID_KEY])
 
+    @given(st.from_regex(KEY_PATTERN, fullmatch=True), st.sampled_from(["", '"']))
+    def test_every_key_of_the_format_is_taken_bare_or_quoted(
+        self, key: str, quote: str
+    ) -> None:
+        assert parse_key([f"{quote}{key}{quote}"]) == key
+
+    @given(st.text(max_size=300))
+    def test_any_value_is_a_key_of_the_format_or_refused(self, value: str) -> None:
+        """No other exception escapes, and nothing outside the format passes."""
+        try:
+            key = parse_key([value])
+        except IdempotencyKeyInvalidError:
+            return
+        assert key is not None
+        assert re.fullmatch(KEY_PATTERN, key)
+
 
 class TestFingerprint:
     def _print(self, **overrides: Any) -> bytes:  # noqa: ANN401 - mixed str/bytes parts
@@ -105,6 +127,18 @@ class TestFingerprint:
     def test_parts_are_length_prefixed(self) -> None:
         """Moving bytes between parts never gives the same input."""
         assert self._print(path="/a", query=b"b") != self._print(path="/ab", query=b"")
+
+    @given(st.binary(min_size=1, max_size=64), st.data())
+    def test_no_split_of_the_same_bytes_collides(
+        self, data: bytes, draw: st.DataObject
+    ) -> None:
+        """Query and body cut from the same bytes at two points never match."""
+        cuts = st.integers(0, len(data))
+        first, second = draw.draw(st.lists(cuts, min_size=2, max_size=2, unique=True))
+
+        assert self._print(query=data[:first], body=data[first:]) != self._print(
+            query=data[:second], body=data[second:]
+        )
 
     def test_its_key_is_derived_not_the_secret(self) -> None:
         plain = hmac.new(SECRET.encode(), digestmod=hashlib.sha256).digest()

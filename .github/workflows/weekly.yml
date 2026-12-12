@@ -1,0 +1,70 @@
+name: Weekly deep tests
+
+# Weekly, not nightly: the repository is private and its Actions minutes are
+# limited. Start it by hand (workflow_dispatch) before a release.
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: '0.13.8'
+  FORCE_COLOR: '1'
+
+jobs:
+  thorough:
+    name: Full suite with 10x Hypothesis examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # 1000 examples per property test and per API operation (Schemathesis).
+      HYPOTHESIS_PROFILE: thorough
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-python: true
+      - run: uv sync --locked
+      # The per-test timeout of the daily run is too short for 1000 examples
+      # per operation; the job's own timeout still bounds the run.
+      - name: pytest
+        run: uv run --no-sync pytest --no-cov -o timeout=1800
+
+  mutation:
+    name: Mutation testing (mutmut)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HYPOTHESIS_PROFILE: mutation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-python: true
+      - run: uv sync --locked --group mutation
+      # Scope and test selection: [tool.mutmut] in pyproject.toml.
+      - name: mutmut run
+        run: uv run --no-sync mutmut run
+      # Report only: surviving mutants are reviewed, not a gate (yet).
+      - name: Surviving mutants
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '## Surviving mutants'
+            echo
+            echo '```'
+            uv run --no-sync mutmut results
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync mutmut results

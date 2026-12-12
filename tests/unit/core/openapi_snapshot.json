@@ -1174,6 +1174,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `bad_request`"
+          },
           "401": {
             "content": {
               "application/problem+json": {

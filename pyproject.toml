@@ -93,6 +93,17 @@ test = [
     # deprecates httpx; the app itself imports neither.
     "httpx2>=2.16.2",
     "time-machine>=3.6.0",
+    # Property-based tests of the pure helpers (verified 2026-12-12).
+    "hypothesis>=6.173.2",
+    # Generated requests against the OpenAPI contract
+    # (tests/integration/contract/test_openapi_fuzz.py).
+    "schemathesis>=4.35.3",
+    # Step-by-step migration checks (tests/integration/core/test_migrations.py).
+    "pytest-alembic>=0.13.2",
+    # Random test order on every run, so tests cannot depend on each other.
+    "pytest-randomly>=5.1.0",
+    # A hanging test fails instead of blocking the run (`timeout` below).
+    "pytest-timeout>=2.4.0",
 ]
 lint = [
     # Exact pin: ruff adds rules and changes defaults in minor releases, so a
@@ -109,6 +120,11 @@ dev = [
     # fastapi-cli, not fastapi[standard]: that extra also pulls
     # fastapi-cloud-cli, fastar and pydantic-extra-types. Images start via run.py.
     "fastapi-cli>=0.0.34",
+]
+# Mutation testing, run weekly in CI ([tool.mutmut]); not part of `dev`,
+# it pulls a TUI and a parser the daily loop does not need.
+mutation = [
+    "mutmut>=3.10.0",
 ]
 
 [tool.fastapi]
@@ -236,6 +252,12 @@ missing-type-argument = "error"
 [tool.pytest.ini_options]
 # The coverage threshold lives only in [tool.coverage.report].fail_under.
 addopts = "-v -ra --tb=short --cov=app --cov-report=term-missing"
+# Only tests/: mutmut leaves a rewritten copy of the suite in mutants/.
+testpaths = ["tests"]
+# Seconds per test, set-up included: the first integration test pulls and
+# starts the containers. The slowest test takes about 50 s (CLI commands that
+# wait for an unreachable Redis; measured 2026-12-12).
+timeout = 180
 markers = [
     "auth: tests related to authentication and authorization",
     "users: tests for user management",
@@ -261,6 +283,39 @@ filterwarnings = [
     # with tests/integration/core/test_cache.py::TestRedisClient::
     # test_cashews_still_calls_the_deprecated_redis_close once that test fails.
     "ignore:Call to deprecated close:DeprecationWarning:cashews",
+]
+
+[tool.mutmut]
+# Mutation testing: `uv run --group mutation mutmut run`, then `mutmut results`
+# (weekly in CI; documentation/testing.md#mutation-testing). Every mutant runs
+# in a process of its own, so only unit tests qualify: an integration run would
+# start its own containers per mutant. Mutated are the security building
+# blocks, and only the lines the selected tests execute: a surviving mutant is
+# an assertion that misses a change, not code without tests.
+source_paths = ["src"]
+only_mutate = [
+    "src/app/core/csrf.py",
+    "src/app/core/idempotency/guard.py",
+    "src/app/core/pagination.py",
+    "src/app/core/rate_limiting.py",
+    "src/app/core/security.py",
+    "src/app/modules/auth/service/*",
+    "src/app/modules/users/service/mfa.py",
+]
+mutate_only_covered_lines = true
+also_copy = ["alembic", "alembic.ini", ".env", "compose.dev.yaml", "run.py"]
+# Coverage is mutmut's own here; a fixed order keeps the runs comparable.
+pytest_add_cli_args = ["--no-cov", "-p", "no:randomly"]
+pytest_add_cli_args_test_selection = [
+    "tests/unit/core/test_access_token_amr.py",
+    "tests/unit/core/test_access_token_properties.py",
+    "tests/unit/core/test_csrf.py",
+    "tests/unit/core/test_idempotency.py",
+    "tests/unit/core/test_pagination.py",
+    "tests/unit/core/test_rate_limiting.py",
+    "tests/unit/core/test_security.py",
+    "tests/unit/modules/auth",
+    "tests/unit/modules/users/test_mfa_primitives.py",
 ]
 
 [tool.coverage.run]

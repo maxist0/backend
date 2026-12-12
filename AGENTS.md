@@ -36,6 +36,7 @@ uv run pytest tests/unit --no-cov           # fast loop, no Docker; the coverage
 uv run pytest                               # full suite (unit + integration, coverage gate); needs a running Docker daemon
 uv run pytest tests/integration -k "refresh" -x
 uv audit --frozen                           # known vulnerabilities of the locked dependencies
+HYPOTHESIS_PROFILE=mutation uv run --group mutation mutmut run   # mutation testing ([tool.mutmut]); weekly in CI
 uv lock --check                             # uv.lock matches pyproject.toml
 uv run alembic revision --autogenerate -m "describe_change"   # after model changes; ruff fixes and formats it (alembic.ini hooks), then review the file
 docker build -t api:latest .                # image
@@ -204,9 +205,11 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 - Layout: `tests/unit/{core,modules/<name>}` and `tests/integration/{core,contract,modules/<name>,admin}`. There is no backend e2e folder; frontend Playwright covers journeys.
 - Do not test third-party libraries. Guard our own configuration of them.
 - Each new endpoint gets: happy path, validation error, auth failure (missing, invalid, expired token), not-found or conflict, and one test proving the side effect (audit event, email, cache invalidation).
-- Tests are independent: the autouse `clean_db` fixture truncates the application tables **before** each test. Use the helpers in `tests/helpers.py` (`register`, `login`, `bearer`, `Db`, `log_events`, ...); add a shared helper there instead of a copy in a test module.
+- Tests are independent: the autouse `clean_db` fixture truncates the application tables **before** each test, and pytest-randomly runs them in a new order every time (the seed is printed; `--randomly-seed=<n>` repeats an order). Use the helpers in `tests/helpers.py` (`register`, `login`, `bearer`, `Db`, `log_events`, ...); add a shared helper there instead of a copy in a test module.
 - Every test must fail without the change it covers. Keep the suite deterministic (no sleeps, no real network).
 - The coverage threshold is enforced by pytest-cov on the full run; do not lower it to make a PR pass.
+- A new route is covered by the contract fuzzing (`tests/integration/contract/test_openapi_fuzz.py`) once it is in the OpenAPI snapshot: every status code it can answer must be documented. A pure function with a rule for every input gets a Hypothesis property test next to its example tests ([testing.md](documentation/testing.md#generated-tests)).
+- CI (GitHub Actions, `.github/workflows/`) runs the definition of done on every pull request; do not change the workflows without the owner's approval.
 
 ## Definition of done
 

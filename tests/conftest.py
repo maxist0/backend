@@ -1,7 +1,8 @@
 """Process-wide test setup shared by the unit and integration suites.
 
 This module only prepares the environment that must exist before the first
-`app` import and marks every test by the folder it lives in. Fixtures live in
+`app` import, selects the Hypothesis profile and marks every test by the
+folder it lives in. Fixtures live in
 `tests/unit/conftest.py` (no Docker) and `tests/integration/conftest.py`
 (Postgres and Redis containers). A module's own tests bring their own
 `conftest.py`; this file is never edited for a new module.
@@ -11,6 +12,35 @@ import os
 from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, settings
+
+# Hypothesis profiles, chosen with HYPOTHESIS_PROFILE (default `dev`). CI keeps
+# no example database between runs, so a failure prints the blob that
+# reproduces it (`@reproduce_failure`), and shared runners are too uneven for
+# a per-example deadline. `thorough` (the weekly CI run) searches ten times
+# as long.
+settings.register_profile("dev", max_examples=100)
+settings.register_profile(
+    "ci",
+    max_examples=100,
+    database=None,
+    deadline=None,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+settings.register_profile(
+    "thorough", parent=settings.get_profile("ci"), max_examples=1000
+)
+# mutmut: the same examples on every run, so a mutant is judged the same way
+# each time; mutmut calls a test class's methods again on new instances, which
+# the executor check would report (the test classes hold no state).
+settings.register_profile(
+    "mutation",
+    parent=settings.get_profile("ci"),
+    derandomize=True,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.differing_executors],
+)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 # ENVIRONMENT is required (no fallback to dev), and "unittest" never reads
 # .env.local.

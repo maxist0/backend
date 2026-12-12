@@ -101,7 +101,9 @@ async def login(
         SameSiteOnly,
         rate_limit("auth.login_mfa.ip", "20/minute", key=by_ip),
     ],
+    # 400 `bad_request`: a body that is not JSON (FastAPI's parse error).
     responses=problem_responses(
+        400,
         CrossSiteRequestError,
         LoginChallengeInvalidError,
         InvalidMfaCodeError,

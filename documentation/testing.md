@@ -111,6 +111,70 @@ The concrete names live in each module's tests: `tests/unit/modules/users/test_m
 
 `tests/unit/core/test_env_template.py` copies `.env` to `.env.local` in a temporary directory, removes every settings variable from the test environment and builds the app with `ENVIRONMENT=dev`. It also checks that the copy changes no setting: an empty `KEY=` would be an empty string instead of "unset", and a fixed value would go stale. A new setting therefore goes into the template with its default, or commented out.
 
+## Generated tests
+
+### Contract fuzzing (Schemathesis)
+
+`tests/integration/contract/test_openapi_fuzz.py` loads the committed snapshot (`tests/unit/core/openapi_snapshot.json`) and generates requests for every operation, valid ones and invalid ones. Each request goes through the suite's own `client`, signed in as one user per operation and with rate limits off (`without_rate_limits`), so the app runs exactly as in the other integration tests. Schemathesis only judges the answer:
+
+| Check | Fails when |
+|---|---|
+| `not_a_server_error` | the answer is a 5xx |
+| `status_code_conformance` | the status code is not documented for the operation |
+| `content_type_conformance`, `response_headers_conformance` | the content type or a documented header differs from the contract |
+| `response_schema_conformance` | the body does not match its schema |
+| `negative_data_rejection` | a request that violates the schema is not rejected with a 4xx |
+
+Checks that send requests of their own (`ignored_auth`, `unsupported_method`) would bypass the client and are not used. A failure prints the request as a `curl` command and the Hypothesis blob that reproduces it. A new module's routes are fuzzed as soon as they are in the snapshot.
+
+### Property tests (Hypothesis)
+
+The pure security helpers have property tests next to their example tests: cursors (`test_pagination.py`), access tokens (`test_access_token_properties.py`), idempotency keys and fingerprints (`test_idempotency.py`), TOTP, secret encryption and recovery codes (`tests/unit/modules/users/test_mfa_primitives.py`). Write one when a function has a rule that holds for every input (a round trip, "never raises", "the same for every spelling"); keep the example tests for the cases a reader should see.
+
+`tests/conftest.py` registers the profiles; `HYPOTHESIS_PROFILE` selects one:
+
+| Profile | Examples | Used by |
+|---|---|---|
+| `dev` (default) | 100 | local runs; failing examples are kept in `.hypothesis/` and tried first next time |
+| `ci` | 100 | `ci.yml`; no example database, prints the `@reproduce_failure` blob, no deadline |
+| `thorough` | 1000 | `weekly.yml` |
+| `mutation` | 100, the same on every run | mutmut |
+
+The number of examples per operation of the contract fuzzing follows the profile too.
+
+## Migrations
+
+`tests/integration/core/test_migrations.py` runs, each on a fresh scratch database, its own round trip and schema comparisons and pytest-alembic's four built-in checks: one head (`test_single_head_revision`), every revision upgrades on its own (`test_upgrade`), the models match the migrated schema (`test_model_definitions_match_ddl`), and every revision downgrades step by step (`test_up_down_consistency`). The plugin's fixtures `alembic_config` and `alembic_engine` are defined in that file; `alembic/env.py` connects by itself through `DB_NAME`, which `scratch_db` points at the scratch database.
+
+`test_every_downgrade_restores_the_schema_before_its_upgrade` upgrades and downgrades each revision once and compares the catalog before and after: relations and their privileges, columns with type, nullability and default, constraints with their definitions, indexes, triggers, functions, types, default privileges and extensions. A downgrade that leaves a column, an index or a grant behind fails it, which neither the round trip nor `test_up_down_consistency` notices. It replaces pytest-alembic's experimental `test_downgrade_leaves_no_trace`, which runs all revisions inside one transaction and so cannot run a revision with an `autocommit_block()`.
+
+## Order and timeouts
+
+- **Random order.** pytest-randomly shuffles the tests (modules, classes, functions) on every run and prints the seed in the header (`Using --randomly-seed=...`). Reproduce an order with `--randomly-seed=<n>` (or `--randomly-seed=last`); switch it off for a debugging session with `-p no:randomly`. A test that fails only in some orders depends on another test's state: fix the test, do not pin the order.
+- **Timeout.** `timeout` in `[tool.pytest.ini_options]` fails a test that runs longer, set-up included (the first integration test starts the containers). The weekly run raises it with `-o timeout=1800` for its larger example counts.
+
+## Mutation testing
+
+mutmut changes one spot of the code at a time (a `<` to `<=`, a constant, a removed call) and runs the tests that reach it. A mutant that survives is a change no test noticed. `[tool.mutmut]` in `pyproject.toml` sets the scope:
+
+- **Code:** the security building blocks (`core/security.py`, `core/csrf.py`, `core/rate_limiting.py`, `core/pagination.py`, `core/idempotency/guard.py`, `users/service/mfa.py`, `auth/service/`), and of those only the lines the selected tests execute (`mutate_only_covered_lines`).
+- **Tests:** the unit tests of these files. Every mutant runs in a process of its own, and an integration test would start its own containers in each. The architecture tests that parse the source (`test_import_direction.py`, `test_module_layout.py`) would read mutmut's rewritten copy, so they are not selected either.
+
+```bash
+HYPOTHESIS_PROFILE=mutation uv run --group mutation mutmut run   # Windows (spawn) and Linux (fork)
+uv run --group mutation mutmut results                           # the surviving mutants
+uv run --group mutation mutmut show <mutant>                     # the diff of one
+```
+
+The weekly CI job writes the surviving mutants to the job summary; it does not fail on them. For each survivor, add the assertion that kills it, or accept it when the change cannot matter (logging, an equivalent mutant).
+
 ## Continuous integration
 
-There is no CI pipeline yet (open decision D5, [Roadmap Q2](roadmap.md#q2-ci-and-supply-chain)). The gates in [README → Commands](../README.md#commands) are the checks a pipeline would run.
+GitHub Actions ([ADR 0033](adr/0033-ci-on-github-actions-and-test-tooling.md)):
+
+| Workflow | When | Jobs |
+|---|---|---|
+| `.github/workflows/ci.yml` | every pull request, every push to `master`, by hand | `uv lock --check`, ruff (including the `S` security rules), ruff format, ty; the full `pytest` run with the coverage gate on Testcontainers (`HYPOTHESIS_PROFILE=ci`); `uv audit --frozen`; `CI passed` collects them for branch protection |
+| `.github/workflows/weekly.yml` | Mondays 03:23 UTC, by hand | the full suite with `HYPOTHESIS_PROFILE=thorough`; mutmut with a report in the job summary |
+
+Actions are pinned by commit SHA with the version as a comment; uv is pinned by version (`UV_VERSION`). Weekly rather than nightly because the repository is private and its Actions minutes are limited. A red `ci.yml` run is reproduced locally with the same command (`uv run pytest`); for a Hypothesis failure, set `HYPOTHESIS_PROFILE=ci` and add the printed `@reproduce_failure` decorator; for an order-dependent failure, pass the printed seed.

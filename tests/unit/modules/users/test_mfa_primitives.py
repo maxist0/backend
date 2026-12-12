@@ -4,8 +4,11 @@ import re
 import uuid
 from datetime import UTC, datetime
 
+import pyotp
 import pytest
 from cryptography.exceptions import InvalidTag
+from hypothesis import assume, given
+from hypothesis import strategies as st
 
 from app.modules.users.service import (
     RECOVERY_CODE_COUNT,
@@ -26,6 +29,8 @@ RFC_VECTORS = [
     (1_234_567_890, "005924"),
     (2_000_000_000, "279037"),
 ]
+# Crockford base32, the documented alphabet of recovery codes.
+RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def _at(seconds: int) -> datetime:
@@ -53,8 +58,33 @@ class TestTotpStep:
     def test_anything_but_six_ascii_digits_is_refused(self, code: str) -> None:
         assert totp_step(RFC_SECRET, code, _at(RFC_VECTORS[3][0])) is None
 
+    # From the second step on: in the first 30 s after the epoch the window
+    # would reach step -1, which pyotp refuses; `now` is never that early.
+    @given(st.integers(min_value=30, max_value=2**33))
+    def test_the_code_of_any_moment_matches_its_step(self, seconds: int) -> None:
+        totp = pyotp.TOTP(RFC_SECRET)
+        code = totp.at(seconds)
+        # The latest matching step wins; skip the rare next step with the same code.
+        assume(totp.at(seconds + 30) != code)
+
+        assert totp_step(RFC_SECRET, code, _at(seconds)) == seconds // 30
+
+    @given(st.text(max_size=12))
+    def test_only_six_ascii_digits_can_match(self, code: str) -> None:
+        assume(not (len(code) == 6 and code.isascii() and code.isdigit()))
+
+        assert totp_step(RFC_SECRET, code, _at(RFC_VECTORS[3][0])) is None
+
 
 class TestSecretEncryption:
+    @given(st.text(max_size=64), st.uuids(), st.uuids())
+    def test_any_secret_round_trips_on_its_row(
+        self, secret: str, user_id: uuid.UUID, method_id: uuid.UUID
+    ) -> None:
+        stored = encrypt_secret(secret, user_id=user_id, method_id=method_id)
+
+        assert decrypt_secret(stored, user_id=user_id, method_id=method_id) == secret
+
     def test_round_trip(self) -> None:
         user_id, method_id = uuid.uuid7(), uuid.uuid7()
 
@@ -125,3 +155,24 @@ class TestRecoveryCodes:
     )
     def test_anything_else_is_no_code(self, typed: str) -> None:
         assert normalize_recovery_code(typed) is None
+
+    @given(st.text(RECOVERY_ALPHABET, min_size=16, max_size=16), st.data())
+    def test_any_spelling_of_a_code_gives_its_stored_form(
+        self, stored: str, data: st.DataObject
+    ) -> None:
+        separators = st.sampled_from(["", "", "-", " "])
+        typed = "".join(
+            data.draw(separators) + (ch.lower() if data.draw(st.booleans()) else ch)
+            for ch in stored
+        )
+
+        assert normalize_recovery_code(typed) == stored
+
+    @given(st.text(max_size=40))
+    def test_any_text_gives_no_code_or_a_stored_form(self, typed: str) -> None:
+        stored = normalize_recovery_code(typed)
+
+        if stored is not None:
+            assert len(stored) == 16
+            assert set(stored) <= set(RECOVERY_ALPHABET)
+            assert normalize_recovery_code(stored) == stored

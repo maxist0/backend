@@ -41,3 +41,7 @@ coverage.json
 
 .env.local
 .claude/
+
+# Test tool state: Hypothesis example database, mutmut's mutated copy
+.hypothesis/
+mutants/

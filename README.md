@@ -42,7 +42,7 @@ Versions are the locked ones in `uv.lock`.
 | Runtime config | Feature flags (per user, organization or percentage), runtime settings and a kill switch per module, changed with the CLI groups `flag` and `setting` without a restart; every process follows within a second, every change is audited ([ADR 0029](documentation/adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](documentation/runtime-config.md)) |
 | Observability | structlog JSON logs on stdout with request IDs, Prometheus metrics at `/metrics`, `/health`, `/health/startup` and `/health/ready` ([logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md)) |
 | Admin | sqladmin panel at `/admin`: read-only users, sessions and audit trail; every change is an audited action through the auth services; on by default only in `dev` |
-| Tooling | uv, ruff (strict rule set), ty as the type gate, pytest with Testcontainers, multi-stage Dockerfile |
+| Tooling | uv, ruff (strict rule set), ty as the type gate, pytest with Testcontainers, Schemathesis, Hypothesis, pytest-alembic and mutmut, GitHub Actions, multi-stage Dockerfile |
 | Deployment | Docker Swarm stack with Traefik and a monitoring stack in `deployment/` (git-ignored in this repository) |
 
 ## Quick start
@@ -124,7 +124,8 @@ To add your own feature, follow [documentation/modules.md](documentation/modules
 ```
 backend/
 ├── run.py                     # launcher: python run.py [dev|unittest] [--host] [--port] [--reload]
-├── pyproject.toml             # dependencies, uv groups, ruff, ty, pytest, coverage
+├── .github/workflows/         # CI (ci.yml on every change, weekly.yml deep tests)
+├── pyproject.toml             # dependencies, uv groups, ruff, ty, pytest, coverage, mutmut
 ├── uv.lock                    # locked dependency graph (commit it)
 ├── compose.dev.yaml           # local Postgres 18 and Redis 7
 ├── Dockerfile                 # multi-stage build, non-root runtime
@@ -370,6 +371,8 @@ uv run pytest tests/unit --no-cov                    # fast loop without Docker 
 uv run pytest tests/integration -k "refresh" -x      # a subset
 uv run alembic upgrade head                          # apply migrations to your local database
 uv run alembic revision --autogenerate -m "add_x"    # new migration; ruff fixes and formats it, then review it
+HYPOTHESIS_PROFILE=thorough uv run pytest --no-cov -o timeout=1800   # 10x generated examples, like the weekly CI run
+HYPOTHESIS_PROFILE=mutation uv run --group mutation mutmut run       # mutation testing ([tool.mutmut]); then `mutmut results`
 docker build -t api:latest .                         # image
 ```
 
@@ -382,6 +385,9 @@ Use `uv run ...`; never `pip install` or activate a virtualenv by hand. If `.ven
 - **Helpers** live in `tests/helpers.py`: `register`, `login`, `bearer`, `register_and_login`, the `Db` SQL helper, `run_task`, `log_events`, the `captured_emails` fixture's `CapturedEmails` and more. Add a shared helper there instead of copying one into a test module.
 - **OpenAPI snapshot.** `tests/unit/core/openapi_snapshot.json` is the committed API contract. After an intended contract change, regenerate it and review the diff: `UPDATE_OPENAPI_SNAPSHOT=1 uv run pytest tests/unit/core/test_openapi_contract.py`.
 - **Coverage.** `pytest` adds `--cov` through `addopts`; the threshold (`fail_under` in `[tool.coverage.report]`) applies to the full run.
+- **Generated tests.** Schemathesis sends generated requests to every operation of the OpenAPI snapshot and checks each answer against it; Hypothesis property tests cover the pure security helpers; pytest-alembic checks the migrations revision by revision.
+- **Order and time.** The order of the tests is random on every run (pytest-randomly prints the seed); a test that runs longer than `timeout` in `[tool.pytest.ini_options]` fails.
+- **CI.** GitHub Actions runs the gates above on every pull request and push to `master` (`.github/workflows/ci.yml`) and the deep tests weekly (`weekly.yml`): ten times the generated examples, and mutmut ([ADR 0033](documentation/adr/0033-ci-on-github-actions-and-test-tooling.md)).
 
 The strategy, fixtures and examples are in [documentation/testing.md](documentation/testing.md); the decision is [ADR 0007](documentation/adr/0007-test-split-unit-integration.md).
 
@@ -485,7 +491,7 @@ Decisions deliberately deferred. A decision that is taken gets an ADR, and its r
 | D2 | Admin panel | keep `sqladmin` and harden it, or remove it from the boilerplate | **Decided 2026-12-10:** one admin UI in the SPA, reachable only over WireGuard; sqladmin stays, embedded as an iframe behind ForwardAuth, writable outside `prod` and in `prod` only for an allowlist of tables. ADR 0021 follows with [Roadmap M2.6](documentation/roadmap.md#m26-admin) |
 | D3 | Authorization model | generic RBAC/permissions tables in the boilerplate, or leave `roles`/`permissions` placeholders | **Decided 2026-12-10:** dual-scope RBAC (platform and organization) in the database, permissions declared by modules, none in the JWT. **Refined 2026-12-11:** no authorization package or service; fixed role sets, several roles per member, groups, resource grants. See [ADR 0022](documentation/adr/0022-permissions-platform-roles-and-declared-permissions.md) and [ADR 0023](documentation/adr/0023-organizations-roles-groups-and-resource-access.md) (proposed until [Roadmap M1.1](documentation/roadmap.md#m11-permissions) and M1.2 are built) |
 | D4 | Rate limiting placement | in-app (`limits` + Redis) plus Traefik, or gateway only | **Decided 2026-11-23:** in the app, a core helper on cashews' Redis primitives (no `limits`), fail-open, keys as HMACs; Traefik's coarse per-address limit in the deploy round. See [ADR 0013](documentation/adr/0013-rate-limiting-in-the-app-on-redis.md) (implemented) |
-| D5 | CI platform | GitHub Actions, GitLab CI, other | undecided |
+| D5 | CI platform | GitHub Actions, GitLab CI, other | **Decided 2026-12-12:** GitHub Actions; `ci.yml` runs the gates on every pull request and push to `master`, `weekly.yml` the deep tests (10x Hypothesis examples, mutmut). See [ADR 0033](documentation/adr/0033-ci-on-github-actions-and-test-tooling.md) (implemented) |
 | D6 | Type checker | mypy strict as the gate with `ty` advisory, or pyright | **Decided 2026-11-22, revised 2026-12-11:** `ty` is the only type gate; mypy and pyright are gone. See [ADR 0030](documentation/adr/0030-type-checking-with-ty.md), which supersedes [ADR 0011](documentation/adr/0011-type-checking-mypy-and-pyright-strict.md) |
 | D7 | Repository layout | monorepo README at the root plus this file, one AGENTS.md per package | root overview and per-package files (in place) |
 | D8 | License and compliance scope | internal, or open source; whether CRA/NIS2 deliverables (SBOM, SECURITY.md, reporting process) are mandatory | treat as mandatory for an industrial product |
