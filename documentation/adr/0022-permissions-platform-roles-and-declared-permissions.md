@@ -156,6 +156,7 @@ Decisions of the owner while building M1.1. They amend the sections above; where
 ### Resolution and the check
 
 * **No Redis permission cache in M1.1.** Platform permissions are resolved from PostgreSQL on each check: one indexed query, with the closure precomputed in the registry. The versioned cache comes with M1.2 for organization permissions. This replaces the second bullet of "Checking" above.
+* **The cache is dropped (owner decision of 2026-12-12, built with M1.2).** Neither platform nor organization permissions are cached: both are resolved from PostgreSQL on each check, and the result is reused for the whole request. The histogram `authz_resolve_seconds{scope}` measures the resolution, and a cache is introduced only when it shows a need. This supersedes the previous bullet and the second bullet of "Checking" above. Reasons and the organization side: [ADR 0023](0023-organizations-roles-groups-and-resource-access.md#checking-no-cache).
 * **Stored permission names move to M1.2.** "A permission name stored in the database that the registry no longer knows is ignored and reported at startup" and the rename helper are not built: platform assignments store role names, a fixed enum, so nothing stored can go stale before organization roles store permission names.
 * The permission check answers `permission_denied` before `mfa_required`, so a user without the permission learns nothing from the answer.
 

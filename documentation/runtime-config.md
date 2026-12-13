@@ -118,7 +118,7 @@ When the snapshot is loaded, every row is checked against the registry:
 
 The service refuses all of these, so they appear only after a declaration changed or a row was written by hand. Rows are never deleted automatically; `flag clear` and `setting reset` remove them.
 
-`subject_id` has no foreign key: the core does not depend on `users` or on the organizations of roadmap M1.2. The account deletion of roadmap M1.4 must delete the user's overrides (`subject_type = 'user'`, index `ix_runtime_flag_overrides_subject`).
+`subject_id` has no foreign key: the core does not depend on `users` or on the table `organizations` of a module. The organization deletion of roadmap M1.4 must delete the organization's overrides (`subject_type = 'org'`) too. The account deletion of roadmap M1.4 must delete the user's overrides (`subject_type = 'user'`, index `ix_runtime_flag_overrides_subject`).
 
 ## Changing values
 

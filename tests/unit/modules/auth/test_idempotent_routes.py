@@ -25,6 +25,12 @@ MARKED = {
     ("PATCH", "/api/v1/users/me"),
     ("POST", "/api/v1/admin/permissions/assignments"),
     ("POST", "/api/v1/admin/permissions/assignments/{assignment_id}/revoke"),
+    ("POST", "/api/v1/orgs"),
+    ("PATCH", "/api/v1/orgs/{org_id}"),
+    ("DELETE", "/api/v1/orgs/{org_id}/members/{user_id}"),
+    ("POST", "/api/v1/orgs/{org_id}/members/me/leave"),
+    ("POST", "/api/v1/orgs/{org_id}/role-assignments"),
+    ("POST", "/api/v1/orgs/{org_id}/role-assignments/{assignment_id}/revoke"),
 }
 NEVER_MARKED = {
     ("POST", "/api/v1/auth/login"),

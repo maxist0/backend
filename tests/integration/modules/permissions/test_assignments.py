@@ -23,6 +23,7 @@ from tests.helpers import (
     audit_events,
     audit_events_mentioning,
     bearer,
+    db_clock,
     forge_mfa_access_token,
     idempotency_rows,
     insert_platform_role,
@@ -115,7 +116,7 @@ class TestGrant:
         self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
     ) -> None:
         bob = eligible("bob")
-        before = datetime.now(UTC)
+        before = db_clock(db)
 
         r = _grant(client, root, bob, "admin", reason="rota")
 
@@ -132,9 +133,7 @@ class TestGrant:
             None,
             None,
         )
-        assert before - timedelta(seconds=5) <= datetime.fromisoformat(
-            body["starts_at"]
-        )
+        assert before <= datetime.fromisoformat(body["starts_at"]) <= db_clock(db)
         row = db.one(
             "SELECT id FROM platform_role_assignments WHERE user_id = CAST(:u AS uuid)",
             u=bob,
@@ -189,17 +188,20 @@ class TestGrant:
         assert me.json() == {"roles": [], "permissions": []}
 
     def test_a_start_in_the_past_counts_as_now(
-        self, client: TestClient, root: Person, eligible: EligibleFactory
+        self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
     ) -> None:
-        """The history never claims the role was held before it was granted."""
+        """The history never claims the role was held before it was granted.
+
+        Bracketed with the database clock, the clock the start is written with.
+        """
         bob = eligible("bob")
-        before = datetime.now(UTC)
+        before = db_clock(db)
 
         r = _grant(client, root, bob, starts_at=_iso(before - timedelta(days=30)))
 
         assert r.status_code == 201, r.text
         starts = datetime.fromisoformat(r.json()["starts_at"])
-        assert before <= starts <= datetime.now(UTC)
+        assert before <= starts <= db_clock(db)
         assert r.json()["status"] == "active"
 
     def test_an_offset_other_than_utc_is_understood(
@@ -545,14 +547,14 @@ class TestIdempotentReplay:
 @pytest.mark.usefixtures("open_admin")
 class TestRevoke:
     def test_revoking_an_active_role_ends_it_now_and_the_holder_loses_access(
-        self, client: TestClient, root: Person, eligible: EligibleFactory
+        self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
     ) -> None:
         bob = eligible("bob")
         assignment = _grant(client, root, bob, "support").json()
         bob_token = forge_mfa_access_token(bob)
         catalogue = f"{PERMISSIONS_ADMIN}/catalogue"
         assert client.get(catalogue, headers=bearer(bob_token)).status_code == 200
-        before = datetime.now(UTC)
+        before = db_clock(db)
 
         r = _revoke(client, root, assignment["id"], reason="left the team")
 
@@ -562,7 +564,7 @@ class TestRevoke:
         assert body["revoked_by"] == root.id
         assert body["revoke_reason"] == "left the team"
         revoked_at = datetime.fromisoformat(body["revoked_at"])
-        assert before <= revoked_at <= datetime.now(UTC)
+        assert before <= revoked_at <= db_clock(db)
         assert datetime.fromisoformat(body["ends_at"]) == revoked_at
         assert body["starts_at"] == assignment["starts_at"]
         assert_problem(

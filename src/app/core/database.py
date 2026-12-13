@@ -12,15 +12,21 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, Request
-from sqlalchemy import DateTime, Enum, MetaData, Uuid, func, text
-from sqlalchemy.engine import URL
+from sqlalchemy import DateTime, Enum, MetaData, Uuid, event, func, select, text
+from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    Session,
+    SessionTransaction,
+    mapped_column,
+)
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -28,15 +34,19 @@ from app.core.logging import get_logger
 __all__ = [
     "MIGRATION_LOCK_KEY",
     "NAMING_CONVENTION",
+    "ORG_SETTING",
     "Base",
     "CreatedAt",
     "DbSession",
+    "OrgBoundSession",
     "Timestamps",
     "UUIDPrimaryKey",
     "UnsupportedEventLoopError",
+    "bind_org",
     "build_engine",
     "close_db",
     "create_session_factory",
+    "database_now",
     "ensure_supported_event_loop",
     "get_db",
     "init_db",
@@ -55,6 +65,17 @@ MIGRATION_LOCK_KEY = 0x6D69_6772_6174_65
 def utcnow() -> datetime:
     """Return the current time as a timezone-aware UTC `datetime`."""
     return datetime.now(UTC)
+
+
+async def database_now(db: AsyncSession) -> datetime:
+    """The database's `now()`: the start of the session's current transaction.
+
+    Time ranges that queries compare with `now()` (role assignments,
+    memberships) are written with this clock, not the application's: a
+    host clock ahead of the database would make a fresh grant look
+    scheduled to the next request.
+    """
+    return (await db.execute(select(func.now()))).scalar_one()
 
 
 # SQLAlchemy's recipe
@@ -203,9 +224,51 @@ def create_session_factory(
     return async_sessionmaker(
         bind=engine,
         class_=AsyncSession,
+        sync_session_class=OrgBoundSession,
         expire_on_commit=False,  # avoid implicit I/O after commit
         autoflush=False,
     )
+
+
+# The PostgreSQL setting the row-level security policies of organization
+# tables compare `org_id` with; documentation/database.md#row-level-security.
+ORG_SETTING = "app.org_id"
+_ORG_INFO_KEY = "app.org_id"
+_SET_ORG = text("SELECT set_config('app.org_id', :org_id, true)")
+
+
+class OrgBoundSession(Session):
+    """A session that re-applies its organization binding in every transaction.
+
+    `set_config(..., true)` lasts one transaction, and a service may commit
+    more than once per request; `bind_org` stores the id on the session so
+    the next transaction gets it too. Transaction-local, so it also works
+    through pgBouncer in transaction mode.
+    """
+
+
+@event.listens_for(OrgBoundSession, "after_begin")
+def _apply_org_binding(
+    session: Session, _transaction: SessionTransaction, connection: Connection
+) -> None:
+    org_id = session.info.get(_ORG_INFO_KEY)
+    if org_id is not None:
+        connection.execute(_SET_ORG, {"org_id": str(org_id)})
+
+
+async def bind_org(db: AsyncSession, org_id: uuid.UUID) -> None:
+    """Scope the session's organization tables to `org_id` (row-level security).
+
+    Applies at once and at the start of every later transaction of the
+    session. A session without a binding sees no row of an organization
+    table.
+
+    Args:
+        db: The request's or task's session.
+        org_id: The organization the caller acts in.
+    """
+    db.info[_ORG_INFO_KEY] = org_id
+    await db.execute(_SET_ORG, {"org_id": str(org_id)})
 
 
 def _redact_db_secrets(message: str, url: URL) -> str:

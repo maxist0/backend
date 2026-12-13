@@ -131,4 +131,31 @@ Built in roadmap item M1.6, tested with a test module; the first real consumer i
 
 ## More Information
 
-Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new).
+Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new). The implementation of slice 1 is described in [organizations.md](../organizations.md).
+
+## Amendments 2026-12-12
+
+Decisions of the owner while building M1.2 slice 1. They amend the sections above; where both speak, this list wins. The status stays proposed until the last slice is built.
+
+### Slices
+
+* **M1.2 is built in slices, each reviewed before the next.** Slice 1: organizations, memberships, the four default roles, role assignments to users, the owner rules, `require_org_permission`, row-level security, `members/me/permissions` and the catalogue. Slice 2: invitations. Slice 3: custom roles (changes, holder limits, the role-edit preview, the transfer endpoint, the report of stored permission names and the rename helper). Slice 4: groups, with the explain endpoint.
+* **Organization deletion moves to M1.4**, with the account's grace period. It leaves M1.2.
+
+### Row-level security
+
+* **Only tables inside one organization are isolated.** Today `org_roles` and `org_role_assignments`; the tables of later modules that hold an organization's data will be. This amends "Organization tables carry `org_id` and a row-level security policy": `organizations` and `memberships` have no policy. They are the index for lookups across organizations, and every query on them filters by the user or the organization explicitly.
+* The binding is `bind_org(db, org_id)` in the core; the session class re-applies it in every transaction of the session. `OrgMember` calls it for a route. See [database.md](../database.md#row-level-security).
+* `GET /orgs` lists the caller's memberships without roles, because row-level security hides the assignments of other organizations by design. A client reads the roles of one organization from `members/me/permissions`.
+
+### Checking: no cache
+
+* **There is no permission cache.** The second bullet of "Checking and caching" (the versioned Redis cache per user and organization) is dropped, and so are the cache parameters of `visible_to` in "Resource access": platform and organization permissions are resolved from PostgreSQL on each check, and the result is reused for the whole request through FastAPI's per-request dependency cache. The time is measured by the histogram `authz_resolve_seconds{scope}`. A cache is introduced only when the metric shows a need (README known issue 44).
+* Reasons: the answer is always correct inside the transaction that uses it; time boundaries are exact; there is no invalidation path that could leave a revoked permission alive; there is no Redis special case. The cost is one indexed query per protected request.
+* `sensitive` permissions need a step-up only from M1.3. `organizations:member.remove` and `organizations:role.assign` are sensitive in the catalogue until then.
+
+### Routes
+
+* **Invitations live under `/invitations/lookup` and `/invitations/accept`** in the module `organizations` (slice 2), not under `/auth/invitations/`. `auth` sits left of `organizations` in the import order, and the code follows the URL ([ADR 0032](0032-code-follows-the-url-split.md)). The frontend changes two URLs.
+* The catalogue route is `GET /orgs/{org_id}/permissions/catalogue`, spelled like the platform catalogue (the text above said `catalog`).
+* The module has a kill switch; it is not `can_disable=False`.

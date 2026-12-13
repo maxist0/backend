@@ -374,7 +374,7 @@ A task that must run on a schedule adds `schedule=[{"cron": "0 3 * * *"}]` (UTC)
 
 ## Step 8: the routes
 
-The router is a package, always ([ADR 0032](adr/0032-code-follows-the-url-split.md)): `router/__init__.py` builds the module's router with its `prefix` and `tags` and includes one sub-router per route file; each file is named after the route it serves. A route file is thin: it validates through the models, calls one service function and returns a typed model. Every route declares `status_code`, a `summary` (imperative, at most 60 characters), a return annotation and the errors it can produce through `problem_responses(...)`. A route with `CurrentUser` lists `Unauthorized` (401) and `PasswordChangeRequiredError` (403 `password_change_required`): while an administrator's forced password change is pending, `CurrentUser` refuses the account on every route until the password is changed, with no code in the module ([authentication.md](authentication.md#forced-password-change)). `OptionalUser` treats such an account as anonymous (None). The permissive alias `CurrentUserAllowPasswordChange` is for the built-in profile and password routes only; a module never needs it. The docstring renders in Swagger, so write it for API consumers. The package's router carries the `prefix` and `tags`; `create_app()` adds `API_PREFIX`. The routes that create, change or delete a note carry a per-user rate limit and, last, the `Idempotent` marker, so a client can retry them safely ([Making a route idempotent](module-features.md#making-a-route-idempotent)). The service still checks that the note belongs to the caller.
+The router is a package, always ([ADR 0032](adr/0032-code-follows-the-url-split.md)): `router/__init__.py` builds the module's router with its `prefix` and `tags` and includes one sub-router per route file; each file is named after the route it serves. A route file is thin: it validates through the models, calls one service function and returns a typed model. Every route declares `status_code`, a `summary` (imperative, at most 60 characters), a return annotation and the errors it can produce through `problem_responses(...)`. A route with `CurrentUser` lists `Unauthorized` (401) and `PasswordChangeRequiredError` (403 `password_change_required`): while an administrator's forced password change is pending, `CurrentUser` refuses the account on every route until the password is changed, with no code in the module ([authentication.md](authentication.md#forced-password-change)). `OptionalUser` treats such an account as anonymous (None). The permissive alias `CurrentUserAllowPasswordChange` is for the built-in profile and password routes only; a module never needs it. The docstring renders in Swagger, so write it for API consumers. The package's router carries the `tags`, and its `prefix` unless a route file has an empty path: FastAPI 0.163 refuses an included router whose route path and `include_router` prefix are both empty ("Prefix and path cannot be both empty"), so a route such as `@router.get("")` needs the prefix on the `include_router` call, as in the example below. `create_app()` adds `API_PREFIX`. The routes that create, change or delete a note carry a per-user rate limit and, last, the `Idempotent` marker, so a client can retry them safely ([Making a route idempotent](module-features.md#making-a-route-idempotent)). The service still checks that the note belongs to the caller.
 
 `src/app/modules/notes/router/__init__.py`:
 
@@ -385,8 +385,9 @@ from fastapi import APIRouter
 
 from app.modules.notes.router import notes
 
-router = APIRouter(prefix="/notes", tags=["notes"])
-router.include_router(notes.router)
+# The routes of `notes.py` have the path "", so the prefix goes on include_router.
+router = APIRouter(tags=["notes"])
+router.include_router(notes.router, prefix="/notes")
 
 __all__ = ["router"]
 ```
@@ -663,7 +664,7 @@ From now on `create_app()` mounts the router under `API_PREFIX`, the worker impo
 
 | Field | Naming | Read by |
 |---|---|---|
-| `permissions` | `Permission(name, scope, description, implies, own, sensitive, default_roles, default_roles_own)`; `name` is `<module>:<resource>.<action>`, scope `platform` or `organization`; fields and registry rules in [permissions.md](permissions.md#declaring-permissions) | the permission catalogue, `require_platform_permission` ([permissions.md](permissions.md#checking)) |
+| `permissions` | `Permission(name, scope, description, implies, own, sensitive, default_roles, default_roles_own)`; `name` is `<module>:<resource>.<action>`, scope `platform` or `organization`; fields and registry rules in [permissions.md](permissions.md#declaring-permissions) | the permission catalogue, `require_platform_permission` ([permissions.md](permissions.md#checking)), `require_org_permission` ([organizations.md](organizations.md#checking)) |
 | `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | `flag_enabled` ([runtime-config.md](runtime-config.md)) |
 | `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type; optional `minimum`, `maximum` (numbers) and `choices` | `runtime_setting` ([runtime-config.md](runtime-config.md)) |
 | `audit_events` | a `StrEnum`; written with `record_audit(db, "<module>.<value>", ...)` | the audit trail ([audit.md](audit.md)) |
@@ -686,7 +687,7 @@ max_length = runtime_setting("notes.max_length", int)
 
 An operator changes them at runtime with `python -m app.cli flag ...` and `setting ...`; every process sees the change within a second ([runtime-config.md](runtime-config.md)).
 
-A route that needs a platform permission lists `require_platform_permission("<module>:<resource>.<action>")` from `app.modules.users` in its `dependencies`, after the rate limit and before `Idempotent`, as the dependency of an admin route. A module never defines a role: it declares permissions, and the default roles that hold them, in `Permission` ([permissions.md](permissions.md)).
+A route that needs a platform permission lists `require_platform_permission("<module>:<resource>.<action>")` from `app.modules.users` in its `dependencies`, after the rate limit and before `Idempotent`, as the dependency of an admin route. A route under `/orgs/{org_id}/...` lists `require_org_permission("<module>:<resource>.<action>")` from `app.modules.organizations` in the same place and takes `member: OrgMember`; a table that holds an organization's data carries `org_id` and a row-level security policy ([module-features.md](module-features.md#guarding-organization-routes)). A module never defines a role: it declares permissions, and the default roles that hold them, in `Permission` ([permissions.md](permissions.md), [organizations.md](organizations.md)).
 
 A module's admin `router` is mounted under `<API_PREFIX>/admin/<module>`, outside the OpenAPI document. Until the admin session exists (M2.6) every request there gets 404. Admin routes live in the module's `router/` package, one file per route like the public ones, and the package exports a second router `admin_router` next to `router` (`src/app/modules/permissions/router/__init__.py` is the example); `Module(admin=AdminContribution(router=admin_router))` passes it on. A module without public routes leaves `router` empty. The registry is `app.state.registry` in the API; the worker builds the same one at import. Design: [ADR 0020](adr/0020-module-contract-v2.md).
 

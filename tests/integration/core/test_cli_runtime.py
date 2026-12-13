@@ -101,6 +101,7 @@ class TestFlag:
         assert lines == [
             ["module.audit.enabled", "off", "kill", "switch"],
             ["module.notes.enabled", "on", "(default)", "kill", "switch"],
+            ["module.organizations.enabled", "on", "(default)", "kill", "switch"],
             ["notes.pinning", "off", "(default)", "1", "overrides,", "public"],
             ["gone.flag", "on", "not", "declared", "(ignored)"],
         ]

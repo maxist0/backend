@@ -1102,3 +1102,171 @@ def remove_totp(
         json={"current_password": PASSWORD, "method": method, "code": code},
         headers=bearer(access),
     )
+
+
+ORGS = "/api/v1/orgs"
+DEFAULT_ORG_ROLES = ("owner", "admin", "member", "guest")
+
+
+def insert_organization(db: Db, created_by: str, name: str = "Acme") -> str:
+    """Write an organization with its four default roles as the owner; returns its id.
+
+    Nobody is a member yet: add them with `insert_membership` and
+    `insert_org_role_assignment`.
+    """
+    org_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO organizations (id, name, created_by) "
+        "VALUES (CAST(:id AS uuid), :name, CAST(:by AS uuid))",
+        id=org_id,
+        name=name,
+        by=created_by,
+    )
+    for key in DEFAULT_ORG_ROLES:
+        db.execute(
+            "INSERT INTO org_roles (id, org_id, builtin_key, name) "
+            "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), :key, :name)",
+            id=str(uuid.uuid7()),
+            org=org_id,
+            key=key,
+            name=key.capitalize(),
+        )
+    return org_id
+
+
+def org_role_id(db: Db, org_id: str, key: str) -> str:
+    """The id of the default role `key` of an organization."""
+    return str(
+        db.scalar(
+            "SELECT id FROM org_roles "
+            "WHERE org_id = CAST(:o AS uuid) AND builtin_key = :k",
+            o=org_id,
+            k=key,
+        )
+    )
+
+
+def insert_membership(
+    db: Db,
+    org_id: str,
+    user_id: str,
+    *,
+    starts: str = "-1 hour",
+    ends: str | None = None,
+    ended: bool = False,
+) -> str:
+    """Write a membership as the owner; returns its id.
+
+    The range is `[now() + starts, now() + ends)` as PostgreSQL intervals, so a
+    test makes an active, scheduled or ended membership with the database
+    clock. `ended=True` fills `ended_at`, as leaving or a removal does.
+    """
+    membership_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO memberships (id, org_id, user_id, valid, ended_at) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:user AS uuid), "
+        "tstzrange(now() + CAST(:starts AS interval), "
+        "now() + CAST(:ends AS interval), '[)'), "
+        "CASE WHEN CAST(:ended AS boolean) THEN now() END)",
+        id=membership_id,
+        org=org_id,
+        user=user_id,
+        starts=starts,
+        ends=ends,
+        ended=ended,
+    )
+    return membership_id
+
+
+def insert_org_role_assignment(
+    db: Db,
+    org_id: str,
+    role_id: str,
+    user_id: str,
+    *,
+    starts: str = "-1 hour",
+    ends: str | None = None,
+    revoked: bool = False,
+) -> str:
+    """Write a role assignment as the owner (RLS does not apply); returns its id.
+
+    The range is `[now() + starts, now() + ends)` as PostgreSQL intervals.
+    `revoked=True` sets `revoked_at`, as a revocation does.
+    """
+    assignment_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO org_role_assignments "
+        "(id, org_id, role_id, principal_type, principal_id, valid, revoked_at) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:role AS uuid), "
+        "'user', CAST(:user AS uuid), "
+        "tstzrange(now() + CAST(:starts AS interval), "
+        "now() + CAST(:ends AS interval), '[)'), "
+        "CASE WHEN CAST(:revoked AS boolean) THEN now() END)",
+        id=assignment_id,
+        org=org_id,
+        role=role_id,
+        user=user_id,
+        starts=starts,
+        ends=ends,
+        revoked=revoked,
+    )
+    return assignment_id
+
+
+def org_audit_events(db: Db, event: str, org_id: str) -> Sequence[RowMapping]:
+    """The audit events of type `event` of one organization, oldest first.
+
+    Each row has `actor_type`, `actor_pseudonym`, `target_ref`, `org_id`,
+    `details` and `ip_address`.
+    """
+    return db.rows(
+        "SELECT e.actor_type, e.actor_pseudonym, e.target_ref, e.org_id, "
+        "e.details, p.ip_address "
+        "FROM audit_events e LEFT JOIN audit_event_pii p ON p.event_id = e.id "
+        "WHERE e.event_type = :e AND e.org_id = CAST(:o AS uuid) ORDER BY e.id",
+        e=event,
+        o=org_id,
+    )
+
+
+def pseudonym_of(db: Db, user_id: str) -> str:
+    """The audit pseudonym of a user, as a string."""
+    return str(
+        db.scalar(
+            "SELECT pseudonym FROM audit_subjects WHERE user_id = CAST(:u AS uuid)",
+            u=user_id,
+        )
+    )
+
+
+def db_clock(db: Db) -> datetime:
+    """The database's current time (`clock_timestamp()`).
+
+    Bracket what the application wrote with the database clock (`now()`),
+    not with `datetime.now(UTC)`: the host and the database container can
+    differ by 100 ms and more.
+    """
+    value = db.scalar("SELECT clock_timestamp()")
+    assert isinstance(value, datetime)
+    return value
+
+
+def backdate_starts(db: Db, org_id: str) -> None:
+    """Move the starts the API wrote just now to an hour ago, by the database clock.
+
+    The API writes "starts now" with the database's `now()`, which is right.
+    But the Docker Desktop VM steps its clock back by about a second every 30
+    seconds (measured 2026-12-13: -1.05 s every 31 s), so for the next second a
+    range that started "now" has not started yet and the new owner is a
+    stranger. A fixture that founds an organization and then works for a while
+    shields itself with this. Starts further away than a minute (scheduled
+    ranges) stay.
+    """
+    for table in ("memberships", "org_role_assignments"):
+        db.execute(
+            f"UPDATE {table} SET valid = tstzrange(now() - interval '1 hour', "
+            "upper(valid), '[)') WHERE org_id = CAST(:o AS uuid) "
+            "AND lower(valid) BETWEEN now() - interval '1 minute' "
+            "AND now() + interval '1 minute'",
+            o=org_id,
+        )

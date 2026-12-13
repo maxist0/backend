@@ -25,7 +25,8 @@ The metrics, health endpoints and the monitoring stack of the backend. Form: ref
 | `auth_lockouts_total` | counter | none | `src/app/modules/users/service/credentials.py` |
 | `auth_refresh_token_reuse_total` | counter | none | `src/app/modules/auth/service/sessions.py` |
 | `auth_refresh_token_reuse_tolerated_total` | counter | none; previous refresh tokens presented again within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS` that got a new pair | `src/app/modules/auth/service/sessions.py` |
-| `authz_denied_total` | counter | `permission`; platform permission checks that refused the caller, `permission_denied` and `mfa_required` alike | `src/app/core/permissions/resolve.py` |
+| `authz_denied_total` | counter | `permission`; platform and organization permission checks that refused the caller, `permission_denied` and `mfa_required` alike. A non-member's 404 is not counted | `src/app/core/permissions/resolve.py` |
+| `authz_resolve_seconds` | histogram (0.5 ms to 250 ms buckets) | `scope`: `platform`, `organization`; the time to resolve a user's effective permissions (the roles query and the union), once per check on the platform side and once per request on the organization side. A cache is introduced only when this shows a need ([permissions.md](permissions.md#what-the-check-does)) | `src/app/core/permissions/resolve.py`, `src/app/modules/organizations/service/_shared.py` |
 | `rate_limit_rejections_total` | counter | `policy` (fixed names such as `auth.login.ip`) | `src/app/core/rate_limiting.py` |
 | `rate_limit_fail_open_total` | counter | `policy`; requests let through unchecked because Redis was unreachable | `src/app/core/rate_limiting.py` |
 | `idempotency_requests_total` | counter | `outcome`: `stored` (ran, response stored), `not_stored` (ran or refused; nothing stored), `replayed`, `in_use` (409), `outcome_unknown` (409, a lost result), `reused` (422), `invalid` (400) | `src/app/core/idempotency/guard.py` |

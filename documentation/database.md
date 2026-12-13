@@ -46,7 +46,7 @@ Pool values are **per process**. Every API process and every taskiq worker proce
 `src/app/core/database.py`:
 
 - `build_engine(settings)` creates the async engine: `pool_pre_ping=True` (stale connections are discarded), `hide_parameters=True` (bound values stay out of SQL error messages), `connect_timeout` from `DB_CONNECT_TIMEOUT`, no echo. It logs the URL with the password masked. psycopg prepares a statement on the server once it ran `prepare_threshold` (default 5) times on one connection. That is fine against PostgreSQL directly; behind PgBouncer in transaction mode it needs PgBouncer 1.21 or later with `max_prepared_statements`, or `prepare_threshold=None`.
-- `create_session_factory()` returns an `async_sessionmaker` with `expire_on_commit=False` and `autoflush=False`. `create_app()` creates it unbound; the lifespan binds it to the engine after a `SELECT 1` check and unbinds it on shutdown.
+- `create_session_factory()` returns an `async_sessionmaker` with `expire_on_commit=False`, `autoflush=False` and the session class `OrgBoundSession`, which re-applies an organization binding in every transaction ([Row-level security](#row-level-security)). `create_app()` creates it unbound; the lifespan binds it to the engine after a `SELECT 1` check and unbinds it on shutdown.
 - `DbSession` is `Annotated[AsyncSession, Depends(get_db)]`. Use it in routes and dependencies; never create an `AsyncSession` yourself. `get_db` rolls the session back when the request raises.
 - `Base` is the declarative base of every model. Its metadata carries SQLAlchemy's naming convention, so every constraint gets a deterministic name: `pk_<table>`, `uq_<table>_<column>`, `fk_<table>_<column>_<referred table>`, `ck_<table>_<name>`, `ix_<column label>` for an unnamed index ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
 - The mixins `UUIDPrimaryKey`, `CreatedAt` and `Timestamps` and the column type helper `value_enum` give a model the conventions below ([Model conventions](#model-conventions)).
@@ -67,6 +67,7 @@ Every table of the built-in modules follows these rules, and a new module gets t
 | Constraint names | from the naming convention; give a CHECK constraint a short `name`, the convention adds the prefix and the table |
 | Indexes | one for every foreign key and every filter or sort column, named explicitly or by the convention |
 | Case-insensitive uniqueness | a unique index on `lower(column)`, and queries that filter on the same expression |
+| Data of one organization | an `org_id` column, an index on it and a row-level security policy ([Row-level security](#row-level-security)) |
 
 **Changing an enum.** Adding or removing a value is a migration: drop the CHECK constraint and create it with the new values (`op.drop_constraint("ck_<table>_<name>", "<table>", type_="check")`, then `op.create_check_constraint(...)`). Autogenerate does not detect a changed value, and `alembic check` does not either; `tests/integration/core/test_migrations.py` fails until the migration exists. Remove a value only after no row holds it. On a large table create the new constraint `NOT VALID` and validate it in a second step, so the table is not locked while every row is checked: `op.create_check_constraint(..., postgresql_not_valid=True)`, then `ALTER TABLE ... VALIDATE CONSTRAINT` inside `op.get_context().autocommit_block()` (it takes only SHARE UPDATE EXCLUSIVE). Revision `9aa625ed85af` is the template.
 
@@ -86,6 +87,31 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 - Bound every list: a list route uses `Pagination` and `paginate` from `app.core` (keyset pages on a UUID key, `limit` at most 100), with an index on the filter columns and the key ([module-features.md](module-features.md#listing-with-pagination)).
 - Lock rows in the documented order: `idempotency_keys` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
 - Database error text can contain user data. Code that reacts to a database error uses `constraint_name(exc)` or the SQLSTATE from `app.core`, and logs with `log_unexpected_error`.
+
+## Row-level security
+
+Row-level security (RLS) isolates the tables that hold one organization's data. It is a second line behind the `org_id` filter of every query: a query that forgets the filter still returns only the bound organization's rows. Explanation of the model: [organizations.md](organizations.md#row-level-security).
+
+**Convention.** A table inside one organization has an `org_id` column (a foreign key to `organizations.id`, indexed) and the policy below. The tables `organizations` and `memberships` have no policy: they are the index for lookups across organizations, and every query on them filters explicitly. Today `org_roles` and `org_role_assignments` are isolated; a module adds its own tables the same way.
+
+**Binding.** `bind_org(db, org_id)` from `app.core` sets the transaction-local setting `app.org_id` (`ORG_SETTING`) with `set_config(..., true)` and remembers the id on the session. `OrgBoundSession`, the session class of `create_session_factory()`, sets it again at the start of every later transaction of that session, so a service that commits twice stays bound. Transaction-local settings also work behind PgBouncer in transaction mode. A route gets the binding from `OrgMember`; a task calls `bind_org` itself. A session that is not bound sees no row of an isolated table and cannot insert one.
+
+**Policy.** Write it by hand in the revision: autogenerate neither sees nor writes policies. This is the template (the real one is in revision `5643424e95fc`):
+
+```python
+_ORG_MATCH = "org_id = NULLIF(current_setting('app.org_id', true), '')::uuid"
+
+op.execute("ALTER TABLE photos ENABLE ROW LEVEL SECURITY")
+op.execute(
+    f"CREATE POLICY photos_org_isolation ON photos "
+    f"USING ({_ORG_MATCH}) WITH CHECK ({_ORG_MATCH})"
+)
+```
+
+- `USING` limits what a statement reads, updates and deletes; `WITH CHECK` limits what it inserts or changes a row into.
+- `NULLIF` is needed because of `''`. `current_setting('app.org_id', true)` returns NULL before the setting was ever used on the connection, but `''` after a transaction-local setting has ended. The cast `''::uuid` raises an error; `NULLIF` turns `''` into NULL, and `org_id = NULL` matches no row.
+- The roles of the application are not table owners and not `BYPASSRLS` (`db bootstrap` sets `NOBYPASSRLS` on all three, `db check` verifies it), so the policy applies to them without `FORCE ROW LEVEL SECURITY`. The owner `app_owner` bypasses it: migrations and the test cleanup see every row. Never connect the application as the owner.
+- The `DELETE` and `TRUNCATE` revokes for history tables are separate statements of the same revision.
 
 ## Schema: users and auth
 
@@ -239,7 +265,7 @@ The tables of the audit trail ([ADR 0025](adr/0025-tamper-evident-audit-trail.md
 | `occurred_at` | timestamptz | no | server default `now()`; `app_rw` cannot set it; index `ix_audit_events_occurred_at` |
 | `actor_type` | varchar(16) | no | CHECK `ck_audit_events_actortype`: `user`, `admin`, `system`, `anonymous`, `api_key` |
 | `actor_pseudonym` | uuid | yes | from `audit_subjects`; index `ix_audit_events_actor_pseudonym` |
-| `org_id` | uuid | yes | no foreign key until roadmap M1.2 |
+| `org_id` | uuid | yes | no foreign key: the core does not depend on a module's table, `organizations` included |
 | `event_type` | varchar(128) | no | `<module>.<value>`; index `ix_audit_events_event_type` |
 | `target_type`, `target_ref` | varchar(32), varchar(64) | yes | `user` and the pseudonym for a user target; index `ix_audit_events_target` |
 | `request_id` | varchar(128) | yes | the request's `X-Request-ID` |
@@ -343,6 +369,50 @@ The platform roles of users ([ADR 0022](adr/0022-permissions-platform-roles-and-
 
 Rows are never deleted: the revision revokes `DELETE` and `TRUNCATE` on the table from `app_rw`; the application updates the revoke columns and the range. The table is the history, and the column holding a user id is personal data for as long as the account exists.
 
+## Schema: organizations (module `organizations`)
+
+The tables of the module `organizations` ([organizations.md](organizations.md#tables), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The models are in `src/app/modules/organizations/models.py`; the revision is `5643424e95fc`. Primary keys are UUIDv7. Enum columns are checked VARCHARs ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
+
+`organizations` (no RLS): `name` (varchar(100), CHECK `ck_organizations_name_not_blank`), `created_by` (uuid, foreign key to `users` `ON DELETE RESTRICT`, index `ix_organizations_created_by`), `created_at`, `updated_at`.
+
+`memberships` (no RLS; history, no `DELETE`/`TRUNCATE` for `app_rw`):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE` |
+| `user_id` | uuid | no | foreign key to `users` `ON DELETE RESTRICT` |
+| `valid` | tstzrange | no | `[start, end)`; CHECK `ck_memberships_valid_has_start`; an open end lasts until the user leaves or is removed |
+| `ended_at`, `ended_by`, `end_reason` | timestamptz, uuid, varchar(500) | yes | filled when the membership ends |
+| `created_at` | timestamptz | no | server default `now()` |
+
+Indexes: `ix_memberships_user_id_id` on (`user_id`, `id`), `ix_memberships_org_id_id` on (`org_id`, `id`).
+
+`org_roles` (RLS policy `org_roles_org_isolation`):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE`; index `ix_org_roles_org_id` |
+| `builtin_key` | varchar(16) | yes | CHECK `ck_org_roles_orgrole`: `owner`, `admin`, `member`, `guest`; empty for custom roles. Partial unique index `uq_org_roles_org_id_builtin_key` on (`org_id`, `builtin_key`) where it is set |
+| `name`, `description` | varchar(100), varchar(500) | no, yes | |
+| `max_holders` | integer | yes | CHECK `ck_org_roles_max_holders_positive`; empty is unlimited; for custom roles (slice 3) |
+| `deleted_at` | timestamptz | yes | soft delete |
+| `created_at` | timestamptz | no | server default `now()` |
+
+`org_role_assignments` (RLS policy `org_role_assignments_org_isolation`; history, no `DELETE`/`TRUNCATE` for `app_rw`):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE` |
+| `role_id` | uuid | no | foreign key to `org_roles` `ON DELETE CASCADE`; index `ix_org_role_assignments_role_id` |
+| `principal_type` | varchar(16) | no | CHECK `ck_org_role_assignments_principaltype`: `user` (`group` follows with slice 4) |
+| `principal_id` | uuid | no | a user id for `user`; no foreign key, because the type decides the table. Index `ix_org_role_assignments_principal` on (`org_id`, `principal_type`, `principal_id`) |
+| `valid` | tstzrange | no | `[start, end)`; CHECK `ck_org_role_assignments_valid_has_start` |
+| `granted_by`, `grant_reason` | uuid, varchar(500) | yes | |
+| `revoked_at`, `revoked_by`, `revoke_reason` | timestamptz, uuid, varchar(500) | yes | filled when revoked |
+| `created_at` | timestamptz | no | server default `now()` |
+
+The columns that hold a user id are personal data for as long as the account exists. The downgrade drops the four tables with every organization, membership and role.
+
 ## Revisions
 
 | Revision | Message |
@@ -358,6 +428,7 @@ Rows are never deleted: the revision revokes `DELETE` and `TRUNCATE` on the tabl
 | `391827d7d636` | add the core tables `runtime_flags`, `runtime_flag_overrides` and `runtime_settings` (new tables; no lock on existing tables) |
 | `ecf8e367073d` | add `mfa_methods`, `mfa_recovery_codes`, `login_challenges` and `sessions.amr` (constant default `{pwd}`, no table rewrite; the new foreign keys lock `users` briefly, so `lock_timeout` 5 s); the downgrade drops the tables with their rows |
 | `148ec454556e` | add the core table `platform_role_assignments` (a new table; no lock on existing tables) and revoke `DELETE` and `TRUNCATE` on it from `app_rw`; the downgrade drops the table with every platform role and its history |
+| `5643424e95fc` | add `organizations`, `memberships`, `org_roles` and `org_role_assignments`, the row-level security policies of the last two and the revoke of `DELETE` and `TRUNCATE` on `memberships` and `org_role_assignments` from `app_rw` ([Row-level security](#row-level-security)); the foreign keys to `users` lock it briefly, so `lock_timeout` 5 s; the downgrade drops the tables with every organization, membership and role |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 
@@ -414,6 +485,7 @@ Each command needs the `DB_*` variables in the environment, as Docker secrets, o
 
 - File names follow `alembic.ini`: `YYYYMMDD_HHMM_<revision>_<slug>.py`, timestamps in UTC.
 - After writing a revision, the post-write hooks in `alembic.ini` run ruff `--fix` and `ruff format` on it. Read the file anyway: autogenerate is a draft.
+- Autogenerate does not see row-level security: enable it and write the policy by hand ([Row-level security](#row-level-security)).
 - Never edit an applied migration. The downgrade must work; the example in [modules.md](modules.md#step-11-the-migration) shows the full sequence.
 - Prefer expand and contract for data migrations. New tables follow the [Model conventions](#model-conventions).
 - Constraint names come from the naming convention. Autogenerate writes them with `op.f(...)`; keep them spelled out, so replaying a revision never depends on the convention. Write a `value_enum` column as `sa.String(length=64)` plus an explicit `sa.CheckConstraint(..., name=op.f("ck_<table>_<name>"))`, as the baseline does.
@@ -434,3 +506,4 @@ These are the public development credentials of `compose.dev.yaml`. There is no 
 ## Related
 
 - [modules.md](modules.md): a model and its migration, step by step.
+- [organizations.md](organizations.md): the organization tables and how a route is bound to an organization.

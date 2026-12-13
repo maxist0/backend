@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit.models import CoreAuditEvent
 from app.core.audit.write import Actor, record_audit
 from app.core.contract import PlatformRole
-from app.core.database import utcnow
+from app.core.database import database_now
 from app.core.permissions.errors import (
     InvalidValidityRangeError,
     PlatformRoleOverlapError,
@@ -62,7 +62,7 @@ async def grant_platform_role(  # noqa: PLR0913 - every argument is a column of 
         PlatformRoleOverlapError: The user holds the role for part of the
             range already.
     """
-    now = utcnow()
+    now = await database_now(db)
     start = max(starts_at, now) if starts_at is not None else now
     if ends_at is not None and ends_at <= start:
         raise InvalidValidityRangeError
@@ -118,7 +118,7 @@ async def revoke_platform_role(
         reason: Why, shown in the history.
         ip_address: Client IP of the request, for the audit event.
     """
-    now = utcnow()
+    now = await database_now(db)
     assignment.revoked_at = now
     assignment.revoked_by = actor.user_id
     assignment.revoke_reason = reason

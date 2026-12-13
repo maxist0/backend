@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-12):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the permission cache and the stored-name report move to M1.2, step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. Nothing else in M1 to M3 or in track I is built yet.
+**Status (2026-12-13):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moves to M1.2 slice 3, step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 is cut into four slices; slice 1 (organizations, memberships, default roles, role assignments to users, row-level security) is built, slices 2 to 4 (invitations, custom roles, groups) are open. Nothing else in M1 to M3 or in track I is built yet.
 
 ## Contents
 
@@ -48,7 +48,7 @@ A module imports only modules to its left. `config`, `audit` and `jobs` import n
 | `users` | profile, preferences, onboarding tracker, data export, account deletion with a 30-day grace period | built, extended in M1.4 |
 | `auth` | register, login, tokens, sessions, TOTP, passkeys, API keys, step-up, ALTCHA | built, extended in M1.0 and M1.3 |
 | `permissions` | admin API of the platform roles, platform catalogue, sqladmin view, `superadmin` command. The role primitive and the check are core; `require_platform_permission` is in `users` ([permissions.md](permissions.md#where-the-parts-live)) | built in M1.1 |
-| `organizations` | organizations, memberships, invitations, default and custom roles, several roles per member, groups, resource grants, `require_org_permission` | M1.2, M1.6 |
+| `organizations` | organizations, memberships, invitations, default and custom roles, several roles per member, groups, resource grants, `require_org_permission` | M1.2 (slice 1 built, [organizations.md](organizations.md)), M1.6 |
 | `notification` | email, in-app bell, Web Push, digests, opt-out matrix, editable templates | M2.4 |
 | `storage` | Garage (S3), presigned URLs, file metadata, virus scan, thumbnails | M3.1 |
 | `legal` | versioned terms, privacy policy, imprint, cookie consent, acceptance tracking | M2.5 |
@@ -331,7 +331,7 @@ Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches
 
 - [x] Core tables:
   - `runtime_flags`: global value and percentage rollout;
-  - `runtime_flag_overrides`: per organization or user. `org_id` has no foreign key until M1.2;
+  - `runtime_flag_overrides`: per organization or user. The subject has no foreign key: the core does not depend on a module's table;
   - `runtime_settings`.
 
   Values are typed by their declaration in `Module.flags` and `Module.runtime_settings`.
@@ -429,24 +429,31 @@ Done on 2026-12-12 ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-
 - [x] Platform catalogue (grouped by module and resource, `implies`, `own`, `sensitive`, default roles); `UserResponse` drops the placeholders `roles` and `permissions` (known issue 40) and the frontend contract names the replacement endpoints.
 - [x] CLI `superadmin set <email>` (pulled forward from M1.5): refuses an unverified account or one without a second factor. Deviation: it also has `superadmin unset <email>`.
 - [x] Admin contribution: the admin API for platform role assignments with time range and reason, history, the catalogue and `GET /me`, a read-only sqladmin view and a sidebar entry. Deviation: the routes sit behind `admin_access` and answer 404 until the admin session exists (M2.6); the check uses the normal access token and requires `mfa` in `amr`. Step-up for `sensitive` permissions comes with M1.3.
-- [ ] Moved to M1.2: the per-user permission cache (see there). Deviation: no Redis cache in M1.1; platform permissions are resolved from PostgreSQL on each check (one indexed query, the closure precomputed in the registry).
-- [ ] Moved to M1.2: stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission. Deviation: platform assignments store role names, a fixed enum, so nothing stored can go stale until organization roles store permission names.
+- [x] Dropped on 2026-12-12 (see M1.2): the per-user permission cache. Deviation: no Redis cache; platform permissions are resolved from PostgreSQL on each check (one indexed query, the closure precomputed in the registry), measured by `authz_resolve_seconds{scope}`.
+- [ ] Moved to M1.2 slice 3: stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission. Deviation: platform assignments store role names, a fixed enum, so nothing stored can go stale until organization roles store permission names.
 - *A user without the permission gets 403 on every route that names it; a revoked or ended role takes effect on the next request, a scheduled one at its start, without a job.*
 
 ### M1.2 `organizations`
 
-- [ ] ADR 0023 accepted. Tables `organizations`, `memberships` (with `valid`), `invitations`. A user can be in none, one or many organizations; signing up without one is the default.
-- [ ] Organization-scoped routes live under `/orgs/{org_id}/...`. Organization tables carry `org_id` and a row-level security policy on `current_setting('app.org_id')`, which the dependency sets with `SET LOCAL` per transaction (works with pgBouncer in transaction mode). A non-member gets 404, a member without the permission 403.
-- [ ] Roles: `org_roles` with four immutable default rows per organization and custom roles (`org_role_permissions` holds only ticked permissions), `max_holders`, soft delete; `org_role_changes` for every edit.
-- [ ] `org_role_assignments` to users and groups, with `valid`, reasons and revoke columns; several roles per member; effective permissions are the closure of the union.
-- [ ] Groups: `org_groups`, `org_group_members` (with `valid`).
-- [ ] Rules: no escalation beyond the caller's own permissions (owners exempt), no change of one's own assignments, step-up for `sensitive` permissions, only owners grant the owner role, at least one open-ended owner assignment to a user, holder limit over overlapping ranges under a row lock, roles with a limit not assignable to groups, transfer endpoint (now or scheduled).
-- [ ] `require_org_permission(...)`; cache per (user, organization) keyed by the organization's and the user's version.
-- [ ] The per-user permission cache of [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#checking), moved here from M1.1: a set per user, keyed by a per-user version incremented in the assigning transaction, expiring at the next validity boundary, computed from PostgreSQL when Redis is down; platform permissions use it too.
-- [ ] Stored permission names the registry no longer knows are ignored and reported at startup; a migration helper renames a permission in stored roles (moved here from M1.1: organization roles are the first to store permission names).
-- [ ] Endpoints: catalogue for the role matrix, `members/me/permissions`, explain, preview of a role edit.
-- [ ] Invitations: frontend [task 1](../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new) (`POST /auth/invitations/lookup` and `/accept`): token only in the body, stored as SHA-256, single use, expiring, bound to the email address; an accepted invitation creates a verified user, the membership and its role assignments in one transaction; rate limits, no enumeration, audit events. The email link `/user/einladung?token=` comes from `Settings`.
-- [ ] Bounds on custom roles, groups and grants per organization as runtime settings. Deleting an organization follows the same grace period as an account.
+Built in slices, each reviewed before the next (owner decision of 2026-12-12, [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md#amendments-2026-12-12)). Slice 1 is built on 2026-12-13 ([organizations.md](organizations.md)). Slice 2: invitations. Slice 3: custom roles. Slice 4: groups. ADR 0023 stays proposed until the last slice is built.
+
+- [ ] ADR 0023 accepted (with the last slice).
+- [x] Slice 1: tables `organizations` and `memberships` (with `valid`). A user can be in none, one or many organizations; signing up without one is the default.
+- [ ] Slice 2: table `invitations`.
+- [x] Slice 1: organization-scoped routes live under `/orgs/{org_id}/...`. Row-level security applies to the tables inside one organization (`org_roles`, `org_role_assignments` now; the tables of later modules when they hold an organization's data) on `current_setting('app.org_id')`, set with `set_config(..., true)` per transaction (works with pgBouncer in transaction mode) by `bind_org`, which the session re-applies in every transaction. `organizations` and `memberships` have no policy: they are the index for lookups across organizations, and every query on them filters by the user. A non-member gets 404, a member without the permission 403.
+- [x] Slice 1: four immutable default rows per organization in `org_roles`, created with it.
+- [ ] Slice 3: custom roles (`org_role_permissions` holds only ticked permissions), `max_holders`, soft delete; `org_role_changes` for every edit. The columns `max_holders` and `deleted_at` exist since slice 1.
+- [x] Slice 1: `org_role_assignments` to users, with `valid`, reasons and revoke columns; several roles per member; effective permissions are the closure of the union.
+- [ ] Slice 4: assignments to groups.
+- [ ] Slice 4: groups: `org_groups`, `org_group_members` (with `valid`).
+- [x] Slice 1: rules: no escalation beyond the caller's own permissions (owners exempt), no change of one's own assignments, only owners grant the owner role, at least one open-ended owner assignment to a user, no overlap of one role for one user, a past start clamped to now, a membership end revokes the member's assignments.
+- [ ] Step-up for `sensitive` permissions comes with M1.3. Slice 3: holder limit over overlapping ranges under a row lock, roles with a limit not assignable to groups, transfer endpoint (now or scheduled).
+- [x] Slice 1: `require_org_permission(...)` and `OrgMember`, deny by default, before `Idempotent`; `create_app()` refuses an undeclared or wrong-scope permission.
+- [x] Decision (owner, 2026-12-12): no permission cache. Platform and organization permissions are resolved from PostgreSQL on each check (one indexed query for the roles), the result is reused for the whole request (FastAPI's per-request dependency cache), and the time is measured by `authz_resolve_seconds{scope}`. This drops the versioned cache of [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#amendments-2026-12-12) and [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md#amendments-2026-12-12) from the roadmap. Reasons: always correct in the same transaction, exact time boundaries, no invalidation path that could leave a revoked permission alive, no Redis special case; the cost is one indexed query per protected request. A cache is introduced only when the metric shows a need ([README known issue 44](../README.md#known-issues)).
+- [ ] Slice 3: stored permission names the registry no longer know are ignored and reported at startup; a migration helper renames a permission in stored roles (moved here from M1.1: organization roles are the first to store permission names).
+- [x] Slice 1: endpoints: catalogue for the role matrix (`GET /orgs/{org_id}/permissions/catalogue`), `GET /orgs/{org_id}/members/me/permissions`, members, roles and role assignments ([routes](organizations.md#routes)). Slice 3: preview of a role edit. Slice 4: explain.
+- [ ] Slice 2: invitations: frontend [task 1](../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new), now under `POST /api/v1/invitations/lookup` and `/accept` in the `organizations` module (not `/auth/invitations/*`: `auth` sits left of `organizations`, and the code follows the URL, [ADR 0032](adr/0032-code-follows-the-url-split.md)); the frontend changes two URLs. Token only in the body, stored as SHA-256, single use, expiring, bound to the email address; an accepted invitation creates a verified user, the membership and its role assignments in one transaction; rate limits, no enumeration, audit events. The email link `/user/einladung?token=` comes from `Settings`.
+- [ ] Slices 3 and 4: bounds on custom roles, groups and grants per organization as runtime settings. Deleting an organization moved to [M1.4](#m14-users-extensions) (owner decision of 2026-12-12).
 - *A query that forgets the `org_id` filter still returns only the current organization's rows (RLS test). A user with `photos:photo.upload` in organization 1 gets 403 for it in organization 2. The last open-ended owner assignment cannot be revoked.*
 
 ### M1.6 Resource access
@@ -473,6 +480,7 @@ Done on 2026-12-12 ([ADR 0022](adr/0022-permissions-platform-roles-and-declared-
 - [ ] Preferences: locale, time zone, theme; the email links use the user's locale (`/en/user/...`, README Phase 1).
 - [ ] Onboarding tracker: steps declared as strings by modules, completion per user.
 - [ ] Data export (GDPR Art. 15 and 20): `POST /users/me/export` collects every module's `user_data.export` into one JSON document; rate limited and audited.
+- [ ] Organization deletion (moved here from M1.2 on 2026-12-12): follows the same grace period as an account: the request marks the organization, members can still cancel, then a job removes it with its memberships, roles and assignments and its flag overrides (`runtime_flag_overrides`, `subject_type = 'org'`). `app_rw` has no `DELETE` on `memberships` and `org_role_assignments` (they are history), so M1.4 must decide how the removal reaches them.
 - [ ] Account deletion: the request revokes all sessions and marks the account; for 30 days the user can cancel by signing in; then a job runs every module's `user_data.erase` (anonymise), deletes the idempotency rows with `scope = 'user:<id>'` (known issue 37) and the user's flag overrides (`runtime_flag_overrides`, `subject_type = 'user'`; no foreign key, M0.6) and empties the audit subject.
 - [ ] `PATCH /users/me` can clear `display_name` (known issue 39).
 - [ ] Admin contribution: user list, pending deletions with cancel and run-now, deleted (anonymised) accounts.

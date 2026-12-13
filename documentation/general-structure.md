@@ -9,7 +9,7 @@ Form: explanation, with reference tables.
 `src/app/core/` is the infrastructure: settings, database, errors, security, middleware, health, cache, tasks, mail, logging and the admin base. `src/app/modules/` holds the features. Imports point one way:
 
 ```
-core ← users ← auth ← permissions ← your modules
+core ← users ← auth ← permissions ← organizations ← your modules
 ```
 
 - A module imports infrastructure from `app.core` only, never from its submodules. `tests/unit/core/test_import_direction.py` enforces it.

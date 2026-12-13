@@ -56,6 +56,7 @@ class TestBuiltInModules:
             "users",
             "auth",
             "permissions",
+            "organizations",
             "audit",
         ]
         assert registry.task_modules["auth.cleanup"] == "auth"

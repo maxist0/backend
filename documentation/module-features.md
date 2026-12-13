@@ -142,6 +142,55 @@ Rules for the service and the route behind the marker:
 
 Tests: send `headers=keyed(new_idempotency_key())` and check a replay with `assert_replayed(first, retry)`; `idempotency_rows(db)` reads the stored keys (`tests/helpers.py`). `tests/integration/modules/auth/test_idempotent_routes.py` shows each case on the built-in routes.
 
+## Guarding organization routes
+
+Data that belongs to one organization lives under `/orgs/{org_id}/...` and is guarded by the organization's roles, not by the platform roles ([organizations.md](organizations.md), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). To add such a route:
+
+1. Declare the permission in `Module(permissions=...)` with `scope="organization"` and the default roles that hold it ([permissions.md](permissions.md#declaring-permissions)).
+2. Give the router a prefix that holds the path parameter `org_id`: `/orgs/{org_id}/albums`. The parameter must be named `org_id`; the guard reads it.
+3. List `require_org_permission(...)` after the rate limit and before `Idempotent`, and take the caller's context as `member: OrgMember`:
+
+```python
+from app.modules.organizations import (
+    OrganizationNotFoundError,
+    OrgMember,
+    require_org_permission,
+)
+from app.modules.users import Idempotent, PasswordChangeRequiredError, by_user
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an album",
+    dependencies=[
+        rate_limit("photos.album_create.user", "30/minute", key=by_user),
+        require_org_permission("photos:album.create"),
+        Idempotent,
+    ],
+    responses=problem_responses(
+        Unauthorized,
+        PasswordChangeRequiredError,
+        PermissionDeniedError,
+        OrganizationNotFoundError,
+        422,
+        RateLimitedError,
+    ),
+)
+async def create_album(
+    org_id: uuid.UUID, body: CreateAlbumRequest, db: DbSession, member: OrgMember
+) -> AlbumResponse:
+    """Create an album in the organization."""
+    return await service.create_album(db, member.org_id, member.user_id, body)
+```
+
+A caller who is not an active member gets 404 `organization_not_found` and a member without the permission 403 `permission_denied`. Both guards share one resolution per request. `member.access.permissions` lists every permission the member holds, the `.own` variants included, for a check the dependency cannot make (the caller owns the object).
+
+4. Give the table an `org_id` column (a foreign key to `organizations.id`, indexed) and a row-level security policy in the revision, written by hand ([database.md → Row-level security](database.md#row-level-security)). A route gets the binding from `OrgMember`, so the service calls no `bind_org`; a task that works on the organization's rows calls `bind_org(db, org_id)` before it reads or writes them. Filter by `org_id` in crud anyway: the policy is the second line.
+5. Test: a non-member gets 404, a member without the permission gets 403, and a query without the `org_id` filter returns only the bound organization's rows.
+
+`organizations` sits left of your modules in the import order, so you import it freely; it never imports you.
+
 ## More module features
 
 | Need | How |
@@ -152,7 +201,8 @@ Tests: send `headers=keyed(new_idempotency_key())` and check a replay with `asse
 | Lists | `Pagination`, `paginate` and `Page` from `app.core`, see [Listing with pagination](#listing-with-pagination) |
 | Rate limits | `rate_limit(...)` on a route or `hit(...)` in a service, see [Rate-limiting a route](#rate-limiting-a-route) |
 | Safe retries | `Idempotent` from `app.modules.users` on every route that creates something or has a side effect, see [Making a route idempotent](#making-a-route-idempotent) |
-| Platform permissions | Declare `Permission` in the `Module` and check it with `require_platform_permission` from `app.modules.users`, see [permissions.md](permissions.md). Organization permissions come with Roadmap M1.2 |
+| Platform permissions | Declare `Permission` in the `Module` and check it with `require_platform_permission` from `app.modules.users`, see [permissions.md](permissions.md) |
+| Organization permissions and data | `require_org_permission` and `OrgMember` from `app.modules.organizations`, an `org_id` column and a row-level security policy on the table, see [Guarding organization routes](#guarding-organization-routes) |
 | Flags and settings that change at runtime | `Module.flags` and `Module.runtime_settings`, see [runtime-config.md](runtime-config.md) |
 | User events, a new environment setting | Not offered for user events. A new environment setting is an edit to `src/app/core/config.py`, which needs the owner's approval. Do not build workarounds. |
 

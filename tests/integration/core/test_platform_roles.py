@@ -41,6 +41,7 @@ from tests.helpers import (
     audit_events,
     audit_events_mentioning,
     call_in_app,
+    db_clock,
     insert_platform_role,
     register_ok,
     user_id_of,
@@ -289,7 +290,7 @@ class TestGrant:
     def test_a_grant_starts_now_and_stays_until_revoked(
         self, client: TestClient, db: Db, alice: uuid.UUID, boss: Actor
     ) -> None:
-        before = datetime.now(UTC)
+        before = db_clock(db)
 
         assignment = _in_app(
             client,
@@ -298,7 +299,7 @@ class TestGrant:
             ),
         )
 
-        after = datetime.now(UTC)
+        after = db_clock(db)
         row = _row(db, assignment.id)
         assert isinstance(row["starts"], datetime)
         assert before <= row["starts"] <= after
@@ -317,7 +318,7 @@ class TestGrant:
         self, client: TestClient, db: Db, alice: uuid.UUID, boss: Actor
     ) -> None:
         """The history never claims the role was held before it was granted."""
-        before = datetime.now(UTC)
+        before = db_clock(db)
 
         assignment = _in_app(
             client,
@@ -330,7 +331,7 @@ class TestGrant:
             ),
         )
 
-        after = datetime.now(UTC)
+        after = db_clock(db)
         starts = _row(db, assignment.id)["starts"]
         assert isinstance(starts, datetime)
         assert before <= starts <= after
@@ -384,7 +385,9 @@ class TestGrant:
         starts: timedelta | None,
         ends: timedelta,
     ) -> None:
-        now = datetime.now(UTC)
+        # The database clock: the transaction starts after this reading, so an
+        # end equal to it is not after the start on any host clock.
+        now = db_clock(db)
 
         with pytest.raises(InvalidValidityRangeError):
             _in_app(
@@ -576,7 +579,7 @@ class TestRevoke:
     ) -> None:
         assignment = insert_platform_role(db, str(alice), "admin")
         before = _row(db, assignment)["starts"]
-        before_call = datetime.now(UTC)
+        before_call = db_clock(db)
 
         _in_app(client, lambda s: self._revoke(s, alice, boss, "left the team"))
 
@@ -584,7 +587,7 @@ class TestRevoke:
         assert row["starts"] == before
         assert isinstance(row["revoked_at"], datetime)
         assert row["ends"] == row["revoked_at"]
-        assert before_call <= row["revoked_at"] <= datetime.now(UTC)
+        assert before_call <= row["revoked_at"] <= db_clock(db)
         assert (row["revoked_by"], row["revoke_reason"]) == (
             boss.user_id,
             "left the team",

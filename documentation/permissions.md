@@ -2,7 +2,7 @@
 
 How a module declares permissions, how platform roles are assigned and how a route checks one. Form: explanation and reference, with how-to sections for declaring and checking. The decision is [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md); the table is in [database.md](database.md#schema-platform_role_assignments-core). Roadmap item M1.1.
 
-Only the platform side exists. Organization roles, memberships and `require_org_permission` come with Roadmap M1.2 ([ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The admin routes of this page are unreachable until the admin session exists (Roadmap M2.6); the [CLI](#the-cli) is the working way to assign the first role.
+This page covers the declarations and the platform side. The organization side (memberships, the default roles in an organization, `require_org_permission`) is in [organizations.md](organizations.md) ([ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The admin routes of this page are unreachable until the admin session exists (Roadmap M2.6); the [CLI](#the-cli) is the working way to assign the first role.
 
 ## What there is
 
@@ -10,7 +10,7 @@ Only the platform side exists. Organization roles, memberships and `require_org_
 |---|---|
 | Permission | a name `<module>:<resource>.<action>` that a module declares and a route checks. Scope `platform` or `organization` |
 | Platform role | one of `superadmin`, `admin`, `support`: the operator's staff, working in the admin frontend |
-| Organization role | one of `owner`, `admin`, `member`, `guest`: the defaults of every organization (M1.2) |
+| Organization role | one of `owner`, `admin`, `member`, `guest`: the defaults of every organization ([organizations.md](organizations.md#default-roles)) |
 | Assignment | a user holds a platform role for a time range, with a reason and a history |
 
 A module adds permissions and never roles. The role sets are fixed in the core, so what a default role holds is the union of the declarations that name it and is the same in every deployment. No permission is ever in a token.
@@ -107,7 +107,7 @@ Rows are never deleted: `app_rw` has no `DELETE` on the table, and revoking sets
 | `ended` | not revoked; `valid` ended |
 | `revoked` | `revoked_at` is set |
 
-- A start in the past counts as now, so the history never claims a role was held before it was granted. An end that is not after the start is refused (400 `invalid_validity_range`).
+- A start in the past counts as now, so the history never claims a role was held before it was granted. "Now" is the database clock (`database_now`, PostgreSQL's `now()`), the clock every check compares with; the application clock could run ahead and make a fresh grant look scheduled to the next request. An end that is not after the start is refused (400 `invalid_validity_range`).
 - Revoking an active assignment ends its range at now. Revoking a scheduled one keeps its range and marks it revoked; it never starts.
 - A user cannot hold the same role twice for overlapping ranges (409 `platform_role_overlap`). Different roles may overlap.
 - Free-text reasons stay in this table. They are never copied into audit details, because they may name people ([audit.md](audit.md#writing-an-event)).
@@ -190,7 +190,9 @@ Platform permissions belong on a module's admin routes, in the module's `router/
 
 `permission_denied` is checked before `mfa_required`, so a user without the permission learns nothing about it. A refusal counts in the metric `authz_denied_total{permission}` ([monitoring.md](monitoring.md#api-metrics)) and writes no audit event.
 
-A start or an end of a time range takes effect on the next request, to the second, without a job: the range is evaluated on every check. There is no cache in M1.1. The versioned per-user cache comes with Roadmap M1.2, when organization permissions make resolution costlier.
+A start or an end of a time range takes effect on the next request, to the second, without a job: the range is evaluated on every check.
+
+There is no permission cache, and none is planned (owner decision of 2026-12-12). Platform and organization permissions are resolved from PostgreSQL on each check: always correct inside the transaction that uses the answer, exact time boundaries, no invalidation path that could leave a revoked permission alive, no Redis special case. The cost is one indexed query per protected request. The histogram `authz_resolve_seconds{scope}` (`platform`, `organization`) measures the resolution; a cache is introduced only when it shows a need ([README known issue 44](../README.md#known-issues), [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md#resolution-and-the-check)). A platform check resolves once for each `require_platform_permission` on a route; the organization side resolves once per request however many guards a route lists ([organizations.md](organizations.md#one-resolution-per-request)).
 
 Outside a route, `platform_roles(db, user_id)` and `platform_permissions(db, user_id, registry)` from `app.core` give the current roles and permissions.
 
@@ -238,7 +240,8 @@ The `--help` output was checked. The commands themselves are untested against a 
 
 | Item | What |
 |---|---|
-| M1.2 | organizations, `require_org_permission`, the versioned per-user cache (platform and organization permissions), the report of stored permission names the registry no longer knows, and the helper that renames a permission in stored roles. Platform assignments store role names, a fixed set, so there is nothing to report or rename before organization roles store permission names |
+| M1.2 slice 1 (built) | organizations, memberships, default roles, `require_org_permission`, row-level security ([organizations.md](organizations.md)) |
+| M1.2 slice 3 | the report of stored permission names the registry no longer knows, and the helper that renames a permission in stored roles. Platform assignments store role names, a fixed set, so there is nothing to report or rename before custom organization roles store permission names |
 | M1.3 | step-up for `sensitive` permissions, impersonation, API-key scopes |
 | M1.4 | account deletion keeps assignment rows |
 | M2.6 | the admin session and host: the routes above become reachable and `admin_access` goes |
@@ -246,6 +249,7 @@ The `--help` output was checked. The commands themselves are untested against a 
 ## Related
 
 - [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)
+- [organizations.md](organizations.md)
 - [modules.md → What a module declares](modules.md#what-a-module-declares)
 - [authentication.md → MFA](authentication.md#mfa)
 - [audit.md](audit.md)

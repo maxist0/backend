@@ -8,7 +8,7 @@ documentation/permissions.md#checking.
 import uuid
 from collections.abc import Collection
 
-from prometheus_client import Counter
+from prometheus_client import Counter, Histogram
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,12 @@ DENIED = Counter(
     "authz_denied_total",
     "Permission checks that refused the caller, by permission.",
     ["permission"],
+)
+RESOLVE_SECONDS = Histogram(
+    "authz_resolve_seconds",
+    "Time to resolve a user's effective permissions, by scope.",
+    ["scope"],
+    buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25),
 )
 
 # `amr` value (RFC 8176) of a session whose login proved a second factor.
@@ -48,9 +54,15 @@ async def platform_permissions(
 ) -> frozenset[str]:
     """The platform permissions the user holds right now, implications included."""
     held: set[str] = set()
-    for role in await platform_roles(db, user_id):
-        held |= registry.platform_role_permissions[role]
+    with RESOLVE_SECONDS.labels(scope="platform").time():
+        for role in await platform_roles(db, user_id):
+            held |= registry.platform_role_permissions[role]
     return frozenset(held)
+
+
+def count_denied(permission: str) -> None:
+    """Count a refused permission check in `authz_denied_total`."""
+    DENIED.labels(permission=permission).inc()
 
 
 async def holds_platform_role(db: AsyncSession, user_id: uuid.UUID) -> bool:
@@ -91,8 +103,8 @@ async def check_platform_permission(
             permission learns nothing from the answer.
     """
     if permission not in await platform_permissions(db, user_id, registry):
-        DENIED.labels(permission=permission).inc()
+        count_denied(permission)
         raise PermissionDeniedError
     if AMR_MULTI_FACTOR not in amr:
-        DENIED.labels(permission=permission).inc()
+        count_denied(permission)
         raise MfaRequiredError

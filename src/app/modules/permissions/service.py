@@ -24,13 +24,13 @@ from app.core import (
     PlatformRole,
     PlatformRoleAssignment,
     Registry,
+    database_now,
     flag_enabled,
     get_logger,
     grant_platform_role,
     lock_open_assignments,
     platform_roles,
     revoke_platform_role,
-    utcnow,
 )
 from app.modules.permissions import crud
 from app.modules.permissions.errors import (
@@ -171,7 +171,7 @@ async def list_assignments(
     rows, next_cursor = await crud.list_assignments(
         db, page, user_id=user_id, role=role, include_closed=include_closed
     )
-    now = utcnow()
+    now = await database_now(db)
     return Page(items=[_response(row, now) for row in rows], next_cursor=next_cursor)
 
 
@@ -213,7 +213,7 @@ async def grant(
         reason=body.reason,
         ip_address=ip_address,
     )
-    response = _response(assignment, utcnow())
+    response = _response(assignment, await database_now(db))
     await db.commit()
     _log_granted(assignment)
     return response
@@ -357,7 +357,7 @@ async def revoke(
         reason=reason,
         ip_address=ip_address,
     )
-    response = _response(assignment, utcnow())
+    response = _response(assignment, await database_now(db))
     await db.commit()
     logger.info(
         "permissions.platform_role_revoked",

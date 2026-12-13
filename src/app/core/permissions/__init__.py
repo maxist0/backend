@@ -20,7 +20,9 @@ from app.core.permissions.errors import (
 from app.core.permissions.models import REASON_MAX_LENGTH, PlatformRoleAssignment
 from app.core.permissions.resolve import (
     AMR_MULTI_FACTOR,
+    RESOLVE_SECONDS,
     check_platform_permission,
+    count_denied,
     holds_platform_role,
     platform_permissions,
     platform_roles,
@@ -29,12 +31,14 @@ from app.core.permissions.resolve import (
 __all__ = [
     "AMR_MULTI_FACTOR",
     "REASON_MAX_LENGTH",
+    "RESOLVE_SECONDS",
     "InvalidValidityRangeError",
     "MfaRequiredError",
     "PermissionDeniedError",
     "PlatformRoleAssignment",
     "PlatformRoleOverlapError",
     "check_platform_permission",
+    "count_denied",
     "grant_platform_role",
     "holds_platform_role",
     "lock_open_assignments",
