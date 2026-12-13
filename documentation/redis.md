@@ -68,6 +68,7 @@ Background work is a taskiq task ([ADR 0009](adr/0009-taskiq-redis-stream-broker
 | `maintenance.taskiq_heartbeat` | every 5 minutes | logs `taskiq.heartbeat`, so worker and scheduler liveness is visible |
 | `users.cleanup` | daily 03:00 | deletes ended sessions and closed email tokens after `AUTH_CLEANUP_RETENTION_DAYS`, and MFA setups not confirmed within a day |
 | `auth.cleanup` | daily 03:00 | deletes login challenges that expired or were used |
+| `organizations.cleanup_invitations` | daily 03:30 | deletes invitations that ended or expired more than 30 days ago ([organizations.md](organizations.md#cleanup)) |
 
 **Known limits.** There is no dead-letter queue and no delivery cap (known issue 21). When the scheduler fails to send a due retry, it does not try again until it restarts (known issue 22).
 

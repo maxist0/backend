@@ -131,7 +131,7 @@ Built in roadmap item M1.6, tested with a test module; the first real consumer i
 
 ## More Information
 
-Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new). The implementation of slice 1 is described in [organizations.md](../organizations.md).
+Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new). The implementation of slices 1 and 2 is described in [organizations.md](../organizations.md).
 
 ## Amendments 2026-12-12
 
@@ -156,6 +156,40 @@ Decisions of the owner while building M1.2 slice 1. They amend the sections abov
 
 ### Routes
 
-* **Invitations live under `/invitations/lookup` and `/invitations/accept`** in the module `organizations` (slice 2), not under `/auth/invitations/`. `auth` sits left of `organizations` in the import order, and the code follows the URL ([ADR 0032](0032-code-follows-the-url-split.md)). The frontend changes two URLs.
+* **Invitations live under `/invitations/lookup` and `/invitations/accept`** in the module `organizations` (slice 2), not under `/auth/invitations/`. `auth` sits left of `organizations` in the import order, and the code follows the URL ([ADR 0032](0032-code-follows-the-url-split.md)). The frontend changes two URLs. What accept does changed on 2026-12-13 (see the amendments below).
 * The catalogue route is `GET /orgs/{org_id}/permissions/catalogue`, spelled like the platform catalogue (the text above said `catalog`).
 * The module has a kill switch; it is not `can_disable=False`.
+
+## Amendments 2026-12-13
+
+Decisions of the owner while building M1.2 slice 2 (invitations). They amend the sections above and the amendments of 2026-12-12; where they speak, this list wins. The status stays proposed until the last slice is built. The implementation is described in [organizations.md → Invitations](../organizations.md#invitations).
+
+### Invitations create no account
+
+* **An invitation never creates an account or a session.** This replaces the account-creating accept of the frontend's first proposal (backend task 1: username and password in the accept call, a `LoginResponse` back). Signing in and registering stay entirely in `auth`; the frontend keeps the link's token and accepts after the sign-in. Reason: one place creates accounts and sessions, with its rate limits, lockout and MFA; an invitation that created a session would bypass them.
+* **The flow is the same for a new and an existing account.** The mail link is `{FRONTEND_URL}{FRONTEND_INVITATION_PATH}?token=…`. The frontend calls the public `POST /invitations/lookup`, the person signs in or registers, and the frontend calls `POST /invitations/accept` with `{token}` and the bearer token.
+* **An in-app path exists too.** `GET /invitations` lists the open invitations to the caller's *verified* address; `POST /invitations/{id}/accept` and `/decline` answer one without a token. Reason: a person who lost the mail, or whose token a page reload dropped, still finds the invitation.
+
+### Binding to the address
+
+* **Strict binding.** Only the account whose address equals the invitation's (stored lower case) accepts: 409 `invitation_email_mismatch`. Reason: an invitation grants a role, so it must not work for whoever holds the link.
+* **Accepting by token verifies an unverified matching address.** The token proves control of the mailbox, as a verification link does. The module `users` provides the building block (`verify_email_by_invitation`: no commit, the audit event `users.email_verified` with `reason: invitation`), because only `users` writes `is_email_verified`.
+* **The id path needs a verified address** (403 `email_not_verified`): without a token nothing else proves the mailbox.
+
+### What an invitation holds
+
+* **One role per invitation, never `owner`** (400 `owner_not_invitable`). An owner gives the role by assignment after the person has joined. **No escalation at creation:** a caller who is not an owner invites only with a role whose permissions they hold.
+* **New permission** `organizations:member.invite`: held by `admin`, implies `member.read` and `role.read`, not sensitive.
+* **One unended invitation per address and organization.** A new one ends the old as `superseded`. The number of open invitations per organization and the lifetime are runtime settings of the module (`organizations.open_invitations_max`, default 100; `organizations.invitation_days`, default 7).
+* **The token is hashed at rest and created in the worker**, as in [ADR 0010](0010-token-emails-rekeyed-in-the-worker.md): the mail task re-keys it per mail, so it never passes through the outbox or Redis, and only the latest mail's link works.
+
+### Tables
+
+* **`invitations` has no row-level security.** It is an index table like `memberships`: the lookup by token and `GET /invitations` read across organizations, and every query filters by organization, token hash, or address and id. This follows the rule of the 2026-12-12 amendment.
+* **Lock order.** `invitations` comes right after `idempotency_keys`: `idempotency_keys` → `invitations` → `email_tokens` → `login_challenges` → `users` → ... → `organizations` → `memberships` → `org_roles` → `org_role_assignments`. Accepting by token locks the invitation first, then verifies the address, then locks the organization.
+* **Old rows are deleted.** A daily task deletes invitations 30 days after they ended or expired, and `app_rw` keeps `DELETE` on the table. Reason: the address may belong to someone who never signs up, and GDPR data minimisation asks to keep it no longer than needed. This differs from `memberships` and assignments, which are history.
+
+### Slice 1 rule changed: removing a member
+
+* **Removing a member follows the no-escalation rule.** Only an owner removes an owner (403 `owner_only`, checked explicitly: `admin` and `owner` hold the same permissions today). Otherwise the target's effective permissions must be a subset of the caller's, owners exempt (403 `member_exceeds_own_permissions`). This amends the slice 1 text that removal had no check beyond the owner rule.
+* **Guests keep 403 on the catalogue and the member list.** Confirmed; no change.

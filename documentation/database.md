@@ -85,14 +85,14 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 - Avoid lazy loads in async code (they raise): use `selectinload` or `joinedload` in the query, or `await db.refresh(obj, [...])`.
 - Return ORM objects from crud and service functions and convert them to response models in the service or router; never return an ORM object from a route.
 - Bound every list: a list route uses `Pagination` and `paginate` from `app.core` (keyset pages on a UUID key, `limit` at most 100), with an index on the filter columns and the key ([module-features.md](module-features.md#listing-with-pagination)).
-- Lock rows in the documented order: `idempotency_keys` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
+- Lock rows in the documented order: `idempotency_keys` → `invitations` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
 - Database error text can contain user data. Code that reacts to a database error uses `constraint_name(exc)` or the SQLSTATE from `app.core`, and logs with `log_unexpected_error`.
 
 ## Row-level security
 
 Row-level security (RLS) isolates the tables that hold one organization's data. It is a second line behind the `org_id` filter of every query: a query that forgets the filter still returns only the bound organization's rows. Explanation of the model: [organizations.md](organizations.md#row-level-security).
 
-**Convention.** A table inside one organization has an `org_id` column (a foreign key to `organizations.id`, indexed) and the policy below. The tables `organizations` and `memberships` have no policy: they are the index for lookups across organizations, and every query on them filters explicitly. Today `org_roles` and `org_role_assignments` are isolated; a module adds its own tables the same way.
+**Convention.** A table inside one organization has an `org_id` column (a foreign key to `organizations.id`, indexed) and the policy below. The tables `organizations`, `memberships` and `invitations` have no policy: they are the index for lookups across organizations, and every query on them filters explicitly. Today `org_roles` and `org_role_assignments` are isolated; a module adds its own tables the same way.
 
 **Binding.** `bind_org(db, org_id)` from `app.core` sets the transaction-local setting `app.org_id` (`ORG_SETTING`) with `set_config(..., true)` and remembers the id on the session. `OrgBoundSession`, the session class of `create_session_factory()`, sets it again at the start of every later transaction of that session, so a service that commits twice stays bound. Transaction-local settings also work behind PgBouncer in transaction mode. A route gets the binding from `OrgMember`; a task calls `bind_org` itself. A session that is not bound sees no row of an isolated table and cannot insert one.
 
@@ -371,7 +371,7 @@ Rows are never deleted: the revision revokes `DELETE` and `TRUNCATE` on the tabl
 
 ## Schema: organizations (module `organizations`)
 
-The tables of the module `organizations` ([organizations.md](organizations.md#tables), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The models are in `src/app/modules/organizations/models.py`; the revision is `5643424e95fc`. Primary keys are UUIDv7. Enum columns are checked VARCHARs ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
+The tables of the module `organizations` ([organizations.md](organizations.md#tables), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The models are in `src/app/modules/organizations/models.py`; the revisions are `5643424e95fc` (the first four tables) and `8f79f00593bc` (`invitations`). Primary keys are UUIDv7. Enum columns are checked VARCHARs ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
 
 `organizations` (no RLS): `name` (varchar(100), CHECK `ck_organizations_name_not_blank`), `created_by` (uuid, foreign key to `users` `ON DELETE RESTRICT`, index `ix_organizations_created_by`), `created_at`, `updated_at`.
 
@@ -413,6 +413,23 @@ Indexes: `ix_memberships_user_id_id` on (`user_id`, `id`), `ix_memberships_org_i
 
 The columns that hold a user id are personal data for as long as the account exists. The downgrade drops the four tables with every organization, membership and role.
 
+`invitations` (no RLS; `app_rw` keeps `DELETE`, the cleanup removes rows 30 days after they stopped being usable, [organizations.md](organizations.md#cleanup)):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE`; index `ix_invitations_org_id_id` on (`org_id`, `id`) |
+| `email` | varchar(255) | no | lower case, as `users.email`; index `ix_invitations_email` |
+| `role_id` | uuid | no | foreign key to `org_roles` `ON DELETE CASCADE`; index `ix_invitations_role_id` |
+| `invited_by` | uuid | yes | foreign key to `users` `ON DELETE SET NULL`; index `ix_invitations_invited_by` |
+| `token_hash` | varchar(64) | no | SHA-256 of the mailed token; the worker replaces it per mail; index `ix_invitations_token_hash` |
+| `expires_at` | timestamptz | no | index `ix_invitations_expires_at` |
+| `ended_at`, `ended_by` | timestamptz, uuid | yes | `ended_by` has no foreign key: the actor can be the invited user |
+| `end_reason` | varchar(16) | yes | CHECK `ck_invitations_invitationendreason`: `accepted`, `declined`, `revoked`, `superseded`; CHECK `ck_invitations_ended_with_reason`: `ended_at` and `end_reason` are both set or both empty |
+| `accepted_user_id` | uuid | yes | foreign key to `users` `ON DELETE RESTRICT`; index `ix_invitations_accepted_user_id` |
+| `created_at` | timestamptz | no | server default `now()` |
+
+A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`) where `ended_at IS NULL` allows one invitation per address and organization that has not ended.
+
 ## Revisions
 
 | Revision | Message |
@@ -429,6 +446,7 @@ The columns that hold a user id are personal data for as long as the account exi
 | `ecf8e367073d` | add `mfa_methods`, `mfa_recovery_codes`, `login_challenges` and `sessions.amr` (constant default `{pwd}`, no table rewrite; the new foreign keys lock `users` briefly, so `lock_timeout` 5 s); the downgrade drops the tables with their rows |
 | `148ec454556e` | add the core table `platform_role_assignments` (a new table; no lock on existing tables) and revoke `DELETE` and `TRUNCATE` on it from `app_rw`; the downgrade drops the table with every platform role and its history |
 | `5643424e95fc` | add `organizations`, `memberships`, `org_roles` and `org_role_assignments`, the row-level security policies of the last two and the revoke of `DELETE` and `TRUNCATE` on `memberships` and `org_role_assignments` from `app_rw` ([Row-level security](#row-level-security)); the foreign keys to `users` lock it briefly, so `lock_timeout` 5 s; the downgrade drops the tables with every organization, membership and role |
+| `8f79f00593bc` | add `invitations` with its indexes and the partial unique index of the open invitation (a new table, no policy, `DELETE` stays granted); the foreign keys to `users`, `organizations` and `org_roles` lock them briefly, so `lock_timeout` 5 s; the downgrade drops the table with its rows |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

@@ -61,7 +61,7 @@ def test_a_new_organization_is_usable_by_its_founder_at_once(
 
     assert created.status_code == 201, created.text
     assert read.status_code == 200, read.text
-    assert len(permissions.json()["permissions"]) == 5
+    assert len(permissions.json()["permissions"]) == 6
 
 
 @pytest.mark.parametrize("offset", OFFSETS, ids=OFFSET_IDS)

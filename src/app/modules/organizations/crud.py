@@ -2,19 +2,22 @@
 
 Queries on `org_roles` and `org_role_assignments` run under row-level
 security: the caller has bound the session to the organization
-(`bind_org`), and every query filters by `org_id` as well.
+(`bind_org`), and every query filters by `org_id` as well. Queries on
+`invitations` filter by organization, token hash or address explicitly.
 """
 
 import uuid
 from collections.abc import Collection, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import OrgRole, Pagination, paginate
 from app.modules.organizations.models import (
+    Invitation,
+    InvitationEndReason,
     Membership,
     Organization,
     OrganizationRole,
@@ -308,3 +311,122 @@ async def list_assignments(
     if not include_closed:
         statement = statement.where(_open_assignment())
     return await paginate(db, statement, key=OrgRoleAssignment.id, page=page)
+
+
+def _open_invitation() -> ColumnElement[bool]:
+    """Neither ended nor expired."""
+    return and_(Invitation.ended_at.is_(None), Invitation.expires_at > func.now())
+
+
+async def end_open_invitation_to(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    email: str,
+    *,
+    reason: InvitationEndReason,
+    actor_id: uuid.UUID,
+) -> None:
+    """End the organization's unended invitation to `email`, if there is one."""
+    await db.execute(
+        update(Invitation)
+        .where(
+            Invitation.org_id == org_id,
+            Invitation.email == email,
+            Invitation.ended_at.is_(None),
+        )
+        .values(ended_at=func.now(), end_reason=reason, ended_by=actor_id)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def count_open_invitations(db: AsyncSession, org_id: uuid.UUID) -> int:
+    """The organization's invitations that can still be accepted."""
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(Invitation)
+            .where(Invitation.org_id == org_id, _open_invitation())
+        )
+        or 0
+    )
+
+
+async def get_invitation_by_token_hash(
+    db: AsyncSession, token_hash: str, *, lock: bool = False
+) -> Invitation | None:
+    """The invitation whose current token has this hash, or None."""
+    query = select(Invitation).where(Invitation.token_hash == token_hash)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return await db.scalar(query)
+
+
+async def lock_unended_invitation(
+    db: AsyncSession,
+    invitation_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID | None = None,
+    email: str | None = None,
+) -> Invitation | None:
+    """Lock an invitation that has not ended (it may have expired), or None.
+
+    `org_id` or `email` narrow it to one organization or one address.
+    """
+    query = select(Invitation).where(
+        Invitation.id == invitation_id, Invitation.ended_at.is_(None)
+    )
+    if org_id is not None:
+        query = query.where(Invitation.org_id == org_id)
+    if email is not None:
+        query = query.where(Invitation.email == email)
+    return await db.scalar(
+        query.with_for_update().execution_options(populate_existing=True)
+    )
+
+
+async def list_invitations(
+    db: AsyncSession, org_id: uuid.UUID, page: Pagination, *, include_closed: bool
+) -> tuple[list[Invitation], str | None]:
+    """One page of the organization's invitations, newest first."""
+    statement = select(Invitation).where(Invitation.org_id == org_id)
+    if not include_closed:
+        statement = statement.where(_open_invitation())
+    return await paginate(db, statement, key=Invitation.id, page=page)
+
+
+async def list_open_invitations_to(
+    db: AsyncSession, email: str, page: Pagination
+) -> tuple[list[Invitation], str | None]:
+    """One page of the open invitations to `email`, newest first."""
+    statement = select(Invitation).where(Invitation.email == email, _open_invitation())
+    return await paginate(db, statement, key=Invitation.id, page=page)
+
+
+async def delete_old_invitations(
+    db: AsyncSession, retention: timedelta, limit: int
+) -> int:
+    """Delete up to `limit` invitations that stopped being usable over `retention` ago.
+
+    Skips locked rows; one batch of the cleanup.
+
+    Returns:
+        The number of deleted invitations.
+    """
+    cutoff = func.now() - retention
+    usable_until = func.least(
+        Invitation.expires_at, func.coalesce(Invitation.ended_at, Invitation.expires_at)
+    )
+    batch = (
+        select(Invitation.id)
+        .where(usable_until < cutoff)
+        .order_by(Invitation.id)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
+    result = await db.execute(
+        delete(Invitation)
+        .where(Invitation.id.in_(batch.scalar_subquery()))
+        .returning(Invitation.id)
+        .execution_options(synchronize_session=False)
+    )
+    return len(result.all())

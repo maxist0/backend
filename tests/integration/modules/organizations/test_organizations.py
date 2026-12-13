@@ -108,6 +108,7 @@ class TestCreate:
         assert len(r.json()["roles"]) == 1
         assert r.json()["permissions"] == sorted(
             [
+                "organizations:member.invite",
                 "organizations:member.read",
                 "organizations:member.remove",
                 "organizations:organization.update",

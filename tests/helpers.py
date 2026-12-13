@@ -37,7 +37,7 @@ from taskiq import AsyncTaskiqDecoratedTask, AsyncTaskiqTask, BrokerMessage
 from testcontainers.community.postgres import PostgresContainer
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.core import Base, Module
+from app.core import Base, Module, hash_token
 from app.core.config import (
     DB_PASSWORD_VARIABLES,
     DatabaseRole,
@@ -620,6 +620,7 @@ _KIND_BY_SUBJECT = {
     "Two-step verification was turned on": "mfa_enabled",
     "Two-step verification was turned off": "mfa_disabled",
     "A recovery code was used to sign in": "recovery_code_used",
+    "You have been invited to an organization": "invitation",
 }
 _LINK = re.compile(r'href="([^"]+)"')
 
@@ -629,7 +630,7 @@ class CapturedEmail:
     """One mail handed to the mailer, as the tests read it."""
 
     to: str
-    # A token mail: verify, reset, change_email. A notice: account_locked,
+    # A token mail: verify, reset, change_email, invitation. A notice: account_locked,
     # email_change_requested, email_change_completed, mfa_enabled,
     # mfa_disabled, recovery_code_used.
     kind: str
@@ -905,6 +906,18 @@ def forge_access_token(
     for name in drop:
         claims.pop(name, None)
     return jwt.encode(claims, secret, algorithm=algorithm, headers={"typ": typ})
+
+
+def forge_expired_access_token(user_id: str) -> str:
+    """A correctly signed access token of `user_id` that ran out an hour ago."""
+    past = datetime.now(UTC) - timedelta(hours=1)
+    return forge_access_token(
+        user_id,
+        secret=jwt_secret(),
+        iat=past,
+        nbf=past,
+        exp=past + timedelta(minutes=5),
+    )
 
 
 def new_idempotency_key() -> str:
@@ -1270,3 +1283,51 @@ def backdate_starts(db: Db, org_id: str) -> None:
             "AND now() + interval '1 minute'",
             o=org_id,
         )
+
+
+INVITATIONS = "/api/v1/invitations"
+
+
+def insert_invitation(  # noqa: PLR0913 - one column each
+    db: Db,
+    org_id: str,
+    email: str,
+    role_id: str,
+    invited_by: str | None,
+    *,
+    token: str | None = None,
+    expires: str = "7 days",
+    ended: str | None = None,
+    reason: str | None = None,
+    accepted_user_id: str | None = None,
+) -> str:
+    """Write an invitation as the owner; returns its id.
+
+    `token` is stored hashed, so the test can use it in a link; without one a
+    random hash is stored. `expires` and `ended` are PostgreSQL intervals
+    from `now()` (`"-1 hour"` for one that has run out); `ended` with a
+    `reason` (`accepted`, `declined`, `revoked`, `superseded`) writes an
+    invitation that is closed. Use margins of minutes at least: the database
+    clock steps in Docker Desktop.
+    """
+    invitation_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO invitations (id, org_id, email, role_id, invited_by, token_hash, "
+        "expires_at, ended_at, end_reason, ended_by, accepted_user_id) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), :email, CAST(:role AS uuid), "
+        "CAST(:by AS uuid), :hash, now() + CAST(:expires AS interval), "
+        "now() + CAST(:ended AS interval), :reason, "
+        "CASE WHEN CAST(:ended AS interval) IS NULL THEN NULL "
+        "ELSE CAST(:by AS uuid) END, CAST(:accepted AS uuid))",
+        id=invitation_id,
+        org=org_id,
+        email=email,
+        role=role_id,
+        by=invited_by,
+        hash=hash_token(token or str(uuid.uuid4())),
+        expires=expires,
+        ended=ended,
+        reason=reason,
+        accepted=accepted_user_id,
+    )
+    return invitation_id

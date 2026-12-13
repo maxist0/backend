@@ -19,6 +19,7 @@ from app.modules.organizations import service
 from app.modules.organizations.dependencies import OrgMember, require_org_permission
 from app.modules.organizations.errors import (
     LastOwnerError,
+    MemberExceedsOwnPermissionsError,
     MemberNotFoundError,
     OrganizationNotFoundError,
     OwnerOnlyError,
@@ -66,6 +67,7 @@ async def list_members(
         PermissionDeniedError,
         OwnRoleAssignmentError,
         OwnerOnlyError,
+        MemberExceedsOwnPermissionsError,
         OrganizationNotFoundError,
         MemberNotFoundError,
         LastOwnerError,
@@ -84,7 +86,9 @@ async def remove_member(
     """End a member's membership and revoke all their roles.
 
     The history stays. 403 `own_role_assignment` for oneself (use leave);
-    403 `owner_only` when a non-owner removes an owner; 409 `last_owner`
+    403 `owner_only` when a non-owner removes an owner;
+    403 `member_exceeds_own_permissions` when the member holds a permission
+    the caller does not hold; 409 `last_owner`
     for the last owner without an end date; 404 `member_not_found`.
     """
     await service.remove_member(

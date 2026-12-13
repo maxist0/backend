@@ -11,16 +11,26 @@ from app.core.registry import build_registry
 from app.modules import MODULES
 from app.modules.organizations import module
 from app.modules.organizations.dependencies import get_org_member
-from app.modules.organizations.service import AuditEventType
-from tests.helpers import module_tables
+from app.modules.organizations.service import (
+    INVITATION_CREATED,
+    INVITATION_DAYS,
+    OPEN_INVITATIONS_MAX,
+    AuditEventType,
+)
+from tests.helpers import declared_tasks, module_tables
 
 UPDATE = "organizations:organization.update"
 MEMBER_READ = "organizations:member.read"
 MEMBER_REMOVE = "organizations:member.remove"
 ROLE_READ = "organizations:role.read"
 ROLE_ASSIGN = "organizations:role.assign"
+INVITE = "organizations:member.invite"
+SEND_TASK = "organizations.send_invitation"
+CLEANUP_TASK = "organizations.cleanup_invitations"
 
 type Key = tuple[str, str]
+
+LOOKUP: Key = ("POST", "/invitations/lookup")
 
 # Method and path -> the organization permissions the route checks.
 GUARDS: dict[Key, set[str]] = {
@@ -37,7 +47,19 @@ GUARDS: dict[Key, set[str]] = {
     ("GET", "/orgs/{org_id}/role-assignments"): {ROLE_READ},
     ("POST", "/orgs/{org_id}/role-assignments"): {ROLE_ASSIGN},
     ("POST", "/orgs/{org_id}/role-assignments/{assignment_id}/revoke"): {ROLE_ASSIGN},
+    ("GET", "/orgs/{org_id}/invitations"): {INVITE},
+    ("POST", "/orgs/{org_id}/invitations"): {INVITE},
+    ("POST", "/orgs/{org_id}/invitations/{invitation_id}/revoke"): {INVITE},
+    ("GET", "/invitations"): set(),
+    LOOKUP: set(),
+    ("POST", "/invitations/accept"): set(),
+    ("POST", "/invitations/{invitation_id}/accept"): set(),
+    ("POST", "/invitations/{invitation_id}/decline"): set(),
 }
+# The invited person's routes: they need an account, not a membership.
+INVITED_PERSON_ROUTES = {key for key in GUARDS if key[1].startswith("/invitations")}
+# Routes that only read or have no side effect carry no idempotency key.
+NO_IDEMPOTENCY_KEY = {LOOKUP}
 
 
 def _routes() -> dict[Key, RouteContext]:
@@ -80,17 +102,41 @@ def test_the_module_is_registered_after_permissions_and_before_audit() -> None:
     )
 
 
-def test_it_has_a_kill_switch_and_no_tasks() -> None:
+def test_it_has_a_kill_switch_and_declares_its_two_tasks() -> None:
     assert module.can_disable is True
-    assert module.tasks is None
+    assert sorted(t.task_name for t in declared_tasks(module.tasks)) == [
+        CLEANUP_TASK,
+        SEND_TASK,
+    ]
 
 
-def test_it_declares_its_four_tables() -> None:
+def test_the_mail_task_is_subscribed_to_the_invitation_topic() -> None:
+    assert INVITATION_CREATED == "organizations.invitation_created"
+    assert module.topics == (INVITATION_CREATED,)
+    [subscription] = module.subscriptions
+    assert subscription.topic == INVITATION_CREATED
+    assert subscription.task.task_name == SEND_TASK
+
+
+def test_the_cleanup_runs_daily_in_utc() -> None:
+    [cleanup] = [t for t in declared_tasks(module.tasks) if t.task_name == CLEANUP_TASK]
+
+    assert cleanup.labels["schedule"] == [{"cron": "30 3 * * *"}]
+
+
+def test_the_mail_task_retries_transient_errors() -> None:
+    [mail] = [t for t in declared_tasks(module.tasks) if t.task_name == SEND_TASK]
+
+    assert mail.labels["retry_on_error"] is True
+
+
+def test_it_declares_its_five_tables() -> None:
     assert module_tables(module) == {
         "organizations",
         "memberships",
         "org_roles",
         "org_role_assignments",
+        "invitations",
     }
 
 
@@ -102,14 +148,25 @@ def test_it_declares_the_audit_events_it_writes() -> None:
         "member_left",
         "role_assigned",
         "role_revoked",
+        "invitation_created",
+        "invitation_revoked",
+        "invitation_accepted",
+        "invitation_declined",
     }
     assert module.audit_events is AuditEventType
 
 
-def test_it_declares_five_organization_permissions() -> None:
+def test_it_declares_six_organization_permissions() -> None:
     declared = {permission.name: permission for permission in module.permissions}
 
-    assert set(declared) == {UPDATE, MEMBER_READ, MEMBER_REMOVE, ROLE_READ, ROLE_ASSIGN}
+    assert set(declared) == {
+        UPDATE,
+        MEMBER_READ,
+        MEMBER_REMOVE,
+        ROLE_READ,
+        ROLE_ASSIGN,
+        INVITE,
+    }
     assert {p.scope for p in declared.values()} == {"organization"}
     assert all(name.startswith("organizations:") for name in declared)
     assert {name for name, p in declared.items() if p.sensitive} == {
@@ -118,6 +175,7 @@ def test_it_declares_five_organization_permissions() -> None:
     }
     assert declared[MEMBER_REMOVE].implies == (MEMBER_READ,)
     assert declared[ROLE_ASSIGN].implies == (ROLE_READ,)
+    assert declared[INVITE].implies == (MEMBER_READ, ROLE_READ)
     assert declared[UPDATE].implies == ()
     assert {name: p.default_roles for name, p in declared.items()} == {
         UPDATE: ("admin",),
@@ -125,17 +183,29 @@ def test_it_declares_five_organization_permissions() -> None:
         MEMBER_REMOVE: ("admin",),
         ROLE_READ: ("admin", "member"),
         ROLE_ASSIGN: ("admin",),
+        INVITE: ("admin",),
     }
 
 
 def test_the_default_roles_hold_what_the_declarations_give_them() -> None:
     held = build_registry(MODULES).org_role_permissions
-    everything = {UPDATE, MEMBER_READ, MEMBER_REMOVE, ROLE_READ, ROLE_ASSIGN}
+    everything = {UPDATE, MEMBER_READ, MEMBER_REMOVE, ROLE_READ, ROLE_ASSIGN, INVITE}
 
     assert held[OrgRole.OWNER] == everything
     assert held[OrgRole.ADMIN] == everything
     assert held[OrgRole.MEMBER] == {MEMBER_READ, ROLE_READ}
     assert held[OrgRole.GUEST] == frozenset()
+
+
+def test_it_declares_the_invitation_runtime_settings() -> None:
+    declared = {setting.name: setting for setting in module.runtime_settings}
+
+    assert set(declared) == {INVITATION_DAYS, OPEN_INVITATIONS_MAX}
+    days = declared[INVITATION_DAYS]
+    assert (days.default, days.minimum, days.maximum) == (7, 1, 30)
+    open_max = declared[OPEN_INVITATIONS_MAX]
+    assert (open_max.default, open_max.minimum, open_max.maximum) == (100, 1, 10_000)
+    assert all(name.startswith("organizations.") for name in declared)
 
 
 def test_the_router_has_exactly_the_documented_routes() -> None:
@@ -157,6 +227,26 @@ def test_every_route_of_an_organization_checks_the_membership() -> None:
         calls = [sub.call for sub in _tree(context.dependant)]
 
         assert get_org_member in calls, (method, path)
+
+
+def test_the_routes_of_the_invited_person_are_not_checked_against_a_membership() -> (
+    None
+):
+    """The invited person is no member yet: the address binds the invitation."""
+    for key in INVITED_PERSON_ROUTES:
+        calls = [sub.call for sub in _tree(_routes()[key].dependant)]
+
+        assert get_org_member not in calls, key
+
+
+def test_only_the_lookup_of_the_invited_person_needs_no_account() -> None:
+    needing_an_account = {
+        key
+        for key in INVITED_PERSON_ROUTES
+        if "get_current_user" in _call_names(_routes()[key])
+    }
+
+    assert INVITED_PERSON_ROUTES - needing_an_account == {LOOKUP}
 
 
 def test_the_permission_is_checked_before_the_idempotency_key() -> None:
@@ -181,11 +271,27 @@ def test_every_write_route_has_a_rate_limit_before_the_idempotency_key() -> None
         names = _call_names(context)
 
         assert "check_rate_limit" in names, (method, path)
-        assert names.index("check_rate_limit") < names.index("idempotency_guard")
+        if (method, path) not in NO_IDEMPOTENCY_KEY:
+            assert names.index("check_rate_limit") < names.index("idempotency_guard")
+
+
+def test_the_lookup_is_the_only_write_route_without_an_idempotency_key() -> None:
+    """The lookup has no side effect; every other write route carries the marker."""
+    without = {
+        key
+        for key, context in _routes().items()
+        if key[0] != "GET" and "idempotency_guard" not in _call_names(context)
+    }
+
+    assert without == NO_IDEMPOTENCY_KEY
 
 
 def test_only_the_reads_the_leave_and_the_founding_need_no_permission() -> None:
-    open_routes = {key for key, names in GUARDS.items() if not names}
+    open_routes = {
+        key
+        for key, names in GUARDS.items()
+        if not names and key not in INVITED_PERSON_ROUTES
+    }
 
     assert open_routes == {
         ("GET", "/orgs"),

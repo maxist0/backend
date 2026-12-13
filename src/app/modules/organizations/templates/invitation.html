@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block title %}Invitation{% endblock %}
+
+{% block header %}You have been invited{% endblock %}
+
+{% block content %}
+<p>Hi,</p>
+<p>{% if inviter_name %}<strong>{{ inviter_name }}</strong> has invited you{% else %}You have been invited{% endif %} to join <strong>{{ organization_name }}</strong> as <strong>{{ role_name }}</strong>.</p>
+<p>Open the link below, then sign in or create an account with this email address to accept. The invitation is valid until <strong>{{ expires_at }}</strong>.</p>
+<a class="btn" href="{{ invitation_url }}">View invitation</a>
+<p style="margin-top: 24px; font-size: 13px; color: #888;">If you do not know the sender, you can safely ignore this email.</p>
+{% endblock %}

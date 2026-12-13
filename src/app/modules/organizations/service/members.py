@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import Page, Pagination, Registry, database_now, get_logger
 from app.modules.organizations import crud
 from app.modules.organizations.errors import (
+    MemberExceedsOwnPermissionsError,
     MemberNotFoundError,
     OrganizationNotFoundError,
     OwnerOnlyError,
@@ -93,6 +94,8 @@ async def remove_member(
         OwnRoleAssignmentError: The caller names themselves (use leave).
         MemberNotFoundError: The user is no active member.
         OwnerOnlyError: The member is an owner and the caller is none.
+        MemberExceedsOwnPermissionsError: The member holds a permission the
+            caller does not hold.
         LastOwnerError: The member holds the last open-ended owner role.
     """
     if user_id == actor_id:
@@ -151,8 +154,13 @@ async def _end_membership(  # noqa: PLR0913 - the request's facts
     if membership is None:
         raise MemberNotFoundError
     target = await resolve_access(db, registry, org_id, user_id)
-    if actor is not None and target.owner and not actor.owner:
-        raise OwnerOnlyError
+    # No escalation: only owners remove owners (an admin holds what an owner
+    # holds today), and nobody removes a member who holds more than they do.
+    if actor is not None and not actor.owner:
+        if target.owner:
+            raise OwnerOnlyError
+        if not target.permissions <= actor.permissions:
+            raise MemberExceedsOwnPermissionsError
     await require_permanent_owner(db, org_id, except_user=user_id)
     now = await database_now(db)
     membership.valid = end_now(membership.valid, now)

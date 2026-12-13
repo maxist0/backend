@@ -58,16 +58,20 @@ from tests.helpers import (
     with_relay,
 )
 
+# Each pytest-xdist worker (`gw0`, `gw1`, ...) runs its own session and so its
+# own container pair; `main` without xdist.
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
+
 
 @pytest.fixture(scope="session")
 def postgres_container() -> Iterator[PostgresContainer]:
     """The session's PostgreSQL container, with the application roles."""
     # driver="psycopg": the URL is postgresql+psycopg://, the app's only driver
     # (Settings refuse the testcontainers default +psycopg2).
-    # Fixed names make the containers easy to find in `docker ps`; a second
-    # run while one is active fails with a name conflict.
+    # Named per pytest-xdist worker, so they are easy to find in `docker ps`;
+    # a second run while one is active fails with a name conflict.
     with PostgresContainer(POSTGRES_IMAGE, driver="psycopg").with_name(
-        "testing-postgres"
+        f"testing-postgres-{_WORKER}"
     ) as container:
         # What `python -m app.cli db bootstrap` does in dev and production.
         superuser_url = make_url(container.get_connection_url())
@@ -87,7 +91,7 @@ def postgres_container() -> Iterator[PostgresContainer]:
 @pytest.fixture(scope="session")
 def redis_container() -> Iterator[RedisContainer]:
     """The session's Redis container."""
-    with RedisContainer(REDIS_IMAGE).with_name("testing-redis") as container:
+    with RedisContainer(REDIS_IMAGE).with_name(f"testing-redis-{_WORKER}") as container:
         yield container
 
 
@@ -314,6 +318,9 @@ def captured_emails(monkeypatch: pytest.MonkeyPatch) -> CapturedEmails:
     # task checks the configuration through its own import.
     monkeypatch.setattr("app.core.mail.get_mailer", lambda: mailer)
     monkeypatch.setattr("app.modules.users.service.mail.get_mailer", lambda: mailer)
+    monkeypatch.setattr(
+        "app.modules.organizations.service.invitation_mail.get_mailer", lambda: mailer
+    )
     return emails
 
 

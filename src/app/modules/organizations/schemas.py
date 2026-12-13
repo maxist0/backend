@@ -3,6 +3,7 @@
 import unicodedata
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated
 
 from pydantic import (
@@ -17,6 +18,11 @@ from pydantic import (
 from app.core import REASON_MAX_LENGTH, OrgRole
 from app.modules.organizations.models import NAME_MAX_LENGTH
 from app.modules.permissions.schemas import AssignmentStatus
+from app.modules.users.schemas import NormalizedEmail
+
+# Tokens are 43 characters (`secrets.token_urlsafe(32)`); the bound only
+# keeps junk out.
+TOKEN_MAX_LENGTH = 256
 
 # Line breaks and tabs may structure a reason; no other control character
 # belongs in free text.
@@ -43,9 +49,20 @@ def _reject_control_chars_but_breaks(value: str) -> str:
     return value
 
 
+def _strip_and_require_text(value: str) -> str:
+    """Strip surrounding whitespace; a name of whitespace only is refused."""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Must not be blank")
+    return stripped
+
+
+# The bounds apply to the raw input, as the OpenAPI schema states them;
+# stripping comes after, so a stored name is never longer than the input.
 OrganizationName = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH),
+    StringConstraints(min_length=1, max_length=NAME_MAX_LENGTH),
+    AfterValidator(_strip_and_require_text),
     AfterValidator(_reject_control_chars),
 ]
 Reason = Annotated[
@@ -169,3 +186,82 @@ class RoleAssignmentResponse(BaseModel):
     revoked_at: datetime | None
     revoked_by: uuid.UUID | None
     revoke_reason: str | None
+
+
+class CreateInvitationRequest(BaseModel):
+    """Invite an address into the organization with one role."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: NormalizedEmail
+    role_id: uuid.UUID = Field(description="Any role of the organization but owner.")
+
+
+class InvitationTokenRequest(BaseModel):
+    """The token from the invitation link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=TOKEN_MAX_LENGTH)
+
+
+class InvitationStatus(StrEnum):
+    """Where an invitation stands."""
+
+    PENDING = "pending"
+    EXPIRED = "expired"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    REVOKED = "revoked"
+    SUPERSEDED = "superseded"
+
+
+class InvitationResponse(BaseModel):
+    """An invitation as the organization sees it."""
+
+    id: uuid.UUID
+    email: str
+    role_id: uuid.UUID
+    status: InvitationStatus
+    invited_by: uuid.UUID | None
+    created_at: datetime
+    expires_at: datetime
+    ended_at: datetime | None
+    ended_by: uuid.UUID | None
+
+
+class InvitationOrganization(BaseModel):
+    """The organization an invitation is for."""
+
+    id: uuid.UUID
+    name: str
+
+
+class InvitationRole(BaseModel):
+    """The role an invitation gives."""
+
+    id: uuid.UUID
+    key: OrgRole | None = Field(
+        description="The default role's key; `null` for custom roles."
+    )
+    name: str
+
+
+class InvitationInviter(BaseModel):
+    """Who sent an invitation."""
+
+    username: str
+    display_name: str | None
+
+
+class InvitationDetailsResponse(BaseModel):
+    """An invitation as the invited person sees it."""
+
+    id: uuid.UUID
+    email: str = Field(description="The invited address; only this account may accept.")
+    organization: InvitationOrganization
+    role: InvitationRole
+    invited_by: InvitationInviter | None = Field(
+        description="`null` when the inviting account is gone."
+    )
+    expires_at: datetime

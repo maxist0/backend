@@ -24,8 +24,11 @@ MEMBER_READ = "organizations:member.read"
 MEMBER_REMOVE = "organizations:member.remove"
 ROLE_READ = "organizations:role.read"
 ROLE_ASSIGN = "organizations:role.assign"
+INVITE = "organizations:member.invite"
 
-EVERYTHING = sorted([UPDATE, MEMBER_READ, MEMBER_REMOVE, ROLE_READ, ROLE_ASSIGN])
+EVERYTHING = sorted(
+    [UPDATE, MEMBER_READ, MEMBER_REMOVE, ROLE_READ, ROLE_ASSIGN, INVITE]
+)
 HELD = {
     "owner": EVERYTHING,
     "admin": EVERYTHING,
@@ -167,6 +170,7 @@ class TestCatalogue:
             MEMBER_REMOVE: ["owner", "admin"],
             ROLE_READ: ["owner", "admin", "member"],
             ROLE_ASSIGN: ["owner", "admin"],
+            INVITE: ["owner", "admin"],
         }
         assert all(
             p["roles_own"] == [] and p["own"] is False for p in permissions.values()
@@ -181,6 +185,7 @@ class TestCatalogue:
         }
         assert permissions[MEMBER_REMOVE]["implies"] == [MEMBER_READ]
         assert permissions[ROLE_ASSIGN]["implies"] == [ROLE_READ]
+        assert sorted(permissions[INVITE]["implies"]) == [MEMBER_READ, ROLE_READ]
         assert permissions[UPDATE]["implies"] == []
         assert all(p["description"] for p in permissions.values())
 
@@ -192,7 +197,7 @@ class TestCatalogue:
             for r in module["resources"]
         } == {
             "organization": ["update"],
-            "member": ["read", "remove"],
+            "member": ["invite", "read", "remove"],
             "role": ["assign", "read"],
         }
 

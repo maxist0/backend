@@ -1,27 +1,36 @@
 """Fixtures of the organizations module's integration tests.
 
-There is no API to add a member yet (invitations come with M1.2 slice 2), so
 `join` writes memberships and role assignments as the database owner, which
-bypasses row-level security. Organizations are founded through the API, like a
-user does, so the creation rules are in every test's set-up.
+bypasses row-level security, so a test gets a member without going through an
+invitation. Organizations are founded through the API, like a user does, so
+the creation rules are in every test's set-up.
 
 `team` is the cast most tests use: one organization with an owner, an admin, a
-member and a guest, plus an outsider who belongs to none.
+member and a guest, plus an outsider who belongs to none. `invite` creates an
+invitation through the API and reads the token from the mail.
 """
 
+import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
 import pytest
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
+from app.core import Module, Permission
 from app.core.config import get_settings
+from app.core.runtime import reload_runtime
+from app.modules import MODULES
 from tests.helpers import (
     ORGS,
+    CapturedEmails,
     Db,
+    app_of,
     backdate_starts,
     bearer,
+    call_in_app,
     forge_access_token,
     insert_membership,
     insert_org_role_assignment,
@@ -44,6 +53,11 @@ class Account:
     def headers(self) -> dict[str, str]:
         """The `Authorization` header."""
         return bearer(self.token)
+
+    @property
+    def email(self) -> str:
+        """The address the account registered with."""
+        return f"{self.username}@example.com"
 
 
 @dataclass(frozen=True)
@@ -81,9 +95,25 @@ class Duo:
     outsider: Account
 
 
+@dataclass(frozen=True)
+class Invited:
+    """An invitation created through the API, and the token of its mailed link."""
+
+    id: str
+    email: str
+    token: str
+
+
 type AccountFactory = Callable[[str], Account]
 type OrgFactory = Callable[..., Org]
 type JoinFunction = Callable[..., str | None]
+type InviteFunction = Callable[..., Invited]
+type VerifyFunction = Callable[[Account], None]
+type SettingFunction = Callable[[str, object], None]
+
+# The one permission only members hold: no default role above them has it, so
+# a member then holds more than an admin does.
+PROBE_PERMISSION = "probe:thing.use"
 
 
 @contextmanager
@@ -177,3 +207,82 @@ def duo(account: AccountFactory, found_org: OrgFactory) -> Duo:
     """Olga owns Acme; Otto belongs to nothing."""
     olga = account("olga")
     return Duo(found_org(olga), olga, account("otto"))
+
+
+@pytest.fixture
+def verify(db: Db) -> VerifyFunction:
+    """Mark an account's address verified, as a clicked verification link does."""
+
+    def make(who: Account) -> None:
+        db.execute(
+            "UPDATE users SET is_email_verified = true WHERE id = CAST(:u AS uuid)",
+            u=who.id,
+        )
+
+    return make
+
+
+@pytest.fixture
+def invite(client: TestClient, captured_emails: CapturedEmails) -> InviteFunction:
+    """Invite `email` into `org` as `caller`; the token comes from the mail.
+
+    The relay and the mail task run after the request, so the mail is there
+    when the call returns.
+    """
+
+    def make(org: Org, caller: Account, email: str, role: str = "member") -> Invited:
+        r = client.post(
+            f"{org.url}/invitations",
+            json={"email": email, "role_id": org.roles[role]},
+            headers=caller.headers,
+        )
+        assert r.status_code == 201, r.text
+        return Invited(
+            r.json()["id"], email, captured_emails.latest_token(email, "invitation")
+        )
+
+    return make
+
+
+@pytest.fixture
+def set_setting(client: TestClient, db: Db) -> SettingFunction:
+    """Give a runtime setting a value for the running app, as an operator would.
+
+    The next test's app starts from the truncated table, so nothing leaks.
+    """
+
+    def make(name: str, value: object) -> None:
+        db.execute(
+            "INSERT INTO runtime_settings (name, value) VALUES (:n, CAST(:v AS jsonb))",
+            n=name,
+            v=json.dumps(value),
+        )
+        call_in_app(
+            client, lambda: reload_runtime(app_of(client).state.session_factory)
+        )
+
+    return make
+
+
+@pytest.fixture
+def member_holds_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Add a module whose permission only the default role `member` holds.
+
+    The four default roles never differ like this (an admin holds everything
+    a member does), so this is the only way to reach the checks that compare a
+    role or a member with the caller's permissions over HTTP. List the fixture
+    with `usefixtures` so it runs before the app is built.
+    """
+    probe = Module(
+        name="probe",
+        router=APIRouter(),
+        permissions=(
+            Permission(
+                name=PROBE_PERMISSION,
+                scope="organization",
+                description="Held by members only",
+                default_roles=("member",),
+            ),
+        ),
+    )
+    monkeypatch.setattr("app.main.MODULES", (*MODULES, probe))

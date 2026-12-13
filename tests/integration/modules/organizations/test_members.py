@@ -381,6 +381,81 @@ class TestRemove:
         assert r.status_code == 204, r.text
         assert _membership(db, team.org, second_owner)["ended_at"] is not None
 
+    def test_an_admin_removes_a_guest(
+        self, client: TestClient, db: Db, team: Team
+    ) -> None:
+        r = _remove(client, team.org, team.admin, team.guest.id)
+
+        assert r.status_code == 204, r.text
+        assert _membership(db, team.org, team.guest)["ended_at"] is not None
+
+    def test_an_admin_removes_another_admin(
+        self,
+        client: TestClient,
+        db: Db,
+        account: AccountFactory,
+        join: JoinFunction,
+        team: Team,
+    ) -> None:
+        second = account("ada")
+        join(team.org, second, "admin")
+
+        r = _remove(client, team.org, team.admin, second.id)
+
+        assert r.status_code == 204, r.text
+        assert _membership(db, team.org, second)["ended_at"] is not None
+
+    def test_an_admin_removes_a_member_who_holds_no_role(
+        self, client: TestClient, db: Db, account: AccountFactory, team: Team
+    ) -> None:
+        plain = account("plain")
+        insert_membership(db, team.org.id, plain.id)
+
+        r = _remove(client, team.org, team.admin, plain.id)
+
+        assert r.status_code == 204, r.text
+
+    @pytest.mark.usefixtures("member_holds_more")
+    def test_an_admin_cannot_remove_a_member_who_holds_a_permission_they_lack(
+        self, client: TestClient, db: Db, team: Team
+    ) -> None:
+        """The probe permission belongs to the member role only, not to admins."""
+        r = _remove(client, team.org, team.admin, team.member.id)
+
+        assert_problem(r, 403, "member_exceeds_own_permissions")
+        assert _membership(db, team.org, team.member)["ended_at"] is None
+        assert all(
+            row["revoked_at"] is None for row in _assignments(db, team.org, team.member)
+        )
+        assert org_audit_events(db, "organizations.member_removed", team.org.id) == []
+
+    @pytest.mark.usefixtures("member_holds_more")
+    def test_an_owner_removes_a_member_whatever_they_hold(
+        self, client: TestClient, db: Db, team: Team
+    ) -> None:
+        r = _remove(client, team.org, team.owner, team.member.id)
+
+        assert r.status_code == 204, r.text
+        assert _membership(db, team.org, team.member)["ended_at"] is not None
+
+    @pytest.mark.usefixtures("member_holds_more")
+    def test_the_check_compares_permissions_not_role_names(
+        self, client: TestClient, db: Db, team: Team
+    ) -> None:
+        """Gus is a guest without permissions: an admin removes him as before."""
+        r = _remove(client, team.org, team.admin, team.guest.id)
+
+        assert r.status_code == 204, r.text
+        assert _membership(db, team.org, team.guest)["ended_at"] is not None
+
+    @pytest.mark.usefixtures("member_holds_more")
+    def test_a_member_who_holds_more_than_an_admin_may_still_leave(
+        self, client: TestClient, team: Team
+    ) -> None:
+        r = _leave(client, team.org, team.member)
+
+        assert r.status_code == 204, r.text
+
     @pytest.mark.parametrize("role", ["owner", "admin"])
     def test_nobody_removes_themselves_they_leave(
         self, client: TestClient, db: Db, team: Team, role: str

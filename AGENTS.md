@@ -33,7 +33,7 @@ uv run ruff check src tests run.py alembic   # lint (ruff pinned in the lint gro
 uv run ruff format src tests run.py alembic  # format; explicit paths, ruff would also format Markdown code blocks
 uv run ty check                             # types ([tool.ty] in pyproject.toml; warnings fail too); the same checker as the VS Code extension
 uv run pytest tests/unit --no-cov           # fast loop, no Docker; the coverage gate applies only to the full run
-uv run pytest                               # full suite (unit + integration, coverage gate); needs a running Docker daemon
+uv run pytest                               # full suite (unit + integration, coverage gate); needs Docker; only on the user's order (Boundaries)
 uv run pytest tests/integration -k "refresh" -x
 uv audit --frozen                           # known vulnerabilities of the locked dependencies
 HYPOTHESIS_PROFILE=mutation uv run --group mutation mutmut run   # mutation testing ([tool.mutmut]); weekly in CI
@@ -42,7 +42,7 @@ uv run alembic revision --autogenerate -m "describe_change"   # after model chan
 docker build -t api:latest .                # image
 ```
 
-`pytest` adds `--cov` through `addopts` (`pyproject.toml`). A unit-only run cannot reach the coverage threshold, so pass `--no-cov` for it. Use `uv run ...`; never `pip install` or activate a virtualenv by hand. If `.venv` is broken, `uv sync --reinstall`.
+`pytest` adds `--cov` and four pytest-xdist workers (`-n 4 --dist worksteal`) through `addopts` (`pyproject.toml`); each worker starts its own Postgres and Redis containers, and `-n 0` runs in one process. A unit-only run cannot reach the coverage threshold, so pass `--no-cov` for it. Use `uv run ...`; never `pip install` or activate a virtualenv by hand. If `.venv` is broken, `uv sync --reinstall`.
 
 ## Where things are
 
@@ -50,7 +50,7 @@ The annotated file tree is in [README → Project layout](README.md#project-layo
 
 ## Core vs modules
 
-- `src/app/core/` is the infrastructure. `src/app/modules/` holds the modules. Five modules are built in: `users` (the account and everything the signed-in user manages under `/users/me`: profile, password, email, MFA, and the account's data: credentials, sessions, email tokens, MFA methods), `auth` (the sign-in flows under `/auth`: register, login with its MFA step, refresh, logout, password reset, email verification), `permissions` (the admin API of the platform roles, the catalogue and the `superadmin` command), `organizations` (organizations, memberships, the default roles and their assignments under `/orgs`, `require_org_permission`, [documentation/organizations.md](documentation/organizations.md)) and `audit` (the admin views of the audit trail). The audit trail itself is core: every module writes to it with `record_audit` ([documentation/audit.md](documentation/audit.md)). So is the platform-role primitive: the table, the resolution and the check are in `app.core.permissions` ([documentation/permissions.md](documentation/permissions.md)). See [ADR 0008](documentation/adr/0008-module-layout-and-users-auth-split.md) and [ADR 0032](documentation/adr/0032-code-follows-the-url-split.md).
+- `src/app/core/` is the infrastructure. `src/app/modules/` holds the modules. Five modules are built in: `users` (the account and everything the signed-in user manages under `/users/me`: profile, password, email, MFA, and the account's data: credentials, sessions, email tokens, MFA methods), `auth` (the sign-in flows under `/auth`: register, login with its MFA step, refresh, logout, password reset, email verification), `permissions` (the admin API of the platform roles, the catalogue and the `superadmin` command), `organizations` (organizations, memberships, the default roles and their assignments under `/orgs`, invitations under `/orgs` and `/invitations`, `require_org_permission`, [documentation/organizations.md](documentation/organizations.md)) and `audit` (the admin views of the audit trail). The audit trail itself is core: every module writes to it with `record_audit` ([documentation/audit.md](documentation/audit.md)). So is the platform-role primitive: the table, the resolution and the check are in `app.core.permissions` ([documentation/permissions.md](documentation/permissions.md)). See [ADR 0008](documentation/adr/0008-module-layout-and-users-auth-split.md) and [ADR 0032](documentation/adr/0032-code-follows-the-url-split.md).
 - **Imports point one way: `core ← users ← auth ← permissions ← organizations ← app modules`.** The core never imports from `app.modules`; `users` never imports `auth`; a module never imports a module that depends on it. Modules import infrastructure from `app.core`, and `CurrentUser`, `OptionalUser`, `User` from `app.modules.users`.
 - **The code follows the URL.** Everything the signed-in user manages lives under `/users/me/...` and in the module `users`; the sign-in flows live under `/auth/...` and in the module `auth`. The account's data and its building blocks (password check and lockout, session revocation, email tokens, MFA checks, the mails) are in `users`, so `auth` imports `users` and never the other way round ([ADR 0032](documentation/adr/0032-code-follows-the-url-split.md)).
 - `app.core` is a facade. Modules import only from `app.core`, never from its submodules; `tests/unit/core/test_import_direction.py` enforces it. Importing `app.core` reads no settings and opens no connection.
@@ -176,8 +176,8 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 
 - SQLAlchemy 2 style only: `Mapped[...]`, `mapped_column`, `select()`; no legacy `Query`. The driver is psycopg 3.
 - Models live in `src/app/modules/<name>/models.py` and subclass `Base` from `app.core`. Alembic collects them through `MODULES`. The core owns some tables itself: `idempotency_keys`, `outbox`, `inbox`, the audit tables (`audit_events`, `audit_subjects`, `audit_event_pii`, `audit_checkpoints`), the runtime tables (`runtime_flags`, `runtime_flag_overrides`, `runtime_settings`) and `platform_role_assignments`; `tests/unit/core/test_model_registry.py` lists them as `CORE_TABLES`. `app_rw` cannot update or delete an audit row.
-- Lock order: `idempotency_keys` → `email_tokens` → `login_challenges` → `users` → `sessions` → `password_credentials` → `mfa_methods` → `mfa_recovery_codes` → `platform_role_assignments` → `organizations` → `memberships` → `org_roles` → `org_role_assignments` ([authentication.md](documentation/authentication.md#serialisation)).
-- Row-level security: a table that holds one organization's data carries an indexed `org_id` and a policy on `app.org_id`, written by hand in its revision. A route gets the binding from `OrgMember`, a service that creates the organization or a task calls `bind_org(db, org_id)`, and crud still filters by `org_id`. `organizations` and `memberships` are the cross-organization index and have no policy ([database.md → Row-level security](documentation/database.md#row-level-security)).
+- Lock order: `idempotency_keys` → `invitations` → `email_tokens` → `login_challenges` → `users` → `sessions` → `password_credentials` → `mfa_methods` → `mfa_recovery_codes` → `platform_role_assignments` → `organizations` → `memberships` → `org_roles` → `org_role_assignments` ([authentication.md](documentation/authentication.md#serialisation)).
+- Row-level security: a table that holds one organization's data carries an indexed `org_id` and a policy on `app.org_id`, written by hand in its revision. A route gets the binding from `OrgMember`, a service that creates the organization or a task calls `bind_org(db, org_id)`, and crud still filters by `org_id`. `organizations`, `memberships` and `invitations` are the cross-organization index and have no policy ([database.md → Row-level security](documentation/database.md#row-level-security)).
 - Avoid lazy loads in async code: use `selectinload`/`joinedload` or `await session.refresh(obj, [...])`.
 - `expire_on_commit=False` is set; still re-read objects you need after a commit if another transaction may have changed them.
 - Model change → autogenerate → read the generated file, fix types and names, add indexes → `uv run alembic upgrade head` locally only. Downgrade must work. Prefer expand/contract for data migrations.
@@ -217,7 +217,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 - [ ] `uv run ruff check src tests run.py alembic` and `uv run ruff format --check src tests run.py alembic` pass
 - [ ] `uv run ty check` passes
 - [ ] The OpenAPI snapshot test passes; after an intended contract change, regenerate `tests/unit/core/openapi_snapshot.json` with `UPDATE_OPENAPI_SNAPSHOT=1` and review the diff
-- [ ] `uv run pytest` passes locally with Docker running
+- [ ] `uv run pytest` passes locally with Docker running; this full run happens once at the end and only when the user orders it (see Boundaries)
 - [ ] `uv audit --frozen` and `uv lock --check` pass
 - [ ] New settings added to `src/app/core/config.py`, the `.env` template and the README configuration table
 - [ ] Migration generated and reviewed if models changed; command listed in the PR description
@@ -231,7 +231,7 @@ House style, enforced by ruff (rule sets `D` with the google convention, and `ER
 
 ## Boundaries
 
-**Always:** run lint, types and tests before reporting done; keep changes minimal and local; update docs with code; ask when a decision in README → Open decisions is needed.
+**Always:** run lint, types and the unit tests (plus the integration test files the change touched) before reporting done, then ask the user whether to run the full suite; never start the full `uv run pytest` without the user's order; keep changes minimal and local; update docs with code; ask when a decision in README → Open decisions is needed.
 
 **Ask first:** adding or upgrading a dependency; changing `pyproject.toml` tooling config, `Dockerfile`, anything under `deployment/`; changing the middleware, security headers, CORS or cookie settings; any edit to `src/app/core/` (see "Core vs modules"); cross-module refactors; deleting files; touching `alembic/env.py`.
 

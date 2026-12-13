@@ -39,6 +39,19 @@ class AuditEventType(StrEnum):
     MEMBER_LEFT = "member_left"
     ROLE_ASSIGNED = "role_assigned"
     ROLE_REVOKED = "role_revoked"
+    INVITATION_CREATED = "invitation_created"
+    INVITATION_REVOKED = "invitation_revoked"
+    INVITATION_ACCEPTED = "invitation_accepted"
+    INVITATION_DECLINED = "invitation_declined"
+
+
+# Outbox topic: a new invitation waits for its mail.
+INVITATION_CREATED = "organizations.invitation_created"
+TOPICS = (INVITATION_CREATED,)
+
+# Runtime settings this module declares.
+INVITATION_DAYS = "organizations.invitation_days"
+OPEN_INVITATIONS_MAX = "organizations.open_invitations_max"
 
 
 @dataclass(frozen=True, slots=True)

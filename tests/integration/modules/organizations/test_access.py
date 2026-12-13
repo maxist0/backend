@@ -8,7 +8,7 @@ Rights are read from the database on every request, so they follow a change
 under the same token.
 
 The permissions of the default roles come from the module's declarations:
-owner and admin hold all five, member holds the two read permissions, guest
+owner and admin hold all six, member holds the two read permissions, guest
 holds none.
 """
 
@@ -53,8 +53,8 @@ class Route:
     Attributes:
         name: Test id.
         method: HTTP method.
-        path: Path below the organization; `{user}` and `{assignment}` are
-            random ids.
+        path: Path below the organization; `{user}`, `{assignment}` and
+            `{invitation}` are random ids.
         body: A valid JSON body, if the route takes one.
         holders: The default roles that pass the guards; `None` for a route
             only a membership guards.
@@ -72,6 +72,10 @@ class Route:
 
 BODY_ASSIGN: dict[str, object] = {
     "user_id": str(uuid.uuid4()),
+    "role_id": str(uuid.uuid4()),
+}
+BODY_INVITE: dict[str, object] = {
+    "email": "newcomer@example.com",
     "role_id": str(uuid.uuid4()),
 }
 STAFF = frozenset({"owner", "admin"})
@@ -110,6 +114,18 @@ ORG_ROUTES = [
         STAFF,
         (404, "role_assignment_not_found"),
     ),
+    Route("invitations", "GET", "/invitations", None, STAFF, None),
+    Route(
+        "invite", "POST", "/invitations", BODY_INVITE, STAFF, (404, "role_not_found")
+    ),
+    Route(
+        "revoke-invitation",
+        "POST",
+        "/invitations/{invitation}/revoke",
+        None,
+        STAFF,
+        (404, "invitation_not_found"),
+    ),
 ]
 GUARDED = [route for route in ORG_ROUTES if route.holders is not None]
 IDS = [route.name for route in ORG_ROUTES]
@@ -128,7 +144,9 @@ def _call(
     *,
     headers: dict[str, str] | None = None,
 ) -> Response:
-    path = route.path.format(user=uuid.uuid4(), assignment=uuid.uuid4())
+    path = route.path.format(
+        user=uuid.uuid4(), assignment=uuid.uuid4(), invitation=uuid.uuid4()
+    )
     return client.request(
         route.method,
         f"{ORGS}/{org_id}{path}",

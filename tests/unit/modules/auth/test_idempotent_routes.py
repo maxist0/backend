@@ -31,6 +31,11 @@ MARKED = {
     ("POST", "/api/v1/orgs/{org_id}/members/me/leave"),
     ("POST", "/api/v1/orgs/{org_id}/role-assignments"),
     ("POST", "/api/v1/orgs/{org_id}/role-assignments/{assignment_id}/revoke"),
+    ("POST", "/api/v1/orgs/{org_id}/invitations"),
+    ("POST", "/api/v1/orgs/{org_id}/invitations/{invitation_id}/revoke"),
+    ("POST", "/api/v1/invitations/accept"),
+    ("POST", "/api/v1/invitations/{invitation_id}/accept"),
+    ("POST", "/api/v1/invitations/{invitation_id}/decline"),
 }
 NEVER_MARKED = {
     ("POST", "/api/v1/auth/login"),
@@ -43,6 +48,8 @@ NEVER_MARKED = {
     ("POST", "/api/v1/users/me/mfa/totp/confirm"),
     ("DELETE", "/api/v1/users/me/mfa/totp"),
     ("POST", "/api/v1/users/me/mfa/recovery-codes"),
+    # No side effect: it only reads, so there is nothing to replay.
+    ("POST", "/api/v1/invitations/lookup"),
 }
 
 

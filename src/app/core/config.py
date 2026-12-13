@@ -386,6 +386,9 @@ class Settings(DatabaseSettings):
     FRONTEND_RESET_PASSWORD_PATH: str = Field(
         default="/user/passwort-zuruecksetzen", pattern=_FRONTEND_PATH
     )
+    FRONTEND_INVITATION_PATH: str = Field(
+        default="/user/einladung", pattern=_FRONTEND_PATH
+    )
 
     # Browser origins allowed to call the API with credentials (CORS). A JSON
     # list in the environment: CORS_ORIGINS='["https://app.example.com"]'.

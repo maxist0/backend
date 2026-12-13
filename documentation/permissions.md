@@ -240,7 +240,7 @@ The `--help` output was checked. The commands themselves are untested against a 
 
 | Item | What |
 |---|---|
-| M1.2 slice 1 (built) | organizations, memberships, default roles, `require_org_permission`, row-level security ([organizations.md](organizations.md)) |
+| M1.2 slices 1 and 2 (built) | organizations, memberships, default roles, invitations, `require_org_permission`, row-level security ([organizations.md](organizations.md)) |
 | M1.2 slice 3 | the report of stored permission names the registry no longer knows, and the helper that renames a permission in stored roles. Platform assignments store role names, a fixed set, so there is nothing to report or rename before custom organization roles store permission names |
 | M1.3 | step-up for `sensitive` permissions, impersonation, API-key scopes |
 | M1.4 | account deletion keeps assignment rows |

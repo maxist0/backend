@@ -2,8 +2,9 @@
 
 `organizations` and `memberships` are the index for lookups across
 organizations and carry no row-level security; every query on them filters
-by the user. `org_roles` and `org_role_assignments` belong to one
-organization's inside and are isolated by row-level security on
+by the user. `invitations` is such an index too: it is read by token and by
+address across organizations. `org_roles` and `org_role_assignments` belong
+to one organization's inside and are isolated by row-level security on
 `app.org_id` (`bind_org`). See documentation/organizations.md#tables.
 """
 
@@ -35,6 +36,9 @@ from app.core import (
 
 NAME_MAX_LENGTH = 100
 DESCRIPTION_MAX_LENGTH = 500
+# The partial unique index that allows one open invitation per address and
+# organization; a violation means a concurrent invitation to the address.
+OPEN_INVITATION_INDEX = "uq_invitations_org_id_email_open"
 
 
 class PrincipalType(StrEnum):
@@ -154,3 +158,60 @@ class OrgRoleAssignment(UUIDPrimaryKey, CreatedAt, Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     revoke_reason: Mapped[str | None] = mapped_column(String(REASON_MAX_LENGTH))
+
+
+class InvitationEndReason(StrEnum):
+    """Why an invitation can no longer be accepted (besides expiry)."""
+
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    REVOKED = "revoked"
+    SUPERSEDED = "superseded"
+
+
+class Invitation(UUIDPrimaryKey, CreatedAt, Base):
+    """An invitation of one address into an organization with one role.
+
+    Only the SHA-256 hash of the mailed token is stored; the worker gives the
+    token a fresh value for every mail. Old rows are deleted by the cleanup,
+    because the address may belong to someone who never signs up. See
+    documentation/organizations.md#invitations.
+    """
+
+    __tablename__ = "invitations"
+    __table_args__ = (
+        Index(
+            OPEN_INVITATION_INDEX,
+            "org_id",
+            "email",
+            unique=True,
+            postgresql_where="ended_at IS NULL",
+        ),
+        CheckConstraint(
+            "(ended_at IS NULL) = (end_reason IS NULL)", name="ended_with_reason"
+        ),
+        # The organization's invitations, paged by id.
+        Index("ix_invitations_org_id_id", "org_id", "id"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    # Lower case, as `users.email` is stored.
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("org_roles.id", ondelete="CASCADE"), index=True
+    )
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    end_reason: Mapped[InvitationEndReason | None] = mapped_column(
+        value_enum(InvitationEndReason, length=16)
+    )
+    accepted_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    )

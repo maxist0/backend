@@ -53,6 +53,7 @@ from app.modules.users.service.credentials import (
 )
 from app.modules.users.service.email import (
     request_email_change,
+    verify_email_by_invitation,
 )
 from app.modules.users.service.mail import (
     ACCOUNT_LOCKED_SUBJECT,
@@ -182,4 +183,5 @@ __all__ = [
     "totp_step",
     "update_profile",
     "user_to_response",
+    "verify_email_by_invitation",
 ]

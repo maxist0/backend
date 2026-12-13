@@ -6,6 +6,7 @@ PostgreSQL cannot store (NUL, a lone surrogate) is refused instead of failing
 in the database.
 """
 
+import secrets
 import uuid
 
 import pytest
@@ -15,8 +16,11 @@ from pydantic import ValidationError
 
 from app.core import REASON_MAX_LENGTH
 from app.modules.organizations.schemas import (
+    TOKEN_MAX_LENGTH,
+    CreateInvitationRequest,
     CreateOrganizationRequest,
     CreateRoleAssignmentRequest,
+    InvitationTokenRequest,
     RevokeRequest,
     UpdateOrganizationRequest,
 )
@@ -53,10 +57,12 @@ class TestName:
     ) -> None:
         assert len(model(name="n" * length).name) == length
 
-    def test_the_length_counts_after_stripping(
+    def test_the_length_bound_counts_the_raw_input(
         self, model: type[CreateOrganizationRequest]
     ) -> None:
-        assert len(model(name="  " + "n" * 100 + "  ").name) == 100
+        # The OpenAPI schema states maxLength for the raw input.
+        with pytest.raises(ValidationError):
+            model(name="\r" + "n" * 100)
 
     @pytest.mark.parametrize("name", ["", " ", "\t\n", "n" * 101, " " + "n" * 101])
     def test_an_empty_blank_or_long_name_is_refused(
@@ -185,3 +191,114 @@ class TestRevokeRequest:
     def test_an_unknown_field_is_refused(self, field: str) -> None:
         with pytest.raises(ValidationError):
             RevokeRequest.model_validate({field: "x"})
+
+
+class TestCreateInvitationRequest:
+    def test_the_address_is_stored_in_lower_case(self) -> None:
+        body = CreateInvitationRequest(email="New.Hire@Example.COM", role_id=ROLE)
+
+        assert body.email == "new.hire@example.com"
+        assert str(body.role_id) == ROLE
+
+    def test_an_address_of_the_longest_allowed_length_passes(self) -> None:
+        # 64 characters local part, 255 in all (RFC 5321 allows 254, the
+        # model's bound is 255).
+        email = "a" * 64 + "@" + "b" * 63 + "." + "c" * 63 + "." + "d" * 57 + ".com"
+        assert len(email) <= 255
+
+        assert CreateInvitationRequest(email=email, role_id=ROLE).email == email
+
+    def test_an_address_over_255_characters_is_refused(self) -> None:
+        email = "a" * 64 + "@" + "b" * 63 + "." + "c" * 63 + "." + "d" * 63 + ".example"
+
+        with pytest.raises(ValidationError):
+            CreateInvitationRequest(email=email, role_id=ROLE)
+
+    @pytest.mark.parametrize(
+        "email",
+        [
+            "",
+            "plain",
+            "no-at.example.com",
+            "a@",
+            "@example.com",
+            "a b@example.com",
+            " a@example.com",
+            "a@example.com ",
+            "a@example.com\n",
+            "a@example.com\x00",
+            "Name <a@example.com>",
+            "a@@example.com",
+        ],
+    )
+    def test_a_malformed_address_is_refused(self, email: str) -> None:
+        with pytest.raises(ValidationError):
+            CreateInvitationRequest(email=email, role_id=ROLE)
+
+    @pytest.mark.parametrize("email", [None, 7, ["a@example.com"], {"a": 1}, True])
+    def test_an_address_that_is_not_a_string_is_refused(self, email: object) -> None:
+        with pytest.raises(ValidationError):
+            CreateInvitationRequest.model_validate({"email": email, "role_id": ROLE})
+
+    @pytest.mark.parametrize("missing", ["email", "role_id"])
+    def test_both_fields_are_required(self, missing: str) -> None:
+        data = {"email": "a@example.com", "role_id": ROLE}
+        del data[missing]
+
+        with pytest.raises(ValidationError):
+            CreateInvitationRequest.model_validate(data)
+
+    @pytest.mark.parametrize("value", ["not-a-uuid", "", 7, None])
+    def test_the_role_must_be_a_uuid(self, value: object) -> None:
+        with pytest.raises(ValidationError):
+            CreateInvitationRequest.model_validate(
+                {"email": "a@example.com", "role_id": value}
+            )
+
+    @pytest.mark.parametrize(
+        "field",
+        ["org_id", "invited_by", "status", "token", "token_hash", "expires_at", "id"],
+    )
+    def test_an_unknown_field_is_refused(self, field: str) -> None:
+        with pytest.raises(ValidationError) as caught:
+            CreateInvitationRequest.model_validate(
+                {"email": "a@example.com", "role_id": ROLE, field: "x"}
+            )
+
+        assert caught.value.errors()[0]["type"] == "extra_forbidden"
+
+
+class TestInvitationTokenRequest:
+    def test_a_token_as_the_app_issues_it_passes(self) -> None:
+        token = "A" * 43
+
+        assert InvitationTokenRequest(token=token).token == token
+
+    @pytest.mark.parametrize("length", [1, TOKEN_MAX_LENGTH])
+    def test_the_allowed_lengths_pass(self, length: int) -> None:
+        assert len(InvitationTokenRequest(token="t" * length).token) == length
+
+    @pytest.mark.parametrize("token", ["", "t" * (TOKEN_MAX_LENGTH + 1), "t" * 100_000])
+    def test_an_empty_or_oversized_token_is_refused(self, token: str) -> None:
+        with pytest.raises(ValidationError):
+            InvitationTokenRequest(token=token)
+
+    @pytest.mark.parametrize("token", [None, 7, ["t"], {"t": 1}, True])
+    def test_a_token_that_is_not_a_string_is_refused(self, token: object) -> None:
+        with pytest.raises(ValidationError):
+            InvitationTokenRequest.model_validate({"token": token})
+
+    def test_the_token_is_required(self) -> None:
+        with pytest.raises(ValidationError):
+            InvitationTokenRequest.model_validate({})
+
+    @pytest.mark.parametrize("field", ["email", "org_id", "id"])
+    def test_an_unknown_field_is_refused(self, field: str) -> None:
+        with pytest.raises(ValidationError) as caught:
+            InvitationTokenRequest.model_validate({"token": "t", field: "x"})
+
+        assert caught.value.errors()[0]["type"] == "extra_forbidden"
+
+    def test_the_bound_is_not_a_token_secret_check(self) -> None:
+        """`secrets.token_urlsafe(32)` is 43 characters, far below the bound."""
+        assert len(secrets.token_urlsafe(32)) <= TOKEN_MAX_LENGTH

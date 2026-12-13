@@ -198,6 +198,8 @@ class TestSetting:
         ] == [
             "notes.max_length 500 (default) int, min 1, max 10000",
             "notes.public True bool",
+            "organizations.invitation_days 7 (default) int, min 1, max 30",
+            "organizations.open_invitations_max 100 (default) int, min 1, max 10000",
         ]
 
     @pytest.mark.parametrize(

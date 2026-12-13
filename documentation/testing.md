@@ -16,13 +16,15 @@ How the test suite is organised, how to run it and how to write tests for a modu
 Run from `backend/`.
 
 ```bash
-uv run pytest                                   # everything, with the coverage gate; needs Docker
+uv run pytest                                   # everything, with the coverage gate; needs Docker; only on the user's order
 uv run pytest tests/unit --no-cov               # fast loop, no Docker
 uv run pytest tests/integration/modules/users/test_me.py::TestGetMe -x
 uv run pytest tests/integration -k "refresh" -x
 ```
 
-- `pyproject.toml` sets `addopts = "-v -ra --tb=short --cov=app --cov-report=term-missing"`. A unit-only run cannot reach the coverage threshold, so pass `--no-cov` for it.
+- `pyproject.toml` sets `addopts = "-v -ra --tb=short --cov=app --cov-report=term-missing -n 4 --dist worksteal"`. A unit-only run cannot reach the coverage threshold, so pass `--no-cov` for it.
+- Four pytest-xdist workers run the tests in parallel; each starts its own Postgres and Redis containers (see [Environment of the tests](#environment-of-the-tests)). `-n 0` runs everything in one process, for example to debug one test with `pdb`. pytest-randomly passes its seed to the workers, so `--randomly-seed=<n>` still repeats an order.
+- The full run takes 20 to 30 minutes locally (Docker Desktop on Windows) and runs once at the end of a change, only when the owner orders it (owner decision of 2026-12-13; [AGENTS.md → Boundaries](../AGENTS.md#boundaries)). Until then: lint, types, the unit tests and the integration files the change touched.
 - The threshold is `fail_under` in `[tool.coverage.report]` (branch coverage; the value is in `pyproject.toml`). It applies to the full run. Do not lower it to make a change pass.
 - To prove the unit suite needs no Docker: `DOCKER_HOST=tcp://127.0.0.1:1 uv run pytest tests/unit --no-cov` (bash). On 2026-11-22 this ran green.
 - Warnings are errors: `filterwarnings` turns `DeprecationWarning`, `PendingDeprecationWarning`, `RuntimeWarning` and the FastAPI and Starlette deprecation warnings into failures, with one documented exception. Fix a new warning or list it in `pyproject.toml` with a reason and an exit condition.
@@ -39,7 +41,7 @@ The integration fixtures start the containers once per session and wire the real
 
 | Fixture | Scope | What it does |
 |---|---|---|
-| `postgres_container`, `redis_container` | session | Testcontainers with the images pinned in `tests/helpers.py` (the same as `compose.dev.yaml`; `test_dev_compose_parity.py` fails when they drift), named `testing-postgres` and `testing-redis`; only one integration run at a time. The Postgres container gets its roles from `bootstrap` (`app.cli.db`), the function behind `python -m app.cli db bootstrap`, with the password `<role>-pw` (`container_database_settings` in `tests/helpers.py`) |
+| `postgres_container`, `redis_container` | session | Testcontainers with the images pinned in `tests/helpers.py` (the same as `compose.dev.yaml`; `test_dev_compose_parity.py` fails when they drift), one pair per pytest-xdist worker, named `testing-postgres-<worker>` and `testing-redis-<worker>` (`gw0`, `gw1`, ...; `main` with `-n 0`); only one integration run at a time, and a killed run leaves its containers behind (`docker rm -f` them before the next run). The Postgres container gets its roles from `bootstrap` (`app.cli.db`), the function behind `python -m app.cli db bootstrap`, with the password `<role>-pw` (`container_database_settings` in `tests/helpers.py`) |
 | `test_environment` | session, autouse | points the settings at the containers (`DB_HOST`, `DB_PORT`, `DB_NAME` and the three role passwords from `container_database` in `tests/helpers.py`), clears the settings cache. The app under test therefore has the deployment's rights, and a missing grant fails a test |
 | `sync_engine`, `migrated_db` | session | schema from **Alembic** as the owner (`upgrade head`, no `create_all`), as a deployment creates it. `sync_engine` and the `db` helper connect as the owner, so a test may prepare any row and `clean_db` may truncate |
 | `rw_engine`, `superuser_engine` | session | the application role (tests of its rights) and the container's superuser (creating a scratch database) |
