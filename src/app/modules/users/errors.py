@@ -85,3 +85,14 @@ class PlatformRoleRequiresMfaError(Conflict):
 
     code = "platform_role_requires_mfa"
     detail = "A platform role requires a second factor; it cannot be removed"
+
+
+class SessionNotFoundError(NotFound):
+    """The signed-in user has no live session with this id.
+
+    The same answer for a session of another user, an unknown id and a
+    session that ended, so it reveals nothing about other ids.
+    """
+
+    code = "session_not_found"
+    detail = "Session not found"

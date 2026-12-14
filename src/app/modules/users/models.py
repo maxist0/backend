@@ -326,6 +326,14 @@ class Session(UUIDPrimaryKey, CreatedAt, Base):
         Index("ix_sessions_family_id", "family_id"),
         # The cleanup task deletes in batches ordered by this column.
         Index("ix_sessions_family_expires_at", "family_expires_at"),
+        # The session list pages along `family_id` over the live rows only;
+        # rotated rows pile up per user and stay out of the index.
+        Index(
+            "ix_sessions_user_id_family_id_active",
+            "user_id",
+            "family_id",
+            postgresql_where="is_revoked = false",
+        ),
         CheckConstraint(
             "expires_at <= family_expires_at", name="expires_within_family"
         ),

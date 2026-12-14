@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-13):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moves to M1.2 slice 3, step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 is cut into four slices; slices 1 (organizations, memberships, default roles, role assignments to users, row-level security) and 2 (invitations) are built, slices 3 and 4 (custom roles, groups) are open. Nothing else in M1 to M3 or in track I is built yet.
+**Status (2026-12-13):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moves to M1.2 slice 3, step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 is cut into four slices; slices 1 (organizations, memberships, default roles, role assignments to users, row-level security) and 2 (invitations) are built, slices 3 and 4 (custom roles, groups) are open. From M1.3 the session list and ending one session are built (2026-12-13). Nothing else in M1 to M3 or in track I is built yet.
 
 ## Contents
 
@@ -469,6 +469,7 @@ Built in slices, each reviewed before the next (owner decision of 2026-12-12, [A
 
 ### M1.3 `auth` extensions
 
+- [x] Session management, built on 2026-12-13 in the module `users` (the code follows the URL, [ADR 0032](adr/0032-code-follows-the-url-split.md)): `GET /users/me/sessions` lists the live sessions (one per login family, paged, `current` from `sid`) and `DELETE /users/me/sessions/{session_id}` ends one without a password (404 `session_not_found` otherwise, audited, 30 per 15 minutes per user). Signing out everywhere stays `POST /auth/logout-all` ([authentication.md](authentication.md#managing-sessions)).
 - [ ] Passkeys (WebAuthn): register, sign in, list, remove; a passkey counts as two factors.
 - [ ] Step-up: tokens carry `auth_time` and `amr`; `require_recent_auth(minutes)` for sensitive routes.
 - [ ] API keys for users and organizations: a visible prefix plus a secret stored as a hash, scopes as permission names, expiry, last use, revocation, own rate limits. The idempotency scope learns the API-key principal before an API-key route may be `Idempotent`.

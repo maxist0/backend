@@ -171,7 +171,7 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `id` | uuid | no | primary key |
-| `user_id` | uuid | no | foreign key `ON DELETE CASCADE`; index `ix_sessions_user_id` |
+| `user_id` | uuid | no | foreign key `ON DELETE CASCADE`; index `ix_sessions_user_id`; with `family_id` in the partial index `ix_sessions_user_id_family_id_active` (below) |
 | `token_hash` | varchar(64) | no | SHA-256 of the refresh token; unique (`uq_sessions_token_hash`) |
 | `family_id` | uuid | no | all rotations of one login share it; index `ix_sessions_family_id` |
 | `is_revoked` | boolean | no | |
@@ -185,6 +185,8 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | `user_agent` | varchar(512) | yes | cut to 512 characters; NULL once the session is rotated |
 | `created_at` | timestamptz | no | |
 | `revoked_at` | timestamptz | yes | |
+
+The partial index `ix_sessions_user_id_family_id_active` on `(user_id, family_id) WHERE is_revoked = false` serves `GET /users/me/sessions`, which pages a user's live sessions along `family_id` ([authentication.md](authentication.md#managing-sessions)). It holds only unrevoked rows, so the rotated rows that pile up per user stay out of it. The query filters with `is_revoked = false`, not `IS false`: PostgreSQL proves only the former to imply the index predicate (checked with `EXPLAIN` on PostgreSQL 18).
 
 The nightly `users.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
 
@@ -447,6 +449,7 @@ A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`)
 | `148ec454556e` | add the core table `platform_role_assignments` (a new table; no lock on existing tables) and revoke `DELETE` and `TRUNCATE` on it from `app_rw`; the downgrade drops the table with every platform role and its history |
 | `5643424e95fc` | add `organizations`, `memberships`, `org_roles` and `org_role_assignments`, the row-level security policies of the last two and the revoke of `DELETE` and `TRUNCATE` on `memberships` and `org_role_assignments` from `app_rw` ([Row-level security](#row-level-security)); the foreign keys to `users` lock it briefly, so `lock_timeout` 5 s; the downgrade drops the tables with every organization, membership and role |
 | `8f79f00593bc` | add `invitations` with its indexes and the partial unique index of the open invitation (a new table, no policy, `DELETE` stays granted); the foreign keys to `users`, `organizations` and `org_roles` lock them briefly, so `lock_timeout` 5 s; the downgrade drops the table with its rows |
+| `385cfe40d0f8` | add the partial index `ix_sessions_user_id_family_id_active` on `sessions (user_id, family_id) WHERE is_revoked = false`, built `CONCURRENTLY` in an `autocommit_block()` (SHARE UPDATE EXCLUSIVE, writes go on; the connection's `lock_timeout` of 5 s bounds the waits, and a failed build's invalid index is dropped first on the next run); the downgrade drops it the same way |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

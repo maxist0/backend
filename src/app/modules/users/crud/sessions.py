@@ -1,13 +1,15 @@
 """Sessions (refresh tokens); PostgreSQL is their single source of truth."""
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import Row, and_, delete, func, select, update
+from sqlalchemy import Row, and_, delete, false, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core import Pagination, paginate
 from app.modules.users.crud.login_state import lock_user
 from app.modules.users.models import Session
 
@@ -221,24 +223,70 @@ async def revoke_family(
     user_id: uuid.UUID,
     family_id: uuid.UUID,
     reason: str = "reuse_detected",
+    *,
+    skip_expired: bool = False,
 ) -> int:
     """Revoke the active sessions of a rotation family; takes the user lock first.
+
+    Args:
+        db: The caller's session.
+        user_id: The family's owner; a family of another user is untouched.
+        family_id: The rotation family.
+        reason: Stored as `revoke_reason`.
+        skip_expired: Leave expired sessions untouched, so a family without
+            a live session counts 0.
 
     Returns:
         The number of revoked sessions.
     """
     await lock_user(db, user_id)
+    conditions = [
+        Session.user_id == user_id,
+        Session.family_id == family_id,
+        Session.is_revoked.is_(False),
+    ]
+    if skip_expired:
+        conditions.append(Session.expires_at > func.now())
     result = await db.execute(
         update(Session)
-        .where(
-            Session.user_id == user_id,
-            Session.family_id == family_id,
-            Session.is_revoked.is_(False),
-        )
+        .where(*conditions)
         .values(is_revoked=True, revoke_reason=reason, revoked_at=func.now())
         .returning(Session.id)
     )
     return len(result.all())
+
+
+async def list_active_session_families(
+    db: AsyncSession, user_id: uuid.UUID, page: Pagination
+) -> tuple[list[Session], str | None]:
+    """One page of the user's live sessions, newest family first.
+
+    A family has at most one live session (rotation revokes the predecessor
+    in the same transaction), so this is one row per signed-in device. See
+    `documentation/authentication.md#managing-sessions`.
+    """
+    statement = select(Session).where(
+        Session.user_id == user_id,
+        # `= false`, not `IS false`: PostgreSQL proves only the former to
+        # match the predicate of `ix_sessions_user_id_family_id_active`.
+        Session.is_revoked == false(),
+        Session.expires_at > func.now(),
+    )
+    return await paginate(db, statement, key=Session.family_id, page=page)
+
+
+async def get_family_sign_in_times(
+    db: AsyncSession, user_id: uuid.UUID, family_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, datetime]:
+    """The first session's `created_at` of each family: when its login happened."""
+    if not family_ids:
+        return {}
+    result = await db.execute(
+        select(Session.family_id, func.min(Session.created_at))
+        .where(Session.user_id == user_id, Session.family_id.in_(family_ids))
+        .group_by(Session.family_id)
+    )
+    return dict(result.all())
 
 
 async def delete_ended_sessions(

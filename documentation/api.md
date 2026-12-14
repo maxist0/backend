@@ -74,6 +74,8 @@ All paths below are relative to `API_PREFIX`. "Bearer" means an access token is 
 | POST | `/users/me/mfa/totp/confirm` | 200 | Bearer | Turn the authenticator on with one of its codes; signs out the other sessions; returns the recovery codes |
 | DELETE | `/users/me/mfa/totp` | 204 | Bearer | Remove the authenticator app; needs the current password and a code (JSON body) |
 | POST | `/users/me/mfa/recovery-codes` | 200 | Bearer | Replace the recovery codes; needs the current password and a code |
+| GET | `/users/me/sessions` | 200 | Bearer | The live sessions (one per login), newest login first, paged; `current` marks the calling one ([authentication.md](authentication.md#managing-sessions)) |
+| DELETE | `/users/me/sessions/{session_id}` | 204 | Bearer | End one session; no password needed; 404 `session_not_found` for another user's, an unknown or an ended one |
 
 Every route under `/users/me` is in the module `users`, every route under `/auth` in the module `auth` ([ADR 0032](adr/0032-code-follows-the-url-split.md)).
 
@@ -92,7 +94,7 @@ Every route under `/users/me` is in the module `users`, every route under `/auth
 | POST | `/auth/email/verify` | 204 | token in body | Redeem a verification or email-change token; key |
 | POST | `/auth/email/verify/resend` | 202 | Bearer | Mail a new verification link; key |
 
-"key": the route accepts `Idempotency-Key` ([Idempotency keys](#idempotency-keys)). Login, refresh, the logouts and the MFA routes do not: a response with a token, a cookie, a secret or recovery codes is never stored, a spent code must not be replayed, and the logouts are idempotent by nature.
+"key": the route accepts `Idempotency-Key` ([Idempotency keys](#idempotency-keys)). Login, refresh, the logouts, ending a session and the MFA routes do not: a response with a token, a cookie, a secret or recovery codes is never stored, a spent code must not be replayed, and the logouts and `DELETE /users/me/sessions/{session_id}` are idempotent by nature.
 
 The flows behind these routes are described in [authentication.md](authentication.md).
 
@@ -126,6 +128,7 @@ The flows behind these routes are described in [authentication.md](authenticatio
 | `POST /users/me/mfa/totp/confirm` | user | 10 per 15 minutes |
 | `DELETE /users/me/mfa/totp` | user | 5 per 15 minutes |
 | `POST /users/me/mfa/recovery-codes` | user | 5 per 15 minutes |
+| `DELETE /users/me/sessions/{session_id}` | user | 30 per 15 minutes |
 
 - The login and forgot-password limits count the submitted username or address whether or not an account has it, before any lookup, so a 429 tells nothing about accounts. The same holds for the new address of an email change.
 - A 429 on refresh leaves the refresh cookie valid; refresh again after `Retry-After`. A refresh token that was already rotated is never refused with 429: it always reaches the reuse check, which revokes its family.

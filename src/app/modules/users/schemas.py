@@ -186,6 +186,46 @@ class RecoveryCodesResponse(BaseModel):
     )
 
 
+class SessionResponse(BaseModel):
+    """A signed-in session of the user: one login on one device."""
+
+    id: uuid.UUID = Field(
+        description=(
+            "The session's id; stays the same across token refreshes. Pass it "
+            "to `DELETE /users/me/sessions/{session_id}`."
+        )
+    )
+    signed_in_at: datetime = Field(description="When the login happened.")
+    last_active_at: datetime = Field(
+        description="The last token refresh, or the login if there was none."
+    )
+    expires_at: datetime = Field(
+        description=(
+            "When the session ends at the latest; signing in again is needed "
+            "after it. A session left unused ends earlier, when its refresh "
+            "token expires."
+        )
+    )
+    ip_address: str | None = Field(
+        description="Client address of the last login or refresh, if known."
+    )
+    user_agent: str | None = Field(
+        description="`User-Agent` header of the last login or refresh, unparsed."
+    )
+    device_name: str | None = Field(
+        description="`X-Device-Name` header the client sent, if any."
+    )
+    amr: list[str] = Field(
+        description=(
+            "How the login was authenticated (RFC 8176): `pwd` for the "
+            "password; `mfa` means a second factor too."
+        )
+    )
+    current: bool = Field(
+        description="True for the session of the access token of this request."
+    )
+
+
 class MfaMethodResponse(BaseModel):
     """A confirmed MFA method of the signed-in user."""
 

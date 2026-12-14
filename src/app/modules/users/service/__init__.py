@@ -102,6 +102,10 @@ from app.modules.users.service.profile import (
     update_profile,
     user_to_response,
 )
+from app.modules.users.service.sessions import (
+    list_my_sessions,
+    revoke_my_session,
+)
 
 __all__ = [
     "ACCOUNT_LOCKED",
@@ -156,6 +160,7 @@ __all__ = [
     "encrypt_secret",
     "ensure_login_unchanged",
     "get_mfa_overview",
+    "list_my_sessions",
     "lock_end_text",
     "new_recovery_codes",
     "normalize_recovery_code",
@@ -174,6 +179,7 @@ __all__ = [
     "rehash_password_if_needed",
     "remove_totp",
     "request_email_change",
+    "revoke_my_session",
     "send_account_locked_notice",
     "send_email_change_notice",
     "send_security_notice",

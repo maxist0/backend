@@ -42,6 +42,8 @@ NEVER_MARKED = {
     ("POST", "/api/v1/auth/refresh"),
     ("POST", "/api/v1/auth/logout"),
     ("POST", "/api/v1/auth/logout-all"),
+    # Idempotent by nature, like the logouts: a repeat answers 404.
+    ("DELETE", "/api/v1/users/me/sessions/{session_id}"),
     # Their answers carry a credential or a fresh cookie, or prove a factor.
     ("POST", "/api/v1/auth/login/mfa"),
     ("POST", "/api/v1/users/me/mfa/totp"),

@@ -1181,6 +1181,35 @@
         "title": "Page[RoleAssignmentResponse]",
         "type": "object"
       },
+      "Page_SessionResponse_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque; pass it as `cursor` to get the next page. `null` on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[SessionResponse]",
+        "type": "object"
+      },
       "PasswordForgotRequest": {
         "additionalProperties": false,
         "description": "Request a password-reset email.",
@@ -1642,6 +1671,97 @@
           "auth_url"
         ],
         "title": "RootResponse",
+        "type": "object"
+      },
+      "SessionResponse": {
+        "description": "A signed-in session of the user: one login on one device.",
+        "properties": {
+          "amr": {
+            "description": "How the login was authenticated (RFC 8176): `pwd` for the password; `mfa` means a second factor too.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Amr",
+            "type": "array"
+          },
+          "current": {
+            "description": "True for the session of the access token of this request.",
+            "title": "Current",
+            "type": "boolean"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`X-Device-Name` header the client sent, if any.",
+            "title": "Device Name"
+          },
+          "expires_at": {
+            "description": "When the session ends at the latest; signing in again is needed after it. A session left unused ends earlier, when its refresh token expires.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The session's id; stays the same across token refreshes. Pass it to `DELETE /users/me/sessions/{session_id}`.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "ip_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Client address of the last login or refresh, if known.",
+            "title": "Ip Address"
+          },
+          "last_active_at": {
+            "description": "The last token refresh, or the login if there was none.",
+            "format": "date-time",
+            "title": "Last Active At",
+            "type": "string"
+          },
+          "signed_in_at": {
+            "description": "When the login happened.",
+            "format": "date-time",
+            "title": "Signed In At",
+            "type": "string"
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`User-Agent` header of the last login or refresh, unparsed.",
+            "title": "User Agent"
+          }
+        },
+        "required": [
+          "id",
+          "signed_in_at",
+          "last_active_at",
+          "expires_at",
+          "ip_address",
+          "user_agent",
+          "device_name",
+          "amr",
+          "current"
+        ],
+        "title": "SessionResponse",
         "type": "object"
       },
       "StartTotpRequest": {
@@ -5833,6 +5953,180 @@
           }
         ],
         "summary": "Change the password",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/v1/users/me/sessions": {
+      "get": {
+        "description": "List the signed-in user's sessions, newest login first.\n\nOne item per login that can still be refreshed, on any device.\n`current` marks the session of this request's access token. Signed-out,\nrevoked and expired sessions are not listed.",
+        "operationId": "list_my_sessions_api_v1_users_me_sessions_get",
+        "parameters": [
+          {
+            "description": "Items per page, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page; omit it for the first.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` of the previous page; omit it for the first.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SessionResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List my sessions",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/v1/users/me/sessions/{session_id}": {
+      "delete": {
+        "description": "End one of the signed-in user's sessions; no password needed.\n\nIts refresh token stops working at once; an access token it already\nholds stays valid until it expires (minutes). Ending the calling\nsession is allowed, but `POST /auth/logout` does that and clears the\nrefresh cookie too. 404 `session_not_found` if the user has no live\nsession with this id (another user's, unknown or ended). At most 30\nrequests per 15 minutes per user; more get 429 with `Retry-After`.",
+        "operationId": "revoke_my_session_api_v1_users_me_sessions__session_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `session_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "End one of my sessions",
         "tags": [
           "users"
         ]
