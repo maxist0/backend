@@ -66,7 +66,8 @@ async def login(
 ) -> LoginResponse | MfaChallengeResponse:
     """Sign in with the OAuth2 password form (`username`, `password`).
 
-    Returns an access token and the user. The refresh token is set as an
+    `username` takes the username or the account's email address, in any
+    case. Returns an access token and the user. The refresh token is set as an
     httpOnly cookie for the auth routes. A wrong password, an unknown user and
     a locked or deactivated account all get the same 401. With
     `password_change_required` the session is restricted until the password
@@ -78,8 +79,8 @@ async def login(
 
     At most 20 attempts per minute from one client address (an IPv6 client
     per /64, and 100 per minute per /48), and 10 per 15 minutes for one
-    username from one address, whether the account exists or not; more get
-    429 with `Retry-After`.
+    username or email address from one client address, whether the account
+    exists or not; more get 429 with `Retry-After`.
     """
     if isinstance(result, service.MfaChallenge):
         return MfaChallengeResponse(

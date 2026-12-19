@@ -252,6 +252,7 @@ A sign-in whose password matched, waiting for its MFA code. Only the SHA-256 has
 | `attempts` | integer | no | server default `0`; codes tried, at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` |
 | `consumed_at` | timestamptz | yes | set by the sign-in that used it |
 | `password_changed_at` | timestamptz | yes | `users.password_changed_at` at the password step; a change since ends the challenge |
+| `login_method` | varchar(16) | yes | `username` or `email` (value enum, CHECK `ck_login_challenges_loginmethod`): how the password step named the account, for the MFA step's audit event; `NULL` on challenges opened before revision `9d8a2544c68c` |
 | `created_at` | timestamptz | no | |
 
 The cleanup task deletes a challenge once it has expired or was used.
@@ -492,6 +493,7 @@ A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`)
 | `385cfe40d0f8` | add the partial index `ix_sessions_user_id_family_id_active` on `sessions (user_id, family_id) WHERE is_revoked = false`, built `CONCURRENTLY` in an `autocommit_block()` (SHARE UPDATE EXCLUSIVE, writes go on; the connection's `lock_timeout` of 5 s bounds the waits, and a failed build's invalid index is dropped first on the next run); the downgrade drops it the same way |
 | `003b23b151c8` | add `org_role_permissions` and `org_role_changes` with their row-level security policies, revoke `UPDATE`, `DELETE` and `TRUNCATE` on `org_role_changes` from `app_rw`, add `uq_org_roles_org_id_lower_name` (SHARE lock on the small `org_roles`, `lock_timeout` 5 s) and the `SECURITY DEFINER` function `org_role_permission_names()` (`EXECUTE` for `app_rw` only); the downgrade drops the function, the index and both tables with their rows |
 | `a279fa6b3df4` | add `org_groups` and `org_group_members` with their policies and the revoke of `DELETE` and `TRUNCATE` from `app_rw`; the principal type `group` on `org_role_assignments` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade drops the group tables, deletes the role assignments to groups and restores the old CHECK |
+| `9d8a2544c68c` | add `login_challenges.login_method` (nullable, no table rewrite) with its CHECK added `NOT VALID` and validated in its own transaction; `lock_timeout` 5 s |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

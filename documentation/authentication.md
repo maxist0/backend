@@ -45,8 +45,9 @@ Browsers accept a `__Secure-` cookie only with `Secure`, set from an https page,
 
 ```
 register ──▶ user + argon2id credential + VERIFY_EMAIL token ──▶ mail task
-login    ──▶ rate limits (per address; per address and username), then
-             username lookup ignoring case (a name outside the username pattern counts as unknown), lock check, admission limiter (PASSWORD_HASH_CONCURRENCY), lock re-check,
+login    ──▶ rate limits (per address; per address and login name), then
+             one lookup: the username ignoring case, or the email address normalized as at registration
+             (a name that is neither counts as unknown), lock check, admission limiter (PASSWORD_HASH_CONCURRENCY), lock re-check,
              verify password (Argon2 in a thread pool; dummy verify for unknown or inactive users),
              success = conditional atomic UPDATE (refused once locked)
              ──▶ access token (15 min)
@@ -126,7 +127,9 @@ Password login (`authenticate_user`) and the confirmation of the current passwor
 
 `authenticate_user` runs these steps in this order. Every refusal is the same 401 `invalid_credentials`.
 
-1. **Find the user.** A name outside the username pattern counts as unknown without a lookup ([Duplicate registrations](#flows)). An unknown user costs a dummy verify.
+1. **Find the user.** The `username` field takes the username or the account's email address (`parse_login_name` in `users/schemas.py`). A username never contains `@`, so the two never overlap and one lookup suffices: a username ignoring case, or an address normalized like `NormalizedEmail` at registration (lower case, Unicode normalization), so `Alice@Example.COM` finds `alice@example.com`. An unverified address signs in too: the password is needed anyway, and the address belongs to the account (owner decision 2026-12-19). A name that is neither, an unknown username and an unknown address count as unknown, cost the same dummy verify and get the same 401; a name outside the username pattern is never looked up as a username ([Duplicate registrations](#flows)). Username and address are two names of one account: the failure counter and the lock are the account's, so switching between them buys no extra guesses, while the rate limit per address and login name counts each name apart (every spelling of one address shares its count).
+
+   **Login method.** Every audit event and log line of a password login names how the account was named, never the name: `login_method` `username` or `email` in the details of `auth.login_success`, `auth.login_password_verified`, `users.login_failed` and `users.account_locked` (context `login`), and in the logs `auth.login_success`, `auth.login_mfa_required`, `auth.login_failed`, `auth.login_attempt_locked_account`, `auth.login_attempt_inactive_account`, `auth.login_credentials_changed` and `auth.login_attempt_unknown_user` (there also `invalid` for a name that is neither). An account with MFA keeps the method on its login challenge (`login_challenges.login_method`), so the MFA step's `login_success` and `login_failed` (reason `wrong_mfa_code`) carry it too.
 2. **Refuse or lift a lock**, only when `is_locked` is set. An active lock is refused: its `login_failed` audit event is committed, then the request waits instead of running Argon2. An expired timed lock is lifted by a conditional `UPDATE` (`clear_expired_lock`: only while it is still expired, judged on the application clock like `User.is_lock_active`), so a lock a parallel guess committed after the check is never erased; a lift writes `account_unlocked`. The transaction is committed before the password check: the `UPDATE` holds the user row lock, which must not last over Argon2, and the lift stays whatever this attempt's outcome.
 3. **Refuse an inactive account** with a dummy verify.
 4. **Check the password under the admission limiter.** After the wait for a slot the lock state is read again from the database, not from the cached `User`: guesses evaluated meanwhile may have locked the account. Locked meanwhile: the audit event is committed, and the wait runs after the slot is released. Otherwise the hash and its version (`password_changed_at`) are read in one statement and verified; a missing credential costs a dummy verify. A wrong password is counted ([Counting failures](#counting-failures)) and committed before the slot is released.
@@ -198,7 +201,8 @@ A setup never confirmed is deleted by the cleanup after a day. The secret is sto
 POST /auth/login (password form)
   ├─ no confirmed MFA method: tokens + refresh cookie, amr ["pwd"]                  (unchanged)
   └─ confirmed MFA method:    200 {mfa_required: true, challenge_token, expires_in, methods}
-                          no cookie; login_challenges row (SHA-256 of the token, password_changed_at)
+                          no cookie; login_challenges row (SHA-256 of the token, password_changed_at,
+                          login_method)
 POST /auth/login/mfa {challenge_token, method, code}
   ├─ gate: UPDATE login_challenges SET attempts = attempts + 1
   │        WHERE token_hash = … AND consumed_at IS NULL AND expires_at > statement_timestamp()
@@ -207,7 +211,7 @@ POST /auth/login/mfa {challenge_token, method, code}
   │                                                                   → 401 login_challenge_invalid
   ├─ wrong or spent code → failure counter + users.login_failed (reason wrong_mfa_code), commit
   │                                                                   → 401 invalid_mfa_code
-  └─ right code → challenge consumed, counter reset, auth.login_success {mfa}, session, commit
+  └─ right code → challenge consumed, counter reset, auth.login_success {mfa, login_method}, session, commit
                    → LoginResponse + refresh cookie; amr ["pwd","otp","mfa"] or ["pwd","mfa"]
 ```
 
@@ -378,7 +382,7 @@ Implemented:
 
 - Argon2id with parameters from `Settings`, a thread pool with a concurrency limiter, rehash on login, and a dummy verify for unknown and inactive users.
 - Account lockout after 5 failed logins for 15 minutes with an atomic counter, audit-logged, with a mail to the user (at most one a day). The admin lock is indefinite.
-- Rate limits per client address, per address and username, per email address, per user and per session family, counted before any lookup or Argon2; keys stored only as HMACs ([Rate limits](#rate-limits)).
+- Rate limits per client address, per address and login name (username or email address), per email address, per user and per session family, counted before any lookup or Argon2; keys stored only as HMACs ([Rate limits](#rate-limits)).
 - A request body limit (`MAX_REQUEST_BODY_BYTES`, 413).
 - An atomic refresh gate in Postgres; reuse of a rotated token revokes the family; refresh and bulk revocations are serialised per user.
 - Session revocation on password reset (all) and password change (all except the caller's); `POST /auth/logout-all`.

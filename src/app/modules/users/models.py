@@ -161,6 +161,17 @@ class MfaMethodType(PyEnum):
     TOTP = "totp"
 
 
+class LoginMethod(PyEnum):
+    """What a password login named the account by; audited, never the name itself.
+
+    Stored by the auth module on a login challenge, so the MFA step's audit
+    event names it too.
+    """
+
+    USERNAME = "username"
+    EMAIL = "email"
+
+
 class MfaMethod(UUIDPrimaryKey, Timestamps, Base):
     """An MFA method a user set up; pending until `confirmed_at` is set."""
 

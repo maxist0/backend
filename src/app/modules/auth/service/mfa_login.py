@@ -9,7 +9,14 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.core import ActorType, get_logger, get_settings, hash_token, publish
+from app.core import (
+    ActorType,
+    AuditValue,
+    get_logger,
+    get_settings,
+    hash_token,
+    publish,
+)
 from app.modules.auth import crud
 from app.modules.auth.errors import InvalidMfaCodeError, LoginChallengeInvalidError
 from app.modules.auth.service._shared import (
@@ -88,7 +95,12 @@ async def complete_mfa_login(
 
     if not await check_code(db, user.id, method, code):
         await count_wrong_mfa_code(
-            db, user.id, request, actor=ActorType.ANONYMOUS, context="login"
+            db,
+            user.id,
+            request,
+            actor=ActorType.ANONYMOUS,
+            context="login",
+            login_method=attempt.login_method,
         )
         raise InvalidMfaCodeError
 
@@ -104,18 +116,20 @@ async def complete_mfa_login(
     set_committed_value(user, "is_locked", False)
     set_committed_value(user, "locked_until", None)
     set_committed_value(user, "last_login_at", last_login_at)
-    await audit(
-        db,
-        AuditEventType.LOGIN_SUCCESS,
-        user.id,
-        request,
-        {"mfa": method.value},
-    )
+    details: dict[str, AuditValue] = {"mfa": method.value}
+    if attempt.login_method is not None:
+        details["login_method"] = attempt.login_method.value
+    await audit(db, AuditEventType.LOGIN_SUCCESS, user.id, request, details)
     if method is MfaCodeMethod.RECOVERY_CODE:
         await publish(db, RECOVERY_CODE_USED, user_id=str(user.id))
     # Commits the challenge, the counters, the audit event and the session.
     tokens = await create_session_tokens(db, user, request, amr=_AMR[method])
-    logger.info("auth.login_success", user_id=str(user.id), mfa=method.value)
+    logger.info(
+        "auth.login_success",
+        user_id=str(user.id),
+        mfa=method.value,
+        login_method=attempt.login_method.value if attempt.login_method else None,
+    )
     return MfaLogin(user=user, tokens=tokens)
 
 

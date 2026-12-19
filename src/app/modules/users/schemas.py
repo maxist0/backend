@@ -5,7 +5,7 @@ import unicodedata
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 from pydantic import (
     AfterValidator,
@@ -14,9 +14,11 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    TypeAdapter,
+    ValidationError,
 )
 
-from app.modules.users.models import MfaMethodType
+from app.modules.users.models import LoginMethod, MfaMethodType
 
 # Matched with `fullmatch`: `$` in `match` would accept a trailing newline.
 _USERNAME_RE = re.compile(r"[a-zA-Z0-9_-]+")
@@ -53,6 +55,46 @@ NormalizedEmail = Annotated[
 ]
 CurrentPassword = Annotated[str, Field(max_length=128)]
 NewPassword = Annotated[str, Field(min_length=8, max_length=128)]
+
+_LOGIN_EMAIL: TypeAdapter[str] = TypeAdapter(NormalizedEmail)
+
+
+class LoginName(NamedTuple):
+    """A submitted login name, classified and ready for the lookup.
+
+    Attributes:
+        method: A username or an email address.
+        value: The username as submitted (looked up regardless of case), or
+            the address normalized as at registration.
+    """
+
+    method: LoginMethod
+    value: str
+
+
+def parse_login_name(value: str) -> LoginName | None:
+    """Classify a login name, or None if it cannot name any account.
+
+    A username never contains `@`, so the two kinds never overlap and one
+    lookup suffices. An address is normalized like `NormalizedEmail` at
+    registration (lower case, Unicode normalization), so its spelling does
+    not matter; an invalid one names no account. See
+    `documentation/authentication.md#login-steps`.
+
+    Args:
+        value: The `username` field of the login form.
+
+    Returns:
+        The method and the value to look up, or None.
+    """
+    if is_username(value):
+        return LoginName(LoginMethod.USERNAME, value)
+    if "@" not in value:
+        return None
+    try:
+        return LoginName(LoginMethod.EMAIL, _LOGIN_EMAIL.validate_python(value))
+    except ValidationError:
+        return None
 
 
 def _reject_control_chars(value: str) -> str:

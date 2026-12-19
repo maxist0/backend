@@ -130,6 +130,21 @@ class TestLogin:
         assert _login(proxied, "bob", IP_A).status_code == 401
         assert _login(proxied, "alice", IP_B).status_code == 401
 
+    def test_every_spelling_of_an_address_shares_one_count(
+        self, proxied: TestClient
+    ) -> None:
+        register_ok(proxied, username="alice")
+        for i in range(10):
+            name = "alice@example.com" if i % 2 else "Alice@Example.COM"
+            assert _login(proxied, name, IP_A).status_code == 401
+
+        r = _login(proxied, "ALICE@EXAMPLE.COM", IP_A, password=PASSWORD)
+
+        assert_rate_limited(r, window=QUARTER_HOUR)
+        # The username is another name of the account, with its own count;
+        # the account lock caps both together.
+        assert _login(proxied, "alice", IP_A).status_code == 401
+
     def test_the_refusal_does_not_tell_whether_the_account_exists(
         self, proxied: TestClient
     ) -> None:

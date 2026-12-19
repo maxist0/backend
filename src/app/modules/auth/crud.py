@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.models import LoginChallenge
+from app.modules.users.models import LoginMethod
 
 
 class ChallengeAttempt(NamedTuple):
@@ -19,6 +20,7 @@ class ChallengeAttempt(NamedTuple):
     id: uuid.UUID
     user_id: uuid.UUID
     password_changed_at: datetime | None
+    login_method: LoginMethod | None
 
 
 async def create_login_challenge(db: AsyncSession, challenge: LoginChallenge) -> None:
@@ -50,11 +52,12 @@ async def take_challenge_attempt(
             LoginChallenge.id,
             LoginChallenge.user_id,
             LoginChallenge.password_changed_at,
+            LoginChallenge.login_method,
         )
         .execution_options(synchronize_session=False)
     )
     row = result.first()
-    return ChallengeAttempt(row[0], row[1], row[2]) if row is not None else None
+    return ChallengeAttempt(*row) if row is not None else None
 
 
 async def consume_challenge(db: AsyncSession, challenge_id: uuid.UUID) -> bool:

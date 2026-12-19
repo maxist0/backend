@@ -21,6 +21,7 @@ from app.modules.auth.models import LoginChallenge
 from app.modules.auth.service._shared import AuditEventType, audit
 from app.modules.users import User
 from app.modules.users import crud as users_crud
+from app.modules.users.models import LoginMethod
 from app.modules.users.schemas import MfaCodeMethod
 from app.modules.users.service import (
     check_login_password,
@@ -53,8 +54,8 @@ async def authenticate_user(
 
     Args:
         db: The request's session; committed here.
-        username: The submitted name; one outside the username pattern counts
-            as unknown.
+        username: The submitted login name: a username or an email address;
+            anything else counts as unknown.
         password: The submitted password.
         request: For the audit rows' client address and user agent.
 
@@ -65,19 +66,23 @@ async def authenticate_user(
         InvalidCredentialsError: Unknown user, wrong password, locked or
             inactive account; one answer for all of them.
     """
-    user, stored = await check_login_password(db, username, password, request)
+    user, stored, method = await check_login_password(db, username, password, request)
     result: User | MfaChallenge
     if await users_crud.has_mfa(db, user.id):
-        result = await _open_challenge(db, user.id, stored, request)
+        result = await _open_challenge(db, user.id, stored, request, method)
     else:
-        await _record_login(db, user, stored, request)
+        await _record_login(db, user, stored, request, method)
         result = user
     # After the commit above: its user row lock must not last over Argon2.
     await rehash_password_if_needed(db, user.id, password, stored)
     if isinstance(result, MfaChallenge):
-        logger.info("auth.login_mfa_required", user_id=str(user.id))
+        logger.info(
+            "auth.login_mfa_required", user_id=str(user.id), login_method=method.value
+        )
     else:
-        logger.info("auth.login_success", user_id=str(user.id))
+        logger.info(
+            "auth.login_success", user_id=str(user.id), login_method=method.value
+        )
     return result
 
 
@@ -86,19 +91,26 @@ async def _record_login(
     user: User,
     stored: users_crud.StoredPassword,
     request: Request | None,
+    method: LoginMethod,
 ) -> None:
     """Reset the counters unless locked or the password changed; commit."""
     last_login_at = await users_crud.record_successful_login(
         db, user.id, stored.changed_at
     )
     if last_login_at is None:
-        await refuse_changed_login(db, user.id, request)
+        await refuse_changed_login(db, user.id, request, method)
     # Not marked dirty, so a later flush cannot write these values again.
     set_committed_value(user, "failed_login_attempts", 0)
     set_committed_value(user, "is_locked", False)
     set_committed_value(user, "locked_until", None)
     set_committed_value(user, "last_login_at", last_login_at)
-    await audit(db, AuditEventType.LOGIN_SUCCESS, user.id, request)
+    await audit(
+        db,
+        AuditEventType.LOGIN_SUCCESS,
+        user.id,
+        request,
+        {"login_method": method.value},
+    )
     await db.commit()
 
 
@@ -107,6 +119,7 @@ async def _open_challenge(
     user_id: uuid.UUID,
     stored: users_crud.StoredPassword,
     request: Request | None,
+    method: LoginMethod,
 ) -> MfaChallenge:
     """Write a login challenge for an account with MFA; commit.
 
@@ -115,7 +128,7 @@ async def _open_challenge(
     change committed during the verify refuses the login like
     `_record_login`.
     """
-    await ensure_login_unchanged(db, user_id, stored, request)
+    await ensure_login_unchanged(db, user_id, stored, request, method)
     settings = get_settings()
     raw_token = secrets.token_urlsafe(32)
     lifetime = timedelta(seconds=settings.LOGIN_CHALLENGE_TTL_SECONDS)
@@ -126,6 +139,7 @@ async def _open_challenge(
             token_hash=hash_token(raw_token),
             expires_at=utcnow() + lifetime,
             password_changed_at=stored.changed_at,
+            login_method=method,
         ),
     )
     methods = [
@@ -134,7 +148,13 @@ async def _open_challenge(
     ]
     if await users_crud.count_unused_recovery_codes(db, user_id):
         methods.append(MfaCodeMethod.RECOVERY_CODE)
-    await audit(db, AuditEventType.LOGIN_PASSWORD_VERIFIED, user_id, request)
+    await audit(
+        db,
+        AuditEventType.LOGIN_PASSWORD_VERIFIED,
+        user_id,
+        request,
+        {"login_method": method.value},
+    )
     await db.commit()
     return MfaChallenge(
         token=raw_token,

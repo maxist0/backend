@@ -10,6 +10,7 @@ from app.core import DbSession, Settings, SettingsDep, by_ip, hit
 from app.modules.auth.errors import InvalidRefreshTokenError
 from app.modules.auth.service import MfaChallenge, authenticate_user
 from app.modules.users import User
+from app.modules.users.schemas import parse_login_name
 
 REFRESH_COOKIE = "refresh_token"
 
@@ -39,11 +40,14 @@ async def authenticate_form_user(
             username from this client address.
     """
     # Before any lookup, admission slot or Argon2, so the count is the same
-    # whether the account exists; lower case, as the lookup compares.
+    # whether the account exists; normalized as the lookup compares, so every
+    # spelling of one username or address shares the count.
+    parsed = parse_login_name(form_data.username)
+    name = parsed.value if parsed is not None else form_data.username
     await hit(
         "auth.login.ip_username",
         "10/15 minutes",
-        key=f"{by_ip(request)}\0{form_data.username.lower()}",
+        key=f"{by_ip(request)}\0{name.lower()}",
     )
     result = await authenticate_user(
         db, form_data.username, form_data.password, request

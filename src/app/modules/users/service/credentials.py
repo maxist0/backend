@@ -33,8 +33,8 @@ from app.modules.users.errors import (
     PasswordUnchangedError,
     WrongPasswordError,
 )
-from app.modules.users.models import User, lock_is_active
-from app.modules.users.schemas import is_username
+from app.modules.users.models import LoginMethod, User, lock_is_active
+from app.modules.users.schemas import parse_login_name
 from app.modules.users.service._shared import ACCOUNT_LOCKED, AuditEventType, audit
 
 logger = get_logger(__name__)
@@ -56,10 +56,11 @@ _NOT_COUNTED = crud.FailedLogin(attempts=0, is_locked=False, locked_until=None)
 
 
 class VerifiedPassword(NamedTuple):
-    """A login whose password matched: the user and the verified credential."""
+    """A login whose password matched: user, verified credential, login method."""
 
     user: User
     stored: crud.StoredPassword
+    method: LoginMethod
 
 
 async def check_login_password(
@@ -75,29 +76,33 @@ async def check_login_password(
 
     Args:
         db: The request's session; committed on every refusal.
-        username: The submitted name; one outside the username pattern counts
-            as unknown.
+        username: The submitted login name: a username or an email address
+            (`parse_login_name`); anything else counts as unknown.
         password: The submitted password.
         request: For the audit rows' client address and user agent.
 
     Returns:
-        The user and the verified credential with its version.
+        The user, the verified credential with its version, and the login
+        method.
 
     Raises:
         InvalidCredentialsError: Unknown user, wrong password, locked or
             inactive account; one answer for all of them.
     """
-    user = await _find_user(db, username, password)
+    user, method = await _find_user(db, username, password)
     if user.is_locked:
-        await _refuse_or_lift_lock(db, user, request)
+        await _refuse_or_lift_lock(db, user, request, method)
     if not user.is_active:
-        await _refuse_inactive(user.id, password)
-    stored = await _check_password_admitted(db, user.id, password, request)
-    return VerifiedPassword(user, stored)
+        await _refuse_inactive(user.id, password, method)
+    stored = await _check_password_admitted(db, user.id, password, request, method)
+    return VerifiedPassword(user, stored, method)
 
 
 async def refuse_changed_login(
-    db: AsyncSession, user_id: uuid.UUID, request: Request | None
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    request: Request | None,
+    login_method: LoginMethod,
 ) -> NoReturn:
     """Refuse a login whose success `UPDATE` found a lock or a new password.
 
@@ -110,10 +115,10 @@ async def refuse_changed_login(
     lock = await crud.get_lock_state(db, user_id)
     if lock is None or lock_is_active(lock.is_locked, lock.locked_until):
         await _record_locked_login(
-            db, user_id, lock.locked_until if lock else None, request
+            db, user_id, lock.locked_until if lock else None, request, login_method
         )
     else:
-        await _record_outdated_password_login(db, user_id, request)
+        await _record_outdated_password_login(db, user_id, request, login_method)
     raise InvalidCredentialsError
 
 
@@ -122,6 +127,7 @@ async def ensure_login_unchanged(
     user_id: uuid.UUID,
     stored: crud.StoredPassword,
     request: Request | None,
+    login_method: LoginMethod,
 ) -> None:
     """Refuse a login if a lock or a password change committed during the verify.
 
@@ -134,12 +140,12 @@ async def ensure_login_unchanged(
     lock = await crud.get_lock_state(db, user_id)
     if lock is None or lock_is_active(lock.is_locked, lock.locked_until):
         await _record_locked_login(
-            db, user_id, lock.locked_until if lock else None, request
+            db, user_id, lock.locked_until if lock else None, request, login_method
         )
         raise InvalidCredentialsError
     current = await crud.get_password_version(db, user_id)
     if current is None or current.changed_at != stored.changed_at:
-        await _record_outdated_password_login(db, user_id, request)
+        await _record_outdated_password_login(db, user_id, request, login_method)
         raise InvalidCredentialsError
 
 
@@ -154,27 +160,42 @@ async def rehash_password_if_needed(
         await _rehash_password(db, user_id, password, stored.password_hash)
 
 
-async def _find_user(db: AsyncSession, username: str, password: str) -> User:
-    """Return the user of a login name; refuse an unknown name."""
-    # Never looked up outside the pattern: `lower()` in the database could
-    # fold it onto another user's ASCII username.
-    user = (
-        await crud.get_user_by_username(db, username) if is_username(username) else None
-    )
-    if user is None:
+async def _find_user(
+    db: AsyncSession, login_name: str, password: str
+) -> tuple[User, LoginMethod]:
+    """Return the user a username or email address names; refuse an unknown name.
+
+    One lookup in every case, and the same refusal: an unknown username, an
+    unknown address and a name that is neither cost the same and answer the
+    same, so no answer tells which accounts exist.
+    """
+    # Never looked up outside the username pattern: `lower()` in the database
+    # could fold it onto another user's ASCII username.
+    parsed = parse_login_name(login_name)
+    user: User | None = None
+    if parsed is not None and parsed.method is LoginMethod.USERNAME:
+        user = await crud.get_user_by_username(db, parsed.value)
+    elif parsed is not None:
+        user = await crud.get_user_by_email(db, parsed.value)
+    if parsed is None or user is None:
         await equalize_password_timing(password)
         LOGIN_FAILURES.labels(reason="unknown_user").inc()
-        logger.warning("auth.login_attempt_unknown_user")
+        logger.warning(
+            "auth.login_attempt_unknown_user",
+            login_method=parsed.method.value if parsed else "invalid",
+        )
         raise InvalidCredentialsError
-    return user
+    return user, parsed.method
 
 
 async def _refuse_or_lift_lock(
-    db: AsyncSession, user: User, request: Request | None
+    db: AsyncSession, user: User, request: Request | None, login_method: LoginMethod
 ) -> None:
     """Refuse an active lock; lift an expired timed lock and commit."""
     if user.is_lock_active():
-        await _record_locked_login(db, user.id, user.locked_until, request)
+        await _record_locked_login(
+            db, user.id, user.locked_until, request, login_method
+        )
         await _refuse_locked_login()
 
     # Conditional: a parallel guess may have locked the account again.
@@ -192,30 +213,44 @@ async def _refuse_or_lift_lock(
     await db.commit()
 
 
-async def _refuse_inactive(user_id: uuid.UUID, password: str) -> NoReturn:
+async def _refuse_inactive(
+    user_id: uuid.UUID, password: str, login_method: LoginMethod
+) -> NoReturn:
     """Refuse an inactive account like a wrong password."""
     await equalize_password_timing(password)
     LOGIN_FAILURES.labels(reason="inactive").inc()
-    logger.warning("auth.login_attempt_inactive_account", user_id=str(user_id))
+    logger.warning(
+        "auth.login_attempt_inactive_account",
+        user_id=str(user_id),
+        login_method=login_method.value,
+    )
     raise InvalidCredentialsError
 
 
 async def _check_password_admitted(
-    db: AsyncSession, user_id: uuid.UUID, password: str, request: Request | None
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    password: str,
+    request: Request | None,
+    login_method: LoginMethod,
 ) -> crud.StoredPassword:
     """Verify the password under the admission limiter; refuse a lock or a failure."""
     async with login_admission_limiter():
-        result = await _check_password(db, user_id, password, request)
+        result = await _check_password(db, user_id, password, request, login_method)
     # Outside the limiter: the timing wait must not hold an admission slot.
     if result is None:
         await _refuse_locked_login()
     if isinstance(result, crud.FailedLogin):
-        await _refuse_wrong_password(db, user_id, result, request)
+        await _refuse_wrong_password(db, user_id, result, request, login_method)
     return result
 
 
 async def _check_password(
-    db: AsyncSession, user_id: uuid.UUID, password: str, request: Request | None
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    password: str,
+    request: Request | None,
+    login_method: LoginMethod,
 ) -> crud.StoredPassword | crud.FailedLogin | None:
     """Re-check the lock, verify the password and count a failure.
 
@@ -229,7 +264,9 @@ async def _check_password(
         LOGIN_FAILURES.labels(reason="unknown_user").inc()
         raise InvalidCredentialsError
     if lock_is_active(lock.is_locked, lock.locked_until):
-        await _record_locked_login(db, user_id, lock.locked_until, request)
+        await _record_locked_login(
+            db, user_id, lock.locked_until, request, login_method
+        )
         return None
 
     stored = await _verified_password(db, user_id, password)
@@ -265,17 +302,29 @@ async def _refuse_wrong_password(
     user_id: uuid.UUID,
     failure: crud.FailedLogin,
     request: Request | None,
+    login_method: LoginMethod,
 ) -> NoReturn:
     """Count, audit and refuse a wrong login password; record a new lock."""
     LOGIN_FAILURES.labels(reason="invalid_password").inc()
-    logger.warning("auth.login_failed", user_id=str(user_id), attempts=failure.attempts)
+    logger.warning(
+        "auth.login_failed",
+        user_id=str(user_id),
+        attempts=failure.attempts,
+        login_method=login_method.value,
+    )
     await record_failure(
-        db, user_id, failure, request, actor=ActorType.ANONYMOUS, context="login"
+        db,
+        user_id,
+        failure,
+        request,
+        actor=ActorType.ANONYMOUS,
+        context="login",
+        login_method=login_method,
     )
     raise InvalidCredentialsError
 
 
-async def record_failure(
+async def record_failure(  # noqa: PLR0913 - the facts of one audited failure
     db: AsyncSession,
     user_id: uuid.UUID,
     failure: crud.FailedLogin,
@@ -284,14 +333,18 @@ async def record_failure(
     actor: ActorType,
     context: str,
     reason: str = "wrong_password",
+    login_method: LoginMethod | None = None,
 ) -> None:
     """Audit and commit a wrong password or code, or the lock it set.
 
     `context` names the check (`login`, `password_confirmation`,
     `mfa_confirmation`); `reason` what was wrong
-    (`wrong_password`, `wrong_mfa_code`).
+    (`wrong_password`, `wrong_mfa_code`); `login_method` how a login named
+    the account.
     """
     details: dict[str, AuditValue] = {"context": context, "attempts": failure.attempts}
+    if login_method is not None:
+        details["login_method"] = login_method.value
     # Exactly one request reaches the threshold; it records the lock.
     if failure.is_locked and failure.attempts == get_settings().LOGIN_MAX_ATTEMPTS:
         LOCKOUTS.inc()
@@ -327,11 +380,12 @@ async def count_wrong_mfa_code(
     *,
     actor: ActorType,
     context: str,
+    login_method: LoginMethod | None = None,
 ) -> None:
     """Count a wrong MFA code like a wrong password; commit.
 
-    Same counter, lock and lock notice as a password. See
-    `documentation/authentication.md#mfa`.
+    Same counter, lock and lock notice as a password; `login_method` for the
+    MFA step of a login. See `documentation/authentication.md#mfa`.
     """
     settings = get_settings()
     failure = (
@@ -354,6 +408,7 @@ async def count_wrong_mfa_code(
         actor=actor,
         context=context,
         reason="wrong_mfa_code",
+        login_method=login_method,
     )
 
 
@@ -362,6 +417,7 @@ async def _record_locked_login(
     user_id: uuid.UUID,
     locked_until: datetime | None,
     request: Request | None,
+    login_method: LoginMethod,
 ) -> None:
     """Audit, log and count a login on a locked account; commits the audit row."""
     LOGIN_FAILURES.labels(reason="locked").inc()
@@ -379,6 +435,7 @@ async def _record_locked_login(
             "context": "login",
             "reason": "account_locked",
             "remaining_seconds": remaining,
+            "login_method": login_method.value,
         },
         actor=ActorType.ANONYMOUS,
     )
@@ -387,6 +444,7 @@ async def _record_locked_login(
         "auth.login_attempt_locked_account",
         user_id=str(user_id),
         remaining_seconds=remaining,
+        login_method=login_method.value,
     )
 
 
@@ -397,7 +455,10 @@ async def _refuse_locked_login() -> NoReturn:
 
 
 async def _record_outdated_password_login(
-    db: AsyncSession, user_id: uuid.UUID, request: Request | None
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    request: Request | None,
+    login_method: LoginMethod,
 ) -> None:
     """Audit a login whose password changed while it was checked.
 
@@ -409,11 +470,19 @@ async def _record_outdated_password_login(
         AuditEventType.LOGIN_FAILED,
         user_id,
         request,
-        {"context": "login", "reason": "password_changed_meanwhile"},
+        {
+            "context": "login",
+            "reason": "password_changed_meanwhile",
+            "login_method": login_method.value,
+        },
         actor=ActorType.ANONYMOUS,
     )
     await db.commit()
-    logger.warning("auth.login_credentials_changed", user_id=str(user_id))
+    logger.warning(
+        "auth.login_credentials_changed",
+        user_id=str(user_id),
+        login_method=login_method.value,
+    )
 
 
 async def _rehash_password(

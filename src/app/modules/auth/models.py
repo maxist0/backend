@@ -10,7 +10,8 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core import Base, CreatedAt, UUIDPrimaryKey
+from app.core import Base, CreatedAt, UUIDPrimaryKey, value_enum
+from app.modules.users.models import LoginMethod
 
 
 class LoginChallenge(UUIDPrimaryKey, CreatedAt, Base):
@@ -40,6 +41,11 @@ class LoginChallenge(UUIDPrimaryKey, CreatedAt, Base):
     # change before the second step ends the challenge.
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # How the password step named the account, for the MFA step's audit
+    # event; NULL on challenges opened before the column existed.
+    login_method: Mapped[LoginMethod | None] = mapped_column(
+        value_enum(LoginMethod, length=16), nullable=True
     )
 
     __table_args__ = (

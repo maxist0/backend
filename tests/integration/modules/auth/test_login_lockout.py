@@ -181,13 +181,16 @@ class TestUniformLoginRefusal:
             "context": "login",
             "attempts": 1,
             "reason": "wrong_password",
+            "login_method": "username",
         }
         assert rows[4]["details"] == {
             "context": "login",
             "attempts": MAXIMUM_LOGIN_ATTEMPTS,
             "reason": "failed_attempts",
+            "login_method": "username",
         }
         assert all(r["details"]["reason"] == "account_locked" for r in rows[5:])
+        assert all(r["details"]["login_method"] == "username" for r in rows[5:])
         assert all(r["details"]["remaining_seconds"] > 0 for r in rows[5:])
         row = db.one("SELECT failed_login_attempts, is_locked FROM users")
         # Guesses on a locked account are refused before they are counted.
