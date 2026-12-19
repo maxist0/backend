@@ -42,6 +42,7 @@ MEMBER_KEYS = {
     "joined_at",
     "member_until",
     "roles",
+    "groups",
 }
 
 

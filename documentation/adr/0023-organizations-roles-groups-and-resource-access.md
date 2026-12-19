@@ -1,12 +1,12 @@
 ---
-status: proposed
-date: 2026-12-11
+status: accepted
+date: 2026-12-19
 decision-makers: project owner
 ---
 
 # Organizations: memberships, several roles per member, groups, custom roles with limits, resource access
 
-Builds on [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md) (declared permissions, fixed role sets). Roadmap items M1.2 and M1.6. The status changes to accepted when M1.2 is built; until then details may still be refined.
+Builds on [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md) (declared permissions, fixed role sets). Roadmap items M1.2 and M1.6. Proposed on 2026-12-11, accepted on 2026-12-19 when the last slice of M1.2 was built; the amendments below win over the main text where both speak. Resource access (M1.6) is not built yet.
 
 ## Context and Problem Statement
 
@@ -131,7 +131,7 @@ Built in roadmap item M1.6, tested with a test module; the first real consumer i
 
 ## More Information
 
-Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new). The implementation of slices 1 and 2 is described in [organizations.md](../organizations.md).
+Platform side and declarations: [ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md). Roadmap items M1.2, M1.6. Frontend invitation contract: [backend-contract.md task 1](../../../frontend/documentation/backend-contract.md#backend-task-1-invitation-endpoints-new). The implementation of M1.2 is described in [organizations.md](../organizations.md).
 
 ## Amendments 2026-12-12
 
@@ -193,3 +193,39 @@ Decisions of the owner while building M1.2 slice 2 (invitations). They amend the
 
 * **Removing a member follows the no-escalation rule.** Only an owner removes an owner (403 `owner_only`, checked explicitly: `admin` and `owner` hold the same permissions today). Otherwise the target's effective permissions must be a subset of the caller's, owners exempt (403 `member_exceeds_own_permissions`). This amends the slice 1 text that removal had no check beyond the owner rule.
 * **Guests keep 403 on the catalogue and the member list.** Confirmed; no change.
+
+## Amendments 2026-12-19
+
+Decisions of the owner while building M1.2 slices 3 (custom roles) and 4 (groups), and what was settled while building them. They amend the sections above and the earlier amendments; where they speak, this list wins. With them the ADR is accepted. The implementation is described in [organizations.md → Custom roles](../organizations.md#custom-roles), [→ Transferring a role](../organizations.md#transferring-a-role) and [→ Groups](../organizations.md#groups).
+
+### Owner decisions
+
+* **Transfer.** The caller of `POST /orgs/{org_id}/roles/{role_id}/transfer` is either the current holder handing over their own assignment, an explicit exception to "nobody changes their own assignments" that needs no `organizations:role.assign`, or holds `organizations:role.assign` and passes the rules of assigning (only owners hand over `owner`, no escalation, not their own assignment as giver or receiver). The route checks this with a dependency of its own before `Idempotent`, so a replay is authorised too.
+* **No edit of one's own role.** A caller who is not an owner may not edit or delete a custom role they hold themselves, directly or through a group: 403 `own_role_edit`. Owners are exempt.
+* **Owners are users.** The `owner` role is never assigned to a group: 400 `owner_not_assignable_to_group`. The last-owner rule is unchanged.
+
+### Custom roles
+
+* **Names.** Unique per organization regardless of case among the roles not deleted, the four default rows included: a custom role cannot be called `admin` (409 `role_name_taken`). One partial unique index on (`org_id`, `lower(name)`) covers both.
+* **What is stored and resolved.** `org_role_permissions` holds the ticked names only. A custom role holds the union of the registry's closures of the ticked names it still declares as organization permissions; unknown names are ignored (fail closed). Submitted names must be declared organization permissions, `.own` variants included: 400 `unknown_permission`, with the names listed.
+* **No escalation, both ways.** For a caller who is not an owner, both what the role holds now and what it would hold after the edit must be within their permissions; the same for creating and deleting.
+* **New permission** `organizations:role.manage`: held by `admin`, implies `role.read`, sensitive.
+* **History.** `org_role_changes` gets the columns of the main text plus `action` (`created`, `updated`, `deleted`); `app_rw` may only insert and read it. Audit events carry ids and permission names, never the reason or a name. Deleting has no reason, because a `DELETE` carries no body. `GET /orgs/{org_id}/roles/{role_id}/changes` (needs `role.read`) lists the history, newest first; a deleted role keeps it.
+* **Ticked list in the answer.** `RoleResponse` carries `ticked_permissions` beside `permissions`: the stored names without implications, which a client edits and sends back, so a later change of a module's `implies` keeps reaching the role. Names no module declares any more are left out, and the field is `null` for default roles.
+* **Bound.** Runtime setting `organizations.custom_roles_max`, default 50, 1 to 1000.
+* **Holder limit.** Counted over the user assignments that are not revoked and overlap the new range, under a row lock on the role taken after the organization row; also when an invitation is accepted (it stays open when the role is full). `max_holders` cannot be lowered below the active and scheduled user holders (409 `holders_exceed_limit`), nor set while a group holds the role (409 `role_assigned_to_group`).
+* **Stale names.** At API startup the module's router lifespan reads the distinct stored names across organizations through the `SECURITY DEFINER` function `org_role_permission_names()` (owner `app_owner`, fixed `search_path`, `EXECUTE` for `app_rw` only), because row-level security hides them from `app_rw`, and logs the unknown ones. No core change was needed. `crud.rename_permission_statements(old, new)` gives an Alembic revision the statements that rename a permission in every stored role.
+* **Transfer details.** The receiver's assignment runs from the transfer to the end the giver's had; the giver's is shortened, not revoked. A scheduled transfer of the only owner is refused (409 `last_owner`), because until then no open-ended owner would remain.
+
+### Groups
+
+* **Permissions.** `organizations:group.read` (`admin`, `member`) and `organizations:group.manage` (`admin`, sensitive, implies `group.read`).
+* **Resolution.** A member's roles are their direct assignments and the assignments to every group they are an active member of, while the group is not deleted and their membership of the organization is active: one query. `MemberResponse.roles` and `members/me/permissions` show these effective roles and add the active group ids.
+* **Rules.** A group member is an active member of the organization (409 `not_a_member`). Adding or removing one needs `group.manage`, and for a caller who is not an owner the group's roles (active and scheduled) must be within their permissions (403 `group_exceeds_own_permissions`); nobody adds or removes themselves (403 `own_group_membership`). Assigning or revoking a role of a group the caller is an active or scheduled member of counts as changing one's own assignments (403 `own_role_assignment`). A role with a holder limit is never assigned to a group (409 `role_has_holder_limit`).
+* **Endings.** Deleting a group is a soft delete that ends its member rows and revokes its open role assignments in the same transaction (reason `group_deleted`). Ending a membership ends the user's open group memberships (reason `membership_ended`). Member removal compares the effective permissions, groups included.
+* **Bound.** Runtime setting `organizations.groups_max`, default 100, 1 to 10 000.
+* **Explain.** `GET /orgs/{org_id}/members/{user_id}/permissions/explain?permission=` (needs `role.read`) lists each source: a role directly, a role through a group, or ownership, with the role's own permissions that imply it. Resource grants join it with M1.6.
+
+### Lock order
+
+`organizations` → `memberships` → `org_roles` → `org_role_permissions` → `org_role_changes` → `org_groups` → `org_group_members` → `org_role_assignments` ([authentication.md → Serialisation](../authentication.md#serialisation)). Every write of the module locks the organization row first, except creating an invitation (`invitations` precedes `organizations`): it takes a share lock on the role after the invitation rows, so a concurrent delete of the role either sees the invitation or makes the creation answer 404 `role_not_found`.

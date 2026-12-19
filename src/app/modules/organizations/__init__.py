@@ -1,4 +1,4 @@
-"""The organizations module: organizations, memberships, roles and their assignments.
+"""The organizations module: organizations, memberships, roles, groups, assignments.
 
 Routes under `/orgs` and `/invitations`; organization tables carry `org_id`
 and are isolated by row-level security. Other modules guard their
@@ -21,6 +21,7 @@ from app.modules.organizations.router import router
 
 ROLE_READ = "organizations:role.read"
 MEMBER_READ = "organizations:member.read"
+GROUP_READ = "organizations:group.read"
 
 module = Module(
     name="organizations",
@@ -69,6 +70,28 @@ module = Module(
             implies=(MEMBER_READ, ROLE_READ),
             default_roles=("admin",),
         ),
+        Permission(
+            name="organizations:role.manage",
+            scope="organization",
+            description="Create, edit and delete custom roles",
+            implies=(ROLE_READ,),
+            sensitive=True,
+            default_roles=("admin",),
+        ),
+        Permission(
+            name=GROUP_READ,
+            scope="organization",
+            description="See the groups and their members",
+            default_roles=("admin", "member"),
+        ),
+        Permission(
+            name="organizations:group.manage",
+            scope="organization",
+            description="Create, change and delete groups and their members",
+            implies=(GROUP_READ,),
+            sensitive=True,
+            default_roles=("admin",),
+        ),
     ),
     runtime_settings=(
         RuntimeSetting(
@@ -81,6 +104,20 @@ module = Module(
         RuntimeSetting(
             name=service.OPEN_INVITATIONS_MAX,
             description="Open invitations an organization may have at once",
+            default=100,
+            minimum=1,
+            maximum=10_000,
+        ),
+        RuntimeSetting(
+            name=service.CUSTOM_ROLES_MAX,
+            description="Custom roles an organization may have",
+            default=50,
+            minimum=1,
+            maximum=1_000,
+        ),
+        RuntimeSetting(
+            name=service.GROUPS_MAX,
+            description="Groups an organization may have",
             default=100,
             minimum=1,
             maximum=10_000,

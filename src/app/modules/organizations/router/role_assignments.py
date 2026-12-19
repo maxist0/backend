@@ -20,12 +20,16 @@ from app.core import (
 from app.modules.organizations import service
 from app.modules.organizations.dependencies import OrgMember, require_org_permission
 from app.modules.organizations.errors import (
+    GroupNotFoundError,
     NotAMemberError,
     OrganizationNotFoundError,
+    OwnerNotAssignableToGroupError,
     OwnerOnlyError,
     OwnRoleAssignmentError,
     RoleAssignmentOverlapError,
     RoleExceedsOwnPermissionsError,
+    RoleHasHolderLimitError,
+    RoleLimitReachedError,
     RoleNotFoundError,
 )
 from app.modules.organizations.schemas import (
@@ -56,19 +60,22 @@ async def list_role_assignments(
     db: DbSession,
     page: Pagination,
     user_id: Annotated[uuid.UUID | None, Query()] = None,
+    group_id: Annotated[uuid.UUID | None, Query()] = None,
     role_id: Annotated[uuid.UUID | None, Query()] = None,
     include_closed: Annotated[bool, Query()] = False,
 ) -> Page[RoleAssignmentResponse]:
-    """List the organization's role assignments, newest first.
+    """List the organization's role assignments to members and groups, newest first.
 
-    Without `include_closed` only active and scheduled ones; with it the
-    revoked and ended ones too, which is the history.
+    `user_id` lists a member's own assignments (not those of their groups),
+    `group_id` a group's. Without `include_closed` only active and scheduled
+    ones; with it the revoked and ended ones too, which is the history.
     """
     return await service.list_role_assignments(
         db,
         org_id,
         page,
         user_id=user_id,
+        group_id=group_id,
         role_id=role_id,
         include_closed=include_closed,
     )
@@ -85,6 +92,7 @@ async def list_role_assignments(
     ],
     responses=problem_responses(
         InvalidValidityRangeError,
+        OwnerNotAssignableToGroupError,
         Unauthorized,
         PasswordChangeRequiredError,
         PermissionDeniedError,
@@ -93,8 +101,11 @@ async def list_role_assignments(
         RoleExceedsOwnPermissionsError,
         OrganizationNotFoundError,
         RoleNotFoundError,
+        GroupNotFoundError,
         NotAMemberError,
         RoleAssignmentOverlapError,
+        RoleLimitReachedError,
+        RoleHasHolderLimitError,
         422,
         RateLimitedError,
     ),
@@ -107,13 +118,17 @@ async def assign_role(
     registry: RegistryDep,
     member: OrgMember,
 ) -> RoleAssignmentResponse:
-    """Give a member a role from `starts_at` (default now) to `ends_at`.
+    """Give a member (`user_id`) or a group (`group_id`) a role for a time range.
 
-    A member may hold several roles. Nobody assigns themselves (403
-    `own_role_assignment`) or a role that holds permissions they do not
-    have (403 `role_exceeds_own_permissions`); only owners assign `owner`
-    (403 `owner_only`). 409 `not_a_member` for a non-member, 409
-    `role_assignment_overlap` if the member holds the role in that range.
+    A member may hold several roles, directly and through groups. Nobody
+    assigns themselves or a group they belong to (403 `own_role_assignment`)
+    or a role that holds permissions they do not have (403
+    `role_exceeds_own_permissions`); only owners assign `owner` (403
+    `owner_only`), and never to a group (400 `owner_not_assignable_to_group`).
+    409 `not_a_member` for a non-member, `role_assignment_overlap` if the
+    member or group holds the role in that range, `role_limit_reached` when
+    the role has as many holders as it allows, `role_has_holder_limit` for a
+    limited role and a group.
     """
     return await service.assign_role(
         db,

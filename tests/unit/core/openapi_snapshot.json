@@ -1,6 +1,48 @@
 {
   "components": {
     "schemas": {
+      "AddGroupMemberRequest": {
+        "additionalProperties": false,
+        "description": "Put a member of the organization into the group for a time range.",
+        "properties": {
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Empty means until removed.",
+            "title": "Ends At"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Empty or in the past means now.",
+            "title": "Starts At"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "AddGroupMemberRequest",
+        "type": "object"
+      },
       "AssignmentStatus": {
         "description": "Where an assignment stands now.",
         "enum": [
@@ -240,6 +282,36 @@
         "title": "ConfirmTotpRequest",
         "type": "object"
       },
+      "CreateGroupRequest": {
+        "additionalProperties": false,
+        "description": "Create a group of the organization's members.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "description": "Unique in the organization regardless of case.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateGroupRequest",
+        "type": "object"
+      },
       "CreateInvitationRequest": {
         "additionalProperties": false,
         "description": "Invite an address into the organization with one role.",
@@ -283,7 +355,7 @@
       },
       "CreateRoleAssignmentRequest": {
         "additionalProperties": false,
-        "description": "Give a member a role of the organization for a time range.",
+        "description": "Give a member or a group a role of the organization for a time range.",
         "properties": {
           "ends_at": {
             "anyOf": [
@@ -297,6 +369,19 @@
             ],
             "description": "End of the role; empty means until revoked.",
             "title": "Ends At"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The group; exactly one of `user_id` and `group_id`.",
+            "title": "Group Id"
           },
           "reason": {
             "anyOf": [
@@ -330,16 +415,91 @@
             "title": "Starts At"
           },
           "user_id": {
-            "format": "uuid",
-            "title": "User Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member; exactly one of `user_id` and `group_id`.",
+            "title": "User Id"
           }
         },
         "required": [
-          "user_id",
           "role_id"
         ],
         "title": "CreateRoleAssignmentRequest",
+        "type": "object"
+      },
+      "CreateRoleRequest": {
+        "additionalProperties": false,
+        "description": "Create a custom role of the organization.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "max_holders": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many members may hold it at once; `null`: unlimited.",
+            "title": "Max Holders"
+          },
+          "name": {
+            "description": "Unique in the organization regardless of case, default roles too.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "permissions": {
+            "description": "Organization permissions to tick; implications follow.",
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "Permissions",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why; kept in the role's history.",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateRoleRequest",
         "type": "object"
       },
       "EmailVerifyRequest": {
@@ -381,6 +541,159 @@
           "message"
         ],
         "title": "FieldError",
+        "type": "object"
+      },
+      "GroupMemberResponse": {
+        "description": "One member's place in a group, with its history columns.\n\n`status` is `revoked` once the member was removed.",
+        "properties": {
+          "added_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null`: until removed.",
+            "title": "Ends At"
+          },
+          "group_id": {
+            "format": "uuid",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "remove_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`membership_ended` or `group_deleted` when the system removed it.",
+            "title": "Remove Reason"
+          },
+          "removed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removed At"
+          },
+          "removed_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removed By"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AssignmentStatus"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "group_id",
+          "user_id",
+          "status",
+          "starts_at",
+          "ends_at",
+          "added_by",
+          "created_at",
+          "removed_at",
+          "removed_by",
+          "remove_reason"
+        ],
+        "title": "GroupMemberResponse",
+        "type": "object"
+      },
+      "GroupResponse": {
+        "description": "A group of the organization.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "GroupResponse",
         "type": "object"
       },
       "InvitationDetailsResponse": {
@@ -619,6 +932,7 @@
         "title": "InvitationTokenRequest",
         "type": "object"
       },
+      "JsonValue": {},
       "LivenessResponse": {
         "description": "Answer of `GET /health`.",
         "properties": {
@@ -677,7 +991,7 @@
         "type": "object"
       },
       "MemberResponse": {
-        "description": "An active member with their active roles.",
+        "description": "An active member with their effective roles and their groups.",
         "properties": {
           "display_name": {
             "anyOf": [
@@ -689,6 +1003,15 @@
               }
             ],
             "title": "Display Name"
+          },
+          "groups": {
+            "description": "Ids of the member's active groups.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
           },
           "joined_at": {
             "format": "date-time",
@@ -709,7 +1032,7 @@
             "title": "Member Until"
           },
           "roles": {
-            "description": "Ids of the member's active roles.",
+            "description": "Ids of the roles held now, directly or through a group.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -733,7 +1056,8 @@
           "display_name",
           "joined_at",
           "member_until",
-          "roles"
+          "roles",
+          "groups"
         ],
         "title": "MemberResponse",
         "type": "object"
@@ -967,8 +1291,17 @@
         "type": "object"
       },
       "MyPermissionsResponse": {
-        "description": "The caller's roles and permissions in the organization right now.",
+        "description": "The caller's roles, groups and permissions in the organization right now.",
         "properties": {
+          "groups": {
+            "description": "The caller's active groups.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
           "permissions": {
             "description": "Every organization permission held, implications included.",
             "items": {
@@ -978,6 +1311,7 @@
             "type": "array"
           },
           "roles": {
+            "description": "Roles held now, directly or through a group.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -988,6 +1322,7 @@
         },
         "required": [
           "roles",
+          "groups",
           "permissions"
         ],
         "title": "MyPermissionsResponse",
@@ -1034,6 +1369,64 @@
           "updated_at"
         ],
         "title": "OrganizationResponse",
+        "type": "object"
+      },
+      "Page_GroupMemberResponse_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GroupMemberResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque; pass it as `cursor` to get the next page. `null` on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[GroupMemberResponse]",
+        "type": "object"
+      },
+      "Page_GroupResponse_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GroupResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque; pass it as `cursor` to get the next page. `null` on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[GroupResponse]",
         "type": "object"
       },
       "Page_InvitationDetailsResponse_": {
@@ -1181,6 +1574,64 @@
         "title": "Page[RoleAssignmentResponse]",
         "type": "object"
       },
+      "Page_RoleChangeResponse_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RoleChangeResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque; pass it as `cursor` to get the next page. `null` on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[RoleChangeResponse]",
+        "type": "object"
+      },
+      "Page_RolePreviewItem_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RolePreviewItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque; pass it as `cursor` to get the next page. `null` on the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page[RolePreviewItem]",
+        "type": "object"
+      },
       "Page_SessionResponse_": {
         "properties": {
           "items": {
@@ -1274,6 +1725,122 @@
         ],
         "title": "PermissionCatalogueResponse",
         "type": "object"
+      },
+      "PermissionExplanation": {
+        "description": "Whether a member holds a permission, and every source of it.",
+        "properties": {
+          "granted": {
+            "title": "Granted",
+            "type": "boolean"
+          },
+          "permission": {
+            "title": "Permission",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/PermissionSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "permission",
+          "granted",
+          "sources"
+        ],
+        "title": "PermissionExplanation",
+        "type": "object"
+      },
+      "PermissionSource": {
+        "description": "One reason a member holds a permission.",
+        "properties": {
+          "group_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The group, for `group_role`.",
+            "title": "Group Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PermissionSourceKind",
+            "description": "`role`: a role assigned to the member; `group_role`: a role assigned to one of the member's groups; `ownership`: the owner role, which holds every organization permission."
+          },
+          "role_id": {
+            "format": "uuid",
+            "title": "Role Id",
+            "type": "string"
+          },
+          "via": {
+            "description": "The role's own permissions that give it: the permission itself, or one that implies it (its `.own` variant included). Empty for `ownership`.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Via",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "role_id",
+          "group_id",
+          "via"
+        ],
+        "title": "PermissionSource",
+        "type": "object"
+      },
+      "PermissionSourceKind": {
+        "description": "Where a held permission comes from.",
+        "enum": [
+          "role",
+          "group_role",
+          "ownership"
+        ],
+        "title": "PermissionSourceKind",
+        "type": "string"
+      },
+      "PreviewRoleRequest": {
+        "additionalProperties": false,
+        "description": "A proposed list of ticked permissions for a custom role.",
+        "properties": {
+          "permissions": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "Permissions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "permissions"
+        ],
+        "title": "PreviewRoleRequest",
+        "type": "object"
+      },
+      "PrincipalType": {
+        "description": "Who a role assignment is for: one user, or every member of a group.",
+        "enum": [
+          "user",
+          "group"
+        ],
+        "title": "PrincipalType",
+        "type": "string"
       },
       "ProblemDetail": {
         "additionalProperties": true,
@@ -1453,7 +2020,7 @@
         "type": "object"
       },
       "RoleAssignmentResponse": {
-        "description": "One role of one member, with its history columns.",
+        "description": "One role of one member or group, with its history columns.",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -1496,10 +2063,26 @@
             ],
             "title": "Granted By"
           },
+          "group_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The group; `null` for a member.",
+            "title": "Group Id"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "principal_type": {
+            "$ref": "#/components/schemas/PrincipalType"
           },
           "revoke_reason": {
             "anyOf": [
@@ -1550,15 +2133,25 @@
             "$ref": "#/components/schemas/AssignmentStatus"
           },
           "user_id": {
-            "format": "uuid",
-            "title": "User Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member; `null` for a group.",
+            "title": "User Id"
           }
         },
         "required": [
           "id",
           "role_id",
+          "principal_type",
           "user_id",
+          "group_id",
           "status",
           "starts_at",
           "ends_at",
@@ -1570,6 +2163,118 @@
           "revoke_reason"
         ],
         "title": "RoleAssignmentResponse",
+        "type": "object"
+      },
+      "RoleChangeAction": {
+        "description": "What a change of a custom role did.",
+        "enum": [
+          "created",
+          "updated",
+          "deleted"
+        ],
+        "title": "RoleChangeAction",
+        "type": "string"
+      },
+      "RoleChangeResponse": {
+        "description": "One change of a custom role, for its history.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/RoleChangeAction"
+          },
+          "changed_by": {
+            "format": "uuid",
+            "title": "Changed By",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "diff": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "`{field: [old, new]}` for `name`, `description`, `max_holders` and `deleted_at`, and the sorted lists `permissions_added` and `permissions_removed`.",
+            "title": "Diff",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "changed_by",
+          "diff",
+          "reason",
+          "created_at"
+        ],
+        "title": "RoleChangeResponse",
+        "type": "object"
+      },
+      "RolePreviewItem": {
+        "description": "What one holder of the role would gain and lose with the proposed list.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "gained": {
+            "description": "Permissions the member would gain.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Gained",
+            "type": "array"
+          },
+          "lost": {
+            "description": "Permissions the member would lose.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lost",
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username",
+          "display_name",
+          "gained",
+          "lost"
+        ],
+        "title": "RolePreviewItem",
         "type": "object"
       },
       "RoleResponse": {
@@ -1606,6 +2311,18 @@
             ],
             "description": "The default role's key; `null` for custom roles."
           },
+          "max_holders": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many members may hold the role at once; `null`: unlimited.",
+            "title": "Max Holders"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1617,6 +2334,21 @@
             },
             "title": "Permissions",
             "type": "array"
+          },
+          "ticked_permissions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The permissions ticked for a custom role, without implications: the list to edit and send back. `null` for default roles.",
+            "title": "Ticked Permissions"
           }
         },
         "required": [
@@ -1625,9 +2357,28 @@
           "name",
           "description",
           "builtin",
-          "permissions"
+          "max_holders",
+          "permissions",
+          "ticked_permissions"
         ],
         "title": "RoleResponse",
+        "type": "object"
+      },
+      "RoleTransferResponse": {
+        "description": "The giver's assignment, ended at the transfer, and the receiver's new one.",
+        "properties": {
+          "ended": {
+            "$ref": "#/components/schemas/RoleAssignmentResponse"
+          },
+          "started": {
+            "$ref": "#/components/schemas/RoleAssignmentResponse"
+          }
+        },
+        "required": [
+          "ended",
+          "started"
+        ],
+        "title": "RoleTransferResponse",
         "type": "object"
       },
       "RootResponse": {
@@ -1846,6 +2597,90 @@
         "title": "TotpEnrollmentResponse",
         "type": "object"
       },
+      "TransferRoleRequest": {
+        "additionalProperties": false,
+        "description": "Hand a role over from one member to another.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When; empty or in the past means now.",
+            "title": "At"
+          },
+          "from_user_id": {
+            "description": "The member who holds the role.",
+            "format": "uuid",
+            "title": "From User Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why; the receiver's grant reason.",
+            "title": "Reason"
+          },
+          "to_user_id": {
+            "description": "The member who gets it.",
+            "format": "uuid",
+            "title": "To User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_user_id",
+          "to_user_id"
+        ],
+        "title": "TransferRoleRequest",
+        "type": "object"
+      },
+      "UpdateGroupRequest": {
+        "additionalProperties": false,
+        "description": "Rename a group or change its description; a field left out stays.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` removes the description.",
+            "title": "Description"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "UpdateGroupRequest",
+        "type": "object"
+      },
       "UpdateOrganizationRequest": {
         "additionalProperties": false,
         "description": "Rename the organization.",
@@ -1881,6 +2716,85 @@
           }
         },
         "title": "UpdateProfileRequest",
+        "type": "object"
+      },
+      "UpdateRoleRequest": {
+        "additionalProperties": false,
+        "description": "Change a custom role; a field left out stays as it is.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` removes the description.",
+            "title": "Description"
+          },
+          "max_holders": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` removes the limit.",
+            "title": "Max Holders"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "permissions": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The full new list of ticked permissions.",
+            "title": "Permissions"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why; kept in the role's history.",
+            "title": "Reason"
+          }
+        },
+        "title": "UpdateRoleRequest",
         "type": "object"
       },
       "UserResponse": {
@@ -2826,7 +3740,7 @@
     },
     "/api/v1/invitations/accept": {
       "post": {
-        "description": "Join the organization with the invitation's role, using the link's token.\n\nOnly the account with the invited address may accept (409\n`invitation_email_mismatch`). An unverified address is verified on the\nway: the link proves control of the mailbox. 409 `already_member`\nleaves the invitation open. 400 with `invitation_invalid`,\n`invitation_expired` or `invitation_used` as for the lookup.",
+        "description": "Join the organization with the invitation's role, using the link's token.\n\nOnly the account with the invited address may accept (409\n`invitation_email_mismatch`). An unverified address is verified on the\nway: the link proves control of the mailbox. 409 `already_member` and\n`role_limit_reached` (the role has as many holders as it allows) leave\nthe invitation open. 400 with `invitation_invalid`,\n`invitation_expired` or `invitation_used` as for the lookup.",
         "operationId": "accept_invitation_by_token_api_v1_invitations_accept_post",
         "parameters": [
           {
@@ -2898,7 +3812,7 @@
                 }
               }
             },
-            "description": "Conflict: `invitation_email_mismatch`, `already_member`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+            "description": "Conflict: `invitation_email_mismatch`, `already_member`, `role_limit_reached`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
           },
           "422": {
             "content": {
@@ -3016,7 +3930,7 @@
     },
     "/api/v1/invitations/{invitation_id}/accept": {
       "post": {
-        "description": "Join the organization of an invitation to the caller's verified address.\n\n403 `email_not_verified` while the address is unverified; 404\n`invitation_not_found` if it is not addressed to the caller or ended;\n400 `invitation_expired`; 409 `already_member`.",
+        "description": "Join the organization of an invitation to the caller's verified address.\n\n403 `email_not_verified` while the address is unverified; 404\n`invitation_not_found` if it is not addressed to the caller or ended;\n400 `invitation_expired`; 409 `already_member`, `role_limit_reached`.",
         "operationId": "accept_invitation_api_v1_invitations__invitation_id__accept_post",
         "parameters": [
           {
@@ -3098,7 +4012,7 @@
                 }
               }
             },
-            "description": "Conflict: `already_member`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+            "description": "Conflict: `already_member`, `role_limit_reached`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
           },
           "422": {
             "content": {
@@ -3706,6 +4620,970 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/groups": {
+      "get": {
+        "description": "List the organization's groups, newest first.",
+        "operationId": "list_groups_api_v1_orgs__org_id__groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page; omit it for the first.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` of the previous page; omit it for the first.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_GroupResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List the groups of an organization",
+        "tags": [
+          "organizations"
+        ]
+      },
+      "post": {
+        "description": "Create an empty group; roles are assigned to it like to a member.\n\n409 `group_name_taken` (regardless of case) and `group_limit_reached`.",
+        "operationId": "create_group_api_v1_orgs__org_id__groups_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `group_limit_reached`, `group_name_taken`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Create a group",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/groups/{group_id}": {
+      "delete": {
+        "description": "Delete the group: its members leave it and its roles are revoked.\n\nThe history stays, with the reason `group_deleted`. A caller who is not\nan owner deletes only a group whose roles hold nothing they lack (403\n`group_exceeds_own_permissions`).",
+        "operationId": "delete_group_api_v1_orgs__org_id__groups__group_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `group_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `group_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Delete a group",
+        "tags": [
+          "organizations"
+        ]
+      },
+      "patch": {
+        "description": "Rename the group or change its description; a field left out stays.",
+        "operationId": "update_group_api_v1_orgs__org_id__groups__group_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `group_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `group_name_taken`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Change a group",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/groups/{group_id}/members": {
+      "get": {
+        "description": "List the group's member rows, newest first.\n\nWithout `include_closed` only active and scheduled ones; with it the\nremoved and ended ones too, which is the history.",
+        "operationId": "list_group_members_api_v1_orgs__org_id__groups__group_id__members_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_closed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Closed",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Items per page, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page; omit it for the first.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` of the previous page; omit it for the first.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_GroupMemberResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `group_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List the members of a group",
+        "tags": [
+          "organizations"
+        ]
+      },
+      "post": {
+        "description": "Put a member of the organization into the group from `starts_at` to `ends_at`.\n\nThe member holds the group's roles while both last. Nobody adds\nthemselves (403 `own_group_membership`); a caller who is not an owner\nadds only to a group whose roles hold nothing they lack (403\n`group_exceeds_own_permissions`). 409 `not_a_member`,\n`group_member_overlap`.",
+        "operationId": "add_group_member_api_v1_orgs__org_id__groups__group_id__members_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddGroupMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMemberResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `invalid_validity_range`, `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `own_group_membership`, `group_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `group_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `not_a_member`, `group_member_overlap`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Add a member to a group",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/groups/{group_id}/members/{user_id}": {
+      "delete": {
+        "description": "End the member's place in the group now; a scheduled one never starts.\n\nThe history stays. The same rules as adding apply; 404\n`group_member_not_found` if the user is neither an active nor a\nscheduled member of the group.",
+        "operationId": "remove_group_member_api_v1_orgs__org_id__groups__group_id__members__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `own_group_membership`, `group_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `group_not_found`, `group_member_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Remove a member from a group",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/invitations": {
       "get": {
         "description": "List the organization's invitations, newest first.\n\nWithout `include_closed` only the open ones; with it the accepted,\ndeclined, revoked, replaced and expired ones too.",
@@ -4114,7 +5992,7 @@
     },
     "/api/v1/orgs/{org_id}/members": {
       "get": {
-        "description": "List the active members with their active roles, newest first.",
+        "description": "List the active members with their roles and groups, newest first.\n\n`roles` are the roles each holds now, directly or through a group.",
         "operationId": "list_members_api_v1_orgs__org_id__members_get",
         "parameters": [
           {
@@ -4357,7 +6235,7 @@
     },
     "/api/v1/orgs/{org_id}/members/me/permissions": {
       "get": {
-        "description": "Return the caller's active roles and every permission they hold there.\n\nThe frontend shows only what these permissions allow; the API checks\nthem on every request anyway.",
+        "description": "Return the caller's roles, groups and every permission they hold there.\n\n`roles` are held now, directly or through a group. The frontend shows\nonly what these permissions allow; the API checks them on every request\nanyway.",
         "operationId": "get_my_permissions_api_v1_orgs__org_id__members_me_permissions_get",
         "parameters": [
           {
@@ -4575,6 +6453,126 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/members/{user_id}/permissions/explain": {
+      "get": {
+        "description": "Say whether the member holds the permission now and list every source.\n\nA source is a role assigned to the member (`role`), a role of one of\nthe member's groups (`group_role`, with the group), or the owner role\n(`ownership`). `via` names the role's own permissions that give it: the\npermission itself, or one that implies it. 400 `unknown_permission`;\n404 `member_not_found` for a user who is no active member.",
+        "operationId": "explain_permission_api_v1_orgs__org_id__members__user_id__permissions_explain_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "permission",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Permission",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionExplanation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `unknown_permission`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `member_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Explain a member's permission",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/permissions/catalogue": {
       "get": {
         "description": "Return every organization permission, grouped by module and resource.\n\nEach entry names the default roles that hold it, and whether it has an\nown-objects variant. Modules switched off by their kill switch are left\nout.",
@@ -4666,7 +6664,7 @@
     },
     "/api/v1/orgs/{org_id}/role-assignments": {
       "get": {
-        "description": "List the organization's role assignments, newest first.\n\nWithout `include_closed` only active and scheduled ones; with it the\nrevoked and ended ones too, which is the history.",
+        "description": "List the organization's role assignments to members and groups, newest first.\n\n`user_id` lists a member's own assignments (not those of their groups),\n`group_id` a group's. Without `include_closed` only active and scheduled\nones; with it the revoked and ended ones too, which is the history.",
         "operationId": "list_role_assignments_api_v1_orgs__org_id__role_assignments_get",
         "parameters": [
           {
@@ -4694,6 +6692,23 @@
                 }
               ],
               "title": "User Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Id"
             }
           },
           {
@@ -4830,7 +6845,7 @@
         ]
       },
       "post": {
-        "description": "Give a member a role from `starts_at` (default now) to `ends_at`.\n\nA member may hold several roles. Nobody assigns themselves (403\n`own_role_assignment`) or a role that holds permissions they do not\nhave (403 `role_exceeds_own_permissions`); only owners assign `owner`\n(403 `owner_only`). 409 `not_a_member` for a non-member, 409\n`role_assignment_overlap` if the member holds the role in that range.",
+        "description": "Give a member (`user_id`) or a group (`group_id`) a role for a time range.\n\nA member may hold several roles, directly and through groups. Nobody\nassigns themselves or a group they belong to (403 `own_role_assignment`)\nor a role that holds permissions they do not have (403\n`role_exceeds_own_permissions`); only owners assign `owner` (403\n`owner_only`), and never to a group (400 `owner_not_assignable_to_group`).\n409 `not_a_member` for a non-member, `role_assignment_overlap` if the\nmember or group holds the role in that range, `role_limit_reached` when\nthe role has as many holders as it allows, `role_has_holder_limit` for a\nlimited role and a group.",
         "operationId": "assign_role_api_v1_orgs__org_id__role_assignments_post",
         "parameters": [
           {
@@ -4882,7 +6897,7 @@
                 }
               }
             },
-            "description": "Bad Request: `invalid_validity_range`, `idempotency_key_invalid`"
+            "description": "Bad Request: `invalid_validity_range`, `owner_not_assignable_to_group`, `idempotency_key_invalid`"
           },
           "401": {
             "content": {
@@ -4912,7 +6927,7 @@
                 }
               }
             },
-            "description": "Not Found: `organization_not_found`, `role_not_found`"
+            "description": "Not Found: `organization_not_found`, `role_not_found`, `group_not_found`"
           },
           "409": {
             "content": {
@@ -4922,7 +6937,7 @@
                 }
               }
             },
-            "description": "Conflict: `not_a_member`, `role_assignment_overlap`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+            "description": "Conflict: `not_a_member`, `role_assignment_overlap`, `role_limit_reached`, `role_has_holder_limit`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
           },
           "422": {
             "content": {
@@ -4968,7 +6983,7 @@
     },
     "/api/v1/orgs/{org_id}/role-assignments/{assignment_id}/revoke": {
       "post": {
-        "description": "End an active role assignment now, or cancel a scheduled one.\n\nThe same rules as assigning apply. 409 `last_owner` for the last owner\nassignment without an end date; 404 `role_assignment_not_found` if it is\nunknown, revoked or ended.",
+        "description": "End a member's or a group's role assignment now, or cancel a scheduled one.\n\nThe same rules as assigning apply. 409 `last_owner` for the last owner\nassignment without an end date; 404 `role_assignment_not_found` if it is\nunknown, revoked or ended.",
         "operationId": "revoke_role_assignment_api_v1_orgs__org_id__role_assignments__assignment_id__revoke_post",
         "parameters": [
           {
@@ -5116,7 +7131,7 @@
     },
     "/api/v1/orgs/{org_id}/roles": {
       "get": {
-        "description": "List the organization's roles with every permission each holds.\n\nThe four default roles (`owner`, `admin`, `member`, `guest`) are the\nsame in every organization and cannot be edited.",
+        "description": "List the organization's roles with every permission each holds.\n\nThe four default roles (`owner`, `admin`, `member`, `guest`) come first;\nthey are the same in every organization and cannot be edited. Custom\nroles follow, oldest first.",
         "operationId": "list_roles_api_v1_orgs__org_id__roles_get",
         "parameters": [
           {
@@ -5202,6 +7217,861 @@
           }
         ],
         "summary": "List the roles of an organization",
+        "tags": [
+          "organizations"
+        ]
+      },
+      "post": {
+        "description": "Create a role with a name, the ticked permissions and an optional holder limit.\n\nImplied permissions follow from the ticked ones. A caller who is not an\nowner creates only roles whose permissions they hold themselves (403\n`role_exceeds_own_permissions`). 400 `unknown_permission` for a name\nthat is no organization permission; 409 `role_name_taken` (default role\nnames count) and `custom_role_limit_reached`.",
+        "operationId": "create_role_api_v1_orgs__org_id__roles_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `unknown_permission`, `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `role_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `custom_role_limit_reached`, `role_name_taken`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Create a custom role",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/roles/{role_id}": {
+      "delete": {
+        "description": "Delete a custom role; its history stays.\n\n409 `role_in_use` while someone holds it now or later, or an open\ninvitation offers it. The same edit rules apply as for changing it.",
+        "operationId": "delete_role_api_v1_orgs__org_id__roles__role_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `builtin_role_immutable`, `own_role_edit`, `role_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `role_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `role_in_use`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Delete a custom role",
+        "tags": [
+          "organizations"
+        ]
+      },
+      "patch": {
+        "description": "Change the name, description, holder limit or the list of ticked permissions.\n\nA field left out stays as it is; `permissions` replaces the whole list.\nDefault roles answer 403 `builtin_role_immutable`. A caller who is not an\nowner edits no role they hold (403 `own_role_edit`) and no role that\nholds or would hold a permission they lack (403\n`role_exceeds_own_permissions`). 409 `holders_exceed_limit` for a limit\nbelow the active and scheduled holders, `role_assigned_to_group` for a\nlimit on a role a group holds. Every change is kept in the role's history.",
+        "operationId": "update_role_api_v1_orgs__org_id__roles__role_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `unknown_permission`, `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `builtin_role_immutable`, `own_role_edit`, `role_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `role_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `role_name_taken`, `holders_exceed_limit`, `role_assigned_to_group`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Edit a custom role",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/roles/{role_id}/changes": {
+      "get": {
+        "description": "List who changed a custom role, what and why, newest first.\n\nA deleted role keeps its history; default roles never change, so theirs\nis empty. 404 `role_not_found` if the organization never had the role.",
+        "operationId": "list_role_changes_api_v1_orgs__org_id__roles__role_id__changes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page; omit it for the first.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` of the previous page; omit it for the first.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_RoleChangeResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `role_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List the changes of a role",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/roles/{role_id}/preview": {
+      "post": {
+        "description": "Show, for each member who holds the role now, what a new list would change.\n\nDirectly held and group-held roles count. A member whose other roles\ncover a change gets empty lists. Changes nothing, so it carries no\nidempotency key; the list is paged over the holders.",
+        "operationId": "preview_role_edit_api_v1_orgs__org_id__roles__role_id__preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Items per page, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page; omit it for the first.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` of the previous page; omit it for the first.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_RolePreviewItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `unknown_permission`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `builtin_role_immutable`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `role_not_found`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Preview a custom role edit",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/roles/{role_id}/transfer": {
+      "post": {
+        "description": "End the giver's assignment of the role and start the receiver's at that instant.\n\nAt `at` (empty or past: now); the receiver keeps the role until the\ngiver's assignment would have ended. The holder may hand over their own\nrole; anyone else needs `organizations:role.assign` and the rules of\nassigning (403 `permission_denied`, `owner_only`,\n`role_exceeds_own_permissions`; 403 `own_role_assignment` as receiver).\n409 `not_role_holder` if the giver does not hold it directly then,\n`not_a_member`, `role_assignment_overlap`, `role_limit_reached`,\n`last_owner` for a scheduled transfer of the only owner.",
+        "operationId": "transfer_role_api_v1_orgs__org_id__roles__role_id__transfer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleTransferResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request: `invalid_transfer`, `idempotency_key_invalid`"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized: `unauthorized`"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden: `password_change_required`, `permission_denied`, `own_role_assignment`, `owner_only`, `role_exceeds_own_permissions`"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found: `organization_not_found`, `role_not_found`"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict: `not_a_member`, `not_role_holder`, `role_assignment_overlap`, `role_limit_reached`, `last_owner`, `idempotency_key_in_use`, `idempotency_outcome_unknown`"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Content: `validation_error`, `idempotency_key_reused`"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable: `module_disabled`"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Transfer a role",
         "tags": [
           "organizations"
         ]

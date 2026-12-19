@@ -68,6 +68,7 @@ from app.modules.organizations.service._shared import (
     audit,
     check_may_manage,
 )
+from app.modules.organizations.service.role_assignments import check_holder_limit
 from app.modules.users import User
 from app.modules.users import service as users_service
 
@@ -145,6 +146,12 @@ async def create_invitation(
         OPEN_INVITATIONS_MAX, int
     ):
         raise InvitationLimitReachedError
+    # The share lock holds off a concurrent delete of the role until this
+    # invitation is committed, so the delete sees it (`role_in_use`); if the
+    # delete came first, the role is gone. Taken after the invitation rows,
+    # following the lock order.
+    if await crud.get_role(db, org_id, role.id, share=True) is None:
+        raise RoleNotFoundError
     now = await database_now(db)
     invitation = Invitation(
         org_id=org_id,
@@ -265,7 +272,9 @@ async def lookup_invitation(db: AsyncSession, token: str) -> InvitationDetailsRe
         path="lookup",
     )
     details = await _details(db, invitation)
-    if details is None:  # pragma: no cover - roles are soft deleted only in slice 3
+    if (
+        details is None
+    ):  # pragma: no cover - a role with open invitations is not deleted
         raise InvitationInvalidError
     return details
 
@@ -316,6 +325,7 @@ async def accept_invitation_by_token(
         InvitationUsedError: Accepted or declined already.
         InvitationEmailMismatchError: Addressed to another address.
         AlreadyMemberError: The user is a member already.
+        RoleLimitReachedError: The role has as many holders as it allows.
     """
     locked = await crud.get_invitation_by_token_hash(db, hash_token(token), lock=True)
     now = await database_now(db)
@@ -349,6 +359,7 @@ async def accept_invitation(
         InvitationNotFoundError: Not addressed to the caller, or ended.
         InvitationExpiredError: The time ran out.
         AlreadyMemberError: The user is a member already.
+        RoleLimitReachedError: The role has as many holders as it allows.
     """
     invitation, now = await _lock_mine(db, user, invitation_id)
     return await _join(db, invitation, user.id, now, ip_address)
@@ -414,9 +425,13 @@ async def _join(
         raise InvitationInvalidError
     if await crud.get_active_membership(db, org_id, user_id) is not None:
         raise AlreadyMemberError
-    role = await crud.get_role(db, org_id, invitation.role_id)
-    if role is None:  # pragma: no cover - roles are soft deleted only in slice 3
+    # The role is locked after the organization (lock order), so a holder
+    # limit is counted like an assignment; a full role keeps the invitation
+    # open.
+    role = await crud.get_role(db, org_id, invitation.role_id, lock=True)
+    if role is None:  # pragma: no cover - a role with open invitations is not deleted
         raise InvitationInvalidError
+    await check_holder_limit(db, role, Range(now, None, bounds="[)"))
     membership = Membership(
         org_id=org_id, user_id=user_id, valid=Range(now, None, bounds="[)")
     )

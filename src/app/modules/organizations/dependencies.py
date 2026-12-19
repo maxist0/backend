@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, params
+from fastapi import Body, Depends, params
 
 from app.core import (
     DbSession,
@@ -19,6 +19,7 @@ from app.core import (
 )
 from app.modules.organizations import crud, service
 from app.modules.organizations.errors import OrganizationNotFoundError
+from app.modules.organizations.schemas import TransferRoleRequest
 from app.modules.users import CurrentUser
 
 
@@ -86,3 +87,26 @@ def require_org_permission(permission: str) -> params.Depends:
     # Read by `create_app()` through `check_route_permissions`.
     check.required_permission = RequiredPermission(permission, "organization")  # ty: ignore[missing-attribute]  # a marker attribute on the function object
     return Depends(check)
+
+
+async def check_transfer(
+    member: OrgMember, body: Annotated[TransferRoleRequest, Body()]
+) -> None:
+    """Route dependency of the transfer: the giver themselves, or `role.assign`.
+
+    `require_org_permission` cannot say "the holder or a manager", so this
+    check stands in its place, before `Idempotent`, and a replay is checked
+    too. The service checks the rest; see
+    documentation/organizations.md#transferring-a-role.
+
+    Raises:
+        PermissionDeniedError: The caller is not the giver and lacks
+            `organizations:role.assign`.
+    """
+    if not service.may_transfer(member.user_id, member.access, body.from_user_id):
+        count_denied(service.ROLE_ASSIGN)
+        raise PermissionDeniedError
+
+
+# The transfer's guard for a route's `dependencies`.
+TransferAllowed = Depends(check_transfer)

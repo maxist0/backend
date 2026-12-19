@@ -25,14 +25,27 @@ MEMBER_REMOVE = "organizations:member.remove"
 ROLE_READ = "organizations:role.read"
 ROLE_ASSIGN = "organizations:role.assign"
 INVITE = "organizations:member.invite"
+ROLE_MANAGE = "organizations:role.manage"
+GROUP_READ = "organizations:group.read"
+GROUP_MANAGE = "organizations:group.manage"
 
 EVERYTHING = sorted(
-    [UPDATE, MEMBER_READ, MEMBER_REMOVE, ROLE_READ, ROLE_ASSIGN, INVITE]
+    [
+        UPDATE,
+        MEMBER_READ,
+        MEMBER_REMOVE,
+        ROLE_READ,
+        ROLE_ASSIGN,
+        INVITE,
+        ROLE_MANAGE,
+        GROUP_READ,
+        GROUP_MANAGE,
+    ]
 )
 HELD = {
     "owner": EVERYTHING,
     "admin": EVERYTHING,
-    "member": sorted([MEMBER_READ, ROLE_READ]),
+    "member": sorted([MEMBER_READ, ROLE_READ, GROUP_READ]),
     "guest": [],
 }
 # Any: response bodies are untyped JSON.
@@ -59,9 +72,12 @@ class TestRoles:
                 "name",
                 "description",
                 "builtin",
+                "max_holders",
                 "permissions",
+                "ticked_permissions",
             }
             assert role["builtin"] is True
+            assert role["ticked_permissions"] is None
             assert role["name"]
 
     def test_the_default_roles_are_the_same_in_every_organization(
@@ -171,6 +187,9 @@ class TestCatalogue:
             ROLE_READ: ["owner", "admin", "member"],
             ROLE_ASSIGN: ["owner", "admin"],
             INVITE: ["owner", "admin"],
+            ROLE_MANAGE: ["owner", "admin"],
+            GROUP_READ: ["owner", "admin", "member"],
+            GROUP_MANAGE: ["owner", "admin"],
         }
         assert all(
             p["roles_own"] == [] and p["own"] is False for p in permissions.values()
@@ -182,8 +201,12 @@ class TestCatalogue:
         assert {name for name, p in permissions.items() if p["sensitive"]} == {
             MEMBER_REMOVE,
             ROLE_ASSIGN,
+            ROLE_MANAGE,
+            GROUP_MANAGE,
         }
         assert permissions[MEMBER_REMOVE]["implies"] == [MEMBER_READ]
+        assert permissions[ROLE_MANAGE]["implies"] == [ROLE_READ]
+        assert permissions[GROUP_MANAGE]["implies"] == [GROUP_READ]
         assert permissions[ROLE_ASSIGN]["implies"] == [ROLE_READ]
         assert sorted(permissions[INVITE]["implies"]) == [MEMBER_READ, ROLE_READ]
         assert permissions[UPDATE]["implies"] == []
@@ -197,8 +220,9 @@ class TestCatalogue:
             for r in module["resources"]
         } == {
             "organization": ["update"],
+            "group": ["manage", "read"],
             "member": ["invite", "read", "remove"],
-            "role": ["assign", "read"],
+            "role": ["assign", "manage", "read"],
         }
 
 
@@ -212,7 +236,11 @@ class TestMyPermissions:
         r = client.get(f"{team.org.url}/members/me/permissions", headers=caller.headers)
 
         assert r.status_code == 200, r.text
-        assert r.json() == {"roles": [team.org.roles[role]], "permissions": HELD[role]}
+        assert r.json() == {
+            "roles": [team.org.roles[role]],
+            "groups": [],
+            "permissions": HELD[role],
+        }
 
     def test_a_member_without_a_role_holds_nothing(
         self, client: TestClient, db: Db, account: AccountFactory, team: Team
@@ -222,7 +250,7 @@ class TestMyPermissions:
 
         r = client.get(f"{team.org.url}/members/me/permissions", headers=plain.headers)
 
-        assert r.json() == {"roles": [], "permissions": []}
+        assert r.json() == {"roles": [], "groups": [], "permissions": []}
 
     def test_the_answer_is_about_the_caller_in_this_organization_only(
         self,
@@ -243,7 +271,11 @@ class TestMyPermissions:
         )
 
         assert here.json()["permissions"] == EVERYTHING
-        assert there.json() == {"roles": [other.roles["guest"]], "permissions": []}
+        assert there.json() == {
+            "roles": [other.roles["guest"]],
+            "groups": [],
+            "permissions": [],
+        }
 
     def test_a_non_member_is_told_the_organization_does_not_exist(
         self, client: TestClient, team: Team

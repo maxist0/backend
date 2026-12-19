@@ -3,9 +3,10 @@
 `get_org_member` checks the membership, binds the session and resolves the
 roles and permissions; FastAPI caches a dependency for the request, so a
 route with `require_org_permission` and an `OrgMember` parameter shares one
-resolution. The resolution is the one query that joins `org_roles` to
-`org_role_assignments`; the tests count statements on the app's engine, so
-they hold however the code is arranged.
+resolution. The resolution is the one query that reads the roles held
+directly and through groups together with the ticked permissions of custom
+roles (`org_roles` outer-joined to `org_role_permissions`); the tests count
+statements on the app's engine, so they hold however the code is arranged.
 """
 
 import uuid
@@ -20,7 +21,7 @@ from sqlalchemy import event
 from tests.helpers import ORGS, app_of
 from tests.integration.modules.organizations.conftest import Team
 
-RESOLUTION = "FROM org_roles JOIN org_role_assignments"
+RESOLUTION = "FROM org_roles LEFT OUTER JOIN org_role_permissions"
 BODY_ASSIGN: dict[str, object] = {
     "user_id": str(uuid.uuid4()),
     "role_id": str(uuid.uuid4()),
@@ -38,6 +39,14 @@ ROUTES = [
     ("GET", "/role-assignments", None),
     ("POST", "/role-assignments", BODY_ASSIGN),
     ("POST", "/role-assignments/{user}/revoke", {}),
+    ("POST", "/roles", {"name": "Auditor"}),
+    ("GET", "/groups", None),
+    ("POST", "/groups", {"name": "Team"}),
+    (
+        "GET",
+        "/members/{user}/permissions/explain?permission=organizations:role.read",
+        None,
+    ),
 ]
 IDS = [
     "get-org",
@@ -50,6 +59,10 @@ IDS = [
     "assignments",
     "assign",
     "revoke",
+    "create-role",
+    "groups",
+    "create-group",
+    "explain",
 ]
 
 

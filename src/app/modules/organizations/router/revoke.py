@@ -62,7 +62,7 @@ async def revoke_role_assignment(
     registry: RegistryDep,
     member: OrgMember,
 ) -> RoleAssignmentResponse:
-    """End an active role assignment now, or cancel a scheduled one.
+    """End a member's or a group's role assignment now, or cancel a scheduled one.
 
     The same rules as assigning apply. 409 `last_owner` for the last owner
     assignment without an end date; 404 `role_assignment_not_found` if it is

@@ -49,7 +49,9 @@ from tests.integration.modules.organizations.conftest import (
 RESPONSE_KEYS = {
     "id",
     "role_id",
+    "principal_type",
     "user_id",
+    "group_id",
     "status",
     "starts_at",
     "ends_at",

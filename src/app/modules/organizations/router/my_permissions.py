@@ -4,7 +4,7 @@ import uuid
 
 from fastapi import APIRouter, status
 
-from app.core import Unauthorized, problem_responses
+from app.core import DbSession, Unauthorized, problem_responses
 from app.modules.organizations import service
 from app.modules.organizations.dependencies import OrgMember
 from app.modules.organizations.errors import OrganizationNotFoundError
@@ -25,10 +25,14 @@ router = APIRouter()
 async def get_my_permissions(
     org_id: uuid.UUID,  # noqa: ARG001 - in the path; OrgMember checks the membership
     member: OrgMember,
+    db: DbSession,
 ) -> MyPermissionsResponse:
-    """Return the caller's active roles and every permission they hold there.
+    """Return the caller's roles, groups and every permission they hold there.
 
-    The frontend shows only what these permissions allow; the API checks
-    them on every request anyway.
+    `roles` are held now, directly or through a group. The frontend shows
+    only what these permissions allow; the API checks them on every request
+    anyway.
     """
-    return service.my_permissions(member.access)
+    return await service.my_permissions(
+        db, member.org_id, member.user_id, member.access
+    )

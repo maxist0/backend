@@ -8,8 +8,10 @@ Rights are read from the database on every request, so they follow a change
 under the same token.
 
 The permissions of the default roles come from the module's declarations:
-owner and admin hold all six, member holds the two read permissions, guest
-holds none.
+owner and admin hold all nine, member holds the three read permissions, guest
+holds none. The transfer route is guarded by "the giver themselves, or
+`role.assign`" instead of one named permission; with random ids nobody is the
+giver, so only staff pass.
 """
 
 import uuid
@@ -53,13 +55,14 @@ class Route:
     Attributes:
         name: Test id.
         method: HTTP method.
-        path: Path below the organization; `{user}`, `{assignment}` and
-            `{invitation}` are random ids.
+        path: Path below the organization; `{user}`, `{assignment}`,
+            `{invitation}`, `{role}` and `{group}` are random ids.
         body: A valid JSON body, if the route takes one.
         holders: The default roles that pass the guards; `None` for a route
             only a membership guards.
         reached: Status and code of a holder's call (the guards passed, the
-            random ids unknown); `None` for a 2xx.
+            random ids unknown); `None` for a success.
+        ok: The success status when `reached` is `None`.
     """
 
     name: str
@@ -68,6 +71,7 @@ class Route:
     body: dict[str, object] | None
     holders: frozenset[str] | None
     reached: tuple[int, str] | None
+    ok: int = 200
 
 
 BODY_ASSIGN: dict[str, object] = {
@@ -78,6 +82,11 @@ BODY_INVITE: dict[str, object] = {
     "email": "newcomer@example.com",
     "role_id": str(uuid.uuid4()),
 }
+BODY_TRANSFER: dict[str, object] = {
+    "from_user_id": str(uuid.uuid4()),
+    "to_user_id": str(uuid.uuid4()),
+}
+EXPLAIN = "/members/{user}/permissions/explain?permission=organizations:role.read"
 STAFF = frozenset({"owner", "admin"})
 READERS = frozenset({"owner", "admin", "member"})
 
@@ -126,6 +135,92 @@ ORG_ROUTES = [
         STAFF,
         (404, "invitation_not_found"),
     ),
+    Route("explain", "GET", EXPLAIN, None, READERS, (404, "member_not_found")),
+    Route(
+        "create-role",
+        "POST",
+        "/roles",
+        {"name": "Auditor", "permissions": ["nobody:thing.use"]},
+        STAFF,
+        (400, "unknown_permission"),
+    ),
+    Route(
+        "edit-role",
+        "PATCH",
+        "/roles/{role}",
+        {"name": "Renamed"},
+        STAFF,
+        (404, "role_not_found"),
+    ),
+    Route(
+        "delete-role", "DELETE", "/roles/{role}", None, STAFF, (404, "role_not_found")
+    ),
+    Route(
+        "role-changes",
+        "GET",
+        "/roles/{role}/changes",
+        None,
+        READERS,
+        (404, "role_not_found"),
+    ),
+    Route(
+        "preview-role",
+        "POST",
+        "/roles/{role}/preview",
+        {"permissions": []},
+        STAFF,
+        (404, "role_not_found"),
+    ),
+    Route(
+        "transfer-role",
+        "POST",
+        "/roles/{role}/transfer",
+        BODY_TRANSFER,
+        STAFF,
+        (404, "role_not_found"),
+    ),
+    Route("groups", "GET", "/groups", None, READERS, None),
+    Route("create-group", "POST", "/groups", {"name": "Team"}, STAFF, None, 201),
+    Route(
+        "edit-group",
+        "PATCH",
+        "/groups/{group}",
+        {"name": "Renamed"},
+        STAFF,
+        (404, "group_not_found"),
+    ),
+    Route(
+        "delete-group",
+        "DELETE",
+        "/groups/{group}",
+        None,
+        STAFF,
+        (404, "group_not_found"),
+    ),
+    Route(
+        "group-members",
+        "GET",
+        "/groups/{group}/members",
+        None,
+        READERS,
+        (404, "group_not_found"),
+    ),
+    Route(
+        "add-group-member",
+        "POST",
+        "/groups/{group}/members",
+        {"user_id": str(uuid.uuid4())},
+        STAFF,
+        (404, "group_not_found"),
+    ),
+    Route(
+        "remove-group-member",
+        "DELETE",
+        "/groups/{group}/members/{user}",
+        None,
+        STAFF,
+        (404, "group_not_found"),
+    ),
 ]
 GUARDED = [route for route in ORG_ROUTES if route.holders is not None]
 IDS = [route.name for route in ORG_ROUTES]
@@ -145,7 +240,11 @@ def _call(
     headers: dict[str, str] | None = None,
 ) -> Response:
     path = route.path.format(
-        user=uuid.uuid4(), assignment=uuid.uuid4(), invitation=uuid.uuid4()
+        user=uuid.uuid4(),
+        assignment=uuid.uuid4(),
+        invitation=uuid.uuid4(),
+        role=uuid.uuid4(),
+        group=uuid.uuid4(),
     )
     return client.request(
         route.method,
@@ -318,7 +417,7 @@ class TestPermissions:
 
         if role in route.holders:
             if route.reached is None:
-                assert r.status_code == 200, r.text
+                assert r.status_code == route.ok, r.text
             else:
                 assert_problem(r, *route.reached)
         else:
@@ -605,7 +704,7 @@ class TestRightsFollowTheDatabase:
 
         r = client.get(f"{team.org.url}/members/me/permissions", headers=sam.headers)
 
-        assert r.json() == {"roles": [], "permissions": []}
+        assert r.json() == {"roles": [], "groups": [], "permissions": []}
 
     def test_an_assignment_with_a_future_end_counts_until_then(
         self, client: TestClient, db: Db, account: AccountFactory, team: Team

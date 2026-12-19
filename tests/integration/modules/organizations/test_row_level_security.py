@@ -1,4 +1,4 @@
-"""Row-level security of `org_roles` and `org_role_assignments`.
+"""Row-level security of the role, assignment and group tables of organizations.
 
 Acceptance criterion of Roadmap M1.2: a query without an `org_id` filter, in a
 session bound to one organization, returns only that organization's rows.
@@ -30,6 +30,8 @@ from tests.helpers import (
     bearer,
     call_in_app,
     forge_access_token,
+    insert_group,
+    insert_group_member,
     insert_membership,
     insert_org_role_assignment,
     insert_organization,
@@ -411,3 +413,128 @@ class TestHistoryTables:
             )
             == 1
         )
+
+
+@dataclass(frozen=True)
+class RoleAndGroupRows:
+    """Two organizations, each with one row in every custom-role and group table."""
+
+    first: str
+    second: str
+
+
+NEW_TABLES = (
+    "org_role_permissions",
+    "org_role_changes",
+    "org_groups",
+    "org_group_members",
+)
+
+
+@pytest.fixture
+def role_and_group_rows(db: Db, two_orgs: TwoOrgs) -> RoleAndGroupRows:
+    for org, user in (
+        (two_orgs.first, two_orgs.alice),
+        (two_orgs.second, two_orgs.bob),
+    ):
+        role_id = str(uuid.uuid7())
+        db.execute(
+            "INSERT INTO org_roles (id, org_id, name) "
+            "VALUES (CAST(:r AS uuid), CAST(:o AS uuid), 'Custom')",
+            r=role_id,
+            o=org,
+        )
+        db.execute(
+            "INSERT INTO org_role_permissions (id, org_id, role_id, permission) "
+            "VALUES (gen_random_uuid(), CAST(:o AS uuid), CAST(:r AS uuid), "
+            "'organizations:role.read')",
+            o=org,
+            r=role_id,
+        )
+        db.execute(
+            "INSERT INTO org_role_changes "
+            "(id, org_id, role_id, action, changed_by, diff) VALUES "
+            "(gen_random_uuid(), CAST(:o AS uuid), CAST(:r AS uuid), 'created', "
+            "CAST(:u AS uuid), '{}'::jsonb)",
+            o=org,
+            r=role_id,
+            u=user,
+        )
+        group_id = insert_group(db, org)
+        insert_group_member(db, org, group_id, user)
+    return RoleAndGroupRows(two_orgs.first, two_orgs.second)
+
+
+@pytest.mark.usefixtures("role_and_group_rows")
+class TestRoleAndGroupTables:
+    """The custom-role and group tables are isolated like `org_roles`."""
+
+    @pytest.mark.parametrize("table", NEW_TABLES)
+    def test_the_owner_sees_both_organizations(self, db: Db, table: str) -> None:
+        assert db.scalar(f"SELECT count(*) FROM {table}") == 2
+
+    @pytest.mark.parametrize("table", NEW_TABLES)
+    def test_the_application_role_sees_nothing_without_binding(
+        self, rw_engine: Engine, table: str
+    ) -> None:
+        with rw_engine.connect() as conn:
+            assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 0
+
+    @pytest.mark.parametrize("table", NEW_TABLES)
+    def test_a_bound_query_without_org_filter_sees_only_its_organization(
+        self, rw_engine: Engine, role_and_group_rows: RoleAndGroupRows, table: str
+    ) -> None:
+        with rw_engine.begin() as conn:
+            conn.execute(text(SET_ORG), {"org": role_and_group_rows.first})
+            rows = conn.execute(text(f"SELECT DISTINCT org_id FROM {table}")).all()
+
+        assert [str(row.org_id) for row in rows] == [role_and_group_rows.first]
+
+    def test_a_group_for_another_organization_is_refused(
+        self, db: Db, rw_engine: Engine, role_and_group_rows: RoleAndGroupRows
+    ) -> None:
+        with pytest.raises(ProgrammingError, match="row-level security"):
+            _bound_run(
+                rw_engine,
+                role_and_group_rows.first,
+                "INSERT INTO org_groups (id, org_id, name) "
+                "VALUES (gen_random_uuid(), CAST(:o AS uuid), 'Sneaky')",
+                o=role_and_group_rows.second,
+            )
+
+        assert db.scalar("SELECT count(*) FROM org_groups") == 2
+
+    def test_a_bound_session_unticks_a_permission_of_its_organization_only(
+        self, db: Db, rw_engine: Engine, role_and_group_rows: RoleAndGroupRows
+    ) -> None:
+        removed = _bound_run(
+            rw_engine, role_and_group_rows.first, "DELETE FROM org_role_permissions"
+        )
+
+        assert removed == 1
+        assert db.scalar("SELECT count(*) FROM org_role_permissions") == 1
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "UPDATE org_role_changes SET reason = 'rewritten'",
+            "DELETE FROM org_role_changes",
+            "TRUNCATE org_role_changes",
+            "DELETE FROM org_groups",
+            "TRUNCATE org_groups",
+            "DELETE FROM org_group_members",
+            "TRUNCATE org_group_members",
+        ],
+    )
+    def test_the_history_cannot_be_rewritten_or_deleted(
+        self,
+        db: Db,
+        rw_engine: Engine,
+        role_and_group_rows: RoleAndGroupRows,
+        statement: str,
+    ) -> None:
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            _bound_run(rw_engine, role_and_group_rows.first, statement)
+
+        for table in NEW_TABLES:
+            assert db.scalar(f"SELECT count(*) FROM {table}") == 2

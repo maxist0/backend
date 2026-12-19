@@ -1191,7 +1191,7 @@ def insert_membership(
     return membership_id
 
 
-def insert_org_role_assignment(
+def insert_org_role_assignment(  # noqa: PLR0913 - one column each
     db: Db,
     org_id: str,
     role_id: str,
@@ -1200,30 +1200,80 @@ def insert_org_role_assignment(
     starts: str = "-1 hour",
     ends: str | None = None,
     revoked: bool = False,
+    principal_type: str = "user",
 ) -> str:
     """Write a role assignment as the owner (RLS does not apply); returns its id.
 
     The range is `[now() + starts, now() + ends)` as PostgreSQL intervals.
     `revoked=True` sets `revoked_at`, as a revocation does.
+    `principal_type="group"` makes `user_id` a group's id.
     """
     assignment_id = str(uuid.uuid7())
     db.execute(
         "INSERT INTO org_role_assignments "
         "(id, org_id, role_id, principal_type, principal_id, valid, revoked_at) "
         "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:role AS uuid), "
-        "'user', CAST(:user AS uuid), "
+        ":kind, CAST(:user AS uuid), "
         "tstzrange(now() + CAST(:starts AS interval), "
         "now() + CAST(:ends AS interval), '[)'), "
         "CASE WHEN CAST(:revoked AS boolean) THEN now() END)",
         id=assignment_id,
         org=org_id,
         role=role_id,
+        kind=principal_type,
         user=user_id,
         starts=starts,
         ends=ends,
         revoked=revoked,
     )
     return assignment_id
+
+
+def insert_group(db: Db, org_id: str, name: str = "Team") -> str:
+    """Write a group of an organization as the owner; returns its id."""
+    group_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO org_groups (id, org_id, name) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), :name)",
+        id=group_id,
+        org=org_id,
+        name=name,
+    )
+    return group_id
+
+
+def insert_group_member(
+    db: Db,
+    org_id: str,
+    group_id: str,
+    user_id: str,
+    *,
+    starts: str = "-1 hour",
+    ends: str | None = None,
+    removed: bool = False,
+) -> str:
+    """Write a group member row as the owner; returns its id.
+
+    The range is `[now() + starts, now() + ends)` as PostgreSQL intervals;
+    `removed=True` fills `removed_at`, as a removal does.
+    """
+    member_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO org_group_members "
+        "(id, org_id, group_id, user_id, valid, removed_at) "
+        "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:grp AS uuid), "
+        "CAST(:user AS uuid), tstzrange(now() + CAST(:starts AS interval), "
+        "now() + CAST(:ends AS interval), '[)'), "
+        "CASE WHEN CAST(:removed AS boolean) THEN now() END)",
+        id=member_id,
+        org=org_id,
+        grp=group_id,
+        user=user_id,
+        starts=starts,
+        ends=ends,
+        removed=removed,
+    )
+    return member_id
 
 
 def org_audit_events(db: Db, event: str, org_id: str) -> Sequence[RowMapping]:
@@ -1275,7 +1325,7 @@ def backdate_starts(db: Db, org_id: str) -> None:
     shields itself with this. Starts further away than a minute (scheduled
     ranges) stay.
     """
-    for table in ("memberships", "org_role_assignments"):
+    for table in ("memberships", "org_role_assignments", "org_group_members"):
         db.execute(
             f"UPDATE {table} SET valid = tstzrange(now() - interval '1 hour', "
             "upper(valid), '[)') WHERE org_id = CAST(:o AS uuid) "

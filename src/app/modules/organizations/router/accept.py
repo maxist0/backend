@@ -22,6 +22,7 @@ from app.modules.organizations.errors import (
     InvitationInvalidError,
     InvitationNotFoundError,
     InvitationUsedError,
+    RoleLimitReachedError,
 )
 from app.modules.organizations.schemas import (
     InvitationTokenRequest,
@@ -54,6 +55,7 @@ router = APIRouter()
         PasswordChangeRequiredError,
         InvitationEmailMismatchError,
         AlreadyMemberError,
+        RoleLimitReachedError,
         422,
         RateLimitedError,
     ),
@@ -68,8 +70,9 @@ async def accept_invitation_by_token(
 
     Only the account with the invited address may accept (409
     `invitation_email_mismatch`). An unverified address is verified on the
-    way: the link proves control of the mailbox. 409 `already_member`
-    leaves the invitation open. 400 with `invitation_invalid`,
+    way: the link proves control of the mailbox. 409 `already_member` and
+    `role_limit_reached` (the role has as many holders as it allows) leave
+    the invitation open. 400 with `invitation_invalid`,
     `invitation_expired` or `invitation_used` as for the lookup.
     """
     return await service.accept_invitation_by_token(
@@ -95,6 +98,7 @@ async def accept_invitation_by_token(
         EmailNotVerifiedError,
         InvitationNotFoundError,
         AlreadyMemberError,
+        RoleLimitReachedError,
         422,
         RateLimitedError,
     ),
@@ -109,7 +113,7 @@ async def accept_invitation(
 
     403 `email_not_verified` while the address is unverified; 404
     `invitation_not_found` if it is not addressed to the caller or ended;
-    400 `invitation_expired`; 409 `already_member`.
+    400 `invitation_expired`; 409 `already_member`, `role_limit_reached`.
     """
     return await service.accept_invitation(
         db,

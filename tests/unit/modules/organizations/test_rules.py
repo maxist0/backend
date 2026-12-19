@@ -1,9 +1,9 @@
 """The pure rules of the organizations module.
 
-`check_may_manage` has a branch (`role_exceeds_own_permissions`) that the four
-default roles cannot reach over HTTP: an owner may assign anything and every
-other caller is stopped at the owner role first, while the admin holds all that
-admin, member and guest hold. It is tested here until custom roles exist.
+What a role holds (default and custom), the no-escalation checks of
+assigning, editing roles and changing groups, the transfer guard, the explain
+sources and the status of a history row. The checks at request time are in
+`tests/integration/modules/organizations/`.
 """
 
 import uuid
@@ -19,7 +19,11 @@ from app.modules.organizations.errors import (
     OwnerOnlyError,
     RoleExceedsOwnPermissionsError,
 )
-from app.modules.organizations.models import OrganizationRole, OrgRoleAssignment
+from app.modules.organizations.models import (
+    OrganizationRole,
+    OrgRoleAssignment,
+    PrincipalType,
+)
 from app.modules.organizations.service._shared import (
     Access,
     assignment_response,
@@ -102,7 +106,7 @@ class TestMayManage:
     ) -> None:
         check_may_manage(registry, _access(registry, caller), _role(role))
 
-    def test_a_custom_role_holds_nothing_until_custom_roles_exist(
+    def test_a_custom_role_without_ticked_permissions_holds_nothing(
         self, registry: Registry
     ) -> None:
         custom = _role(None)
@@ -211,6 +215,7 @@ class TestAssignmentStatus:
         row = OrgRoleAssignment(
             id=uuid.uuid4(),
             role_id=uuid.uuid4(),
+            principal_type=PrincipalType.USER,
             principal_id=uuid.uuid4(),
             valid=valid,
             created_at=NOW - 2 * HOUR,

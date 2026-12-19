@@ -7,7 +7,9 @@ the creation rules are in every test's set-up.
 
 `team` is the cast most tests use: one organization with an owner, an admin, a
 member and a guest, plus an outsider who belongs to none. `invite` creates an
-invitation through the API and reads the token from the mail.
+invitation through the API and reads the token from the mail. `custom_role`
+creates a custom role through the API as the owner; `group` writes a group
+and its members as the database owner.
 """
 
 import json
@@ -32,6 +34,8 @@ from tests.helpers import (
     bearer,
     call_in_app,
     forge_access_token,
+    insert_group,
+    insert_group_member,
     insert_membership,
     insert_org_role_assignment,
     jwt_secret,
@@ -110,6 +114,8 @@ type JoinFunction = Callable[..., str | None]
 type InviteFunction = Callable[..., Invited]
 type VerifyFunction = Callable[[Account], None]
 type SettingFunction = Callable[[str, object], None]
+type RoleFunction = Callable[..., str]
+type GroupFunction = Callable[..., str]
 
 # The one permission only members hold: no default role above them has it, so
 # a member then holds more than an admin does.
@@ -286,3 +292,52 @@ def member_holds_more(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
     monkeypatch.setattr("app.main.MODULES", (*MODULES, probe))
+
+
+@pytest.fixture
+def custom_role(client: TestClient, team: Team) -> RoleFunction:
+    """Create a custom role of the team's organization as its owner; returns its id."""
+
+    def make(name: str, *permissions: str, max_holders: int | None = None) -> str:
+        r = client.post(
+            f"{team.org.url}/roles",
+            json={
+                "name": name,
+                "permissions": list(permissions),
+                "max_holders": max_holders,
+            },
+            headers=team.owner.headers,
+        )
+        assert r.status_code == 201, r.text
+        return str(r.json()["id"])
+
+    return make
+
+
+@pytest.fixture
+def group(db: Db, team: Team) -> GroupFunction:
+    """A group of the team's organization with active members; returns its id."""
+
+    def make(name: str, *members: Account) -> str:
+        group_id = insert_group(db, team.org.id, name)
+        for who in members:
+            insert_group_member(db, team.org.id, group_id, who.id)
+        return group_id
+
+    return make
+
+
+@pytest.fixture
+def give(db: Db, team: Team) -> Callable[..., str]:
+    """Give a user or a group (`group=True`) a role, open-ended from an hour ago."""
+
+    def make(role_id: str, principal: str, *, group: bool = False) -> str:
+        return insert_org_role_assignment(
+            db,
+            team.org.id,
+            role_id,
+            principal,
+            principal_type="group" if group else "user",
+        )
+
+    return make

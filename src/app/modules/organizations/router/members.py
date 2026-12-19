@@ -47,7 +47,10 @@ router = APIRouter()
 async def list_members(
     org_id: uuid.UUID, db: DbSession, page: Pagination
 ) -> Page[MemberResponse]:
-    """List the active members with their active roles, newest first."""
+    """List the active members with their roles and groups, newest first.
+
+    `roles` are the roles each holds now, directly or through a group.
+    """
     return await service.list_members(db, org_id, page)
 
 

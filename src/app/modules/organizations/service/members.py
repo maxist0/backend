@@ -13,11 +13,14 @@ from app.modules.organizations.errors import (
     OwnerOnlyError,
     OwnRoleAssignmentError,
 )
+from app.modules.organizations.models import PrincipalType
 from app.modules.organizations.schemas import MemberResponse, MyPermissionsResponse
 from app.modules.organizations.service._shared import (
+    MEMBERSHIP_ENDED,
     Access,
     AuditEventType,
     audit,
+    end_group_membership,
     end_now,
     require_permanent_owner,
     resolve_access,
@@ -26,14 +29,11 @@ from app.modules.organizations.service._shared import (
 
 logger = get_logger(__name__)
 
-# Revoke reason of the assignments a membership end takes along.
-MEMBERSHIP_ENDED = "membership_ended"
-
 
 async def list_members(
     db: AsyncSession, org_id: uuid.UUID, page: Pagination
 ) -> Page[MemberResponse]:
-    """One page of the organization's active members with their active roles.
+    """One page of the organization's active members with their roles and groups.
 
     Args:
         db: The request's session, bound to the organization.
@@ -47,6 +47,7 @@ async def list_members(
     user_ids = [membership.user_id for membership in memberships]
     users = await crud.get_users(db, user_ids)
     roles = await crud.active_role_ids_of_users(db, org_id, user_ids)
+    groups = await crud.active_group_ids_of_users(db, org_id, user_ids)
     return Page(
         items=[
             MemberResponse(
@@ -56,6 +57,7 @@ async def list_members(
                 joined_at=membership.valid.lower or membership.created_at,
                 member_until=membership.valid.upper,
                 roles=roles[membership.user_id],
+                groups=groups[membership.user_id],
             )
             for membership in memberships
         ],
@@ -63,10 +65,15 @@ async def list_members(
     )
 
 
-def my_permissions(access: Access) -> MyPermissionsResponse:
-    """The caller's roles and permissions, as the route resolved them."""
+async def my_permissions(
+    db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, access: Access
+) -> MyPermissionsResponse:
+    """The caller's roles and permissions as the route resolved them, and groups."""
+    groups = await crud.active_group_ids_of_users(db, org_id, [user_id])
     return MyPermissionsResponse(
-        roles=sorted(access.role_ids), permissions=sorted(access.permissions)
+        roles=sorted(access.role_ids),
+        groups=groups[user_id],
+        permissions=sorted(access.permissions),
     )
 
 
@@ -147,7 +154,8 @@ async def _end_membership(  # noqa: PLR0913 - the request's facts
     event: AuditEventType,
     ip_address: str | None,
 ) -> None:
-    # Lock order: organizations, memberships, org_roles, org_role_assignments.
+    # Lock order: organizations, memberships, org_group_members,
+    # org_role_assignments.
     if await crud.lock_organization(db, org_id) is None:  # pragma: no cover
         raise OrganizationNotFoundError
     membership = await crud.get_active_membership(db, org_id, user_id, lock=True)
@@ -166,8 +174,21 @@ async def _end_membership(  # noqa: PLR0913 - the request's facts
     membership.valid = end_now(membership.valid, now)
     membership.ended_at = now
     membership.ended_by = actor_id
+    for row in await crud.lock_open_group_memberships(db, org_id, user_id=user_id):
+        end_group_membership(row, actor_id=actor_id, reason=MEMBERSHIP_ENDED, now=now)
+        await audit(
+            db,
+            AuditEventType.GROUP_MEMBER_REMOVED,
+            actor_id=actor_id,
+            org_id=org_id,
+            target_user_id=user_id,
+            details={"group_id": str(row.group_id), "group_member_id": str(row.id)},
+            ip_address=ip_address,
+        )
     await db.flush()
-    for assignment in await crud.lock_open_assignments_of_user(db, org_id, user_id):
+    for assignment in await crud.lock_open_assignments_of(
+        db, org_id, PrincipalType.USER, user_id
+    ):
         await revoke_assignment(
             db,
             assignment,

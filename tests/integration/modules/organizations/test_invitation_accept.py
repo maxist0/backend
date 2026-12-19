@@ -50,7 +50,11 @@ from tests.integration.modules.organizations.conftest import (
 
 ACCEPT = f"{INVITATIONS}/accept"
 OTTO = "otto@example.com"
-MEMBER_PERMISSIONS = ["organizations:member.read", "organizations:role.read"]
+MEMBER_PERMISSIONS = [
+    "organizations:group.read",
+    "organizations:member.read",
+    "organizations:role.read",
+]
 
 
 def _accept(
@@ -165,6 +169,7 @@ class TestAccept:
         assert r.status_code == 200, r.text
         assert r.json() == {
             "roles": [duo.org.roles["member"]],
+            "groups": [],
             "permissions": MEMBER_PERMISSIONS,
         }
         assert client.get(duo.org.url, headers=otto.headers).status_code == 200

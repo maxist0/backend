@@ -85,14 +85,14 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 - Avoid lazy loads in async code (they raise): use `selectinload` or `joinedload` in the query, or `await db.refresh(obj, [...])`.
 - Return ORM objects from crud and service functions and convert them to response models in the service or router; never return an ORM object from a route.
 - Bound every list: a list route uses `Pagination` and `paginate` from `app.core` (keyset pages on a UUID key, `limit` at most 100), with an index on the filter columns and the key ([module-features.md](module-features.md#listing-with-pagination)).
-- Lock rows in the documented order: `idempotency_keys` → `invitations` → `email_tokens` → `users` → `sessions` → `password_credentials` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
+- Lock rows in the documented order: `idempotency_keys` → `invitations` → `email_tokens` → `users` → `sessions` → `password_credentials` → ... → `organizations` → `memberships` → `org_roles` → `org_role_permissions` → `org_role_changes` → `org_groups` → `org_group_members` → `org_role_assignments` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
 - Database error text can contain user data. Code that reacts to a database error uses `constraint_name(exc)` or the SQLSTATE from `app.core`, and logs with `log_unexpected_error`.
 
 ## Row-level security
 
 Row-level security (RLS) isolates the tables that hold one organization's data. It is a second line behind the `org_id` filter of every query: a query that forgets the filter still returns only the bound organization's rows. Explanation of the model: [organizations.md](organizations.md#row-level-security).
 
-**Convention.** A table inside one organization has an `org_id` column (a foreign key to `organizations.id`, indexed) and the policy below. The tables `organizations`, `memberships` and `invitations` have no policy: they are the index for lookups across organizations, and every query on them filters explicitly. Today `org_roles` and `org_role_assignments` are isolated; a module adds its own tables the same way.
+**Convention.** A table inside one organization has an `org_id` column (a foreign key to `organizations.id`, indexed) and the policy below. The tables `organizations`, `memberships` and `invitations` have no policy: they are the index for lookups across organizations, and every query on them filters explicitly. Today `org_roles`, `org_role_permissions`, `org_role_changes`, `org_role_assignments`, `org_groups` and `org_group_members` are isolated; a module adds its own tables the same way.
 
 **Binding.** `bind_org(db, org_id)` from `app.core` sets the transaction-local setting `app.org_id` (`ORG_SETTING`) with `set_config(..., true)` and remembers the id on the session. `OrgBoundSession`, the session class of `create_session_factory()`, sets it again at the start of every later transaction of that session, so a service that commits twice stays bound. Transaction-local settings also work behind PgBouncer in transaction mode. A route gets the binding from `OrgMember`; a task calls `bind_org` itself. A session that is not bound sees no row of an isolated table and cannot insert one.
 
@@ -112,6 +112,7 @@ op.execute(
 - `NULLIF` is needed because of `''`. `current_setting('app.org_id', true)` returns NULL before the setting was ever used on the connection, but `''` after a transaction-local setting has ended. The cast `''::uuid` raises an error; `NULLIF` turns `''` into NULL, and `org_id = NULL` matches no row.
 - The roles of the application are not table owners and not `BYPASSRLS` (`db bootstrap` sets `NOBYPASSRLS` on all three, `db check` verifies it), so the policy applies to them without `FORCE ROW LEVEL SECURITY`. The owner `app_owner` bypasses it: migrations and the test cleanup see every row. Never connect the application as the owner.
 - The `DELETE` and `TRUNCATE` revokes for history tables are separate statements of the same revision.
+- A query that must read across organizations on purpose (a report over every organization) does not bypass the policy for the application role. It goes through a `SECURITY DEFINER` function owned by `app_owner`, created in a revision, with a fixed `search_path` (`pg_catalog, pg_temp`), qualified table names, `EXECUTE` revoked from `PUBLIC` and granted to `app_rw` only, and a result that holds no organization's data. Revision `003b23b151c8` (`org_role_permission_names()`) is the template.
 
 ## Schema: users and auth
 
@@ -373,7 +374,7 @@ Rows are never deleted: the revision revokes `DELETE` and `TRUNCATE` on the tabl
 
 ## Schema: organizations (module `organizations`)
 
-The tables of the module `organizations` ([organizations.md](organizations.md#tables), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The models are in `src/app/modules/organizations/models.py`; the revisions are `5643424e95fc` (the first four tables) and `8f79f00593bc` (`invitations`). Primary keys are UUIDv7. Enum columns are checked VARCHARs ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
+The tables of the module `organizations` ([organizations.md](organizations.md#tables), [ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The models are in `src/app/modules/organizations/models.py`; the revisions are `5643424e95fc` (the first four tables), `8f79f00593bc` (`invitations`), `003b23b151c8` (custom roles: `org_role_permissions`, `org_role_changes`, the unique role names, `org_role_permission_names()`) and `a279fa6b3df4` (groups: `org_groups`, `org_group_members`, the principal type `group`). Primary keys are UUIDv7. Enum columns are checked VARCHARs ([ADR 0012](adr/0012-schema-conventions-uuidv7-value-enums-usernames.md)).
 
 `organizations` (no RLS): `name` (varchar(100), CHECK `ck_organizations_name_not_blank`), `created_by` (uuid, foreign key to `users` `ON DELETE RESTRICT`, index `ix_organizations_created_by`), `created_at`, `updated_at`.
 
@@ -396,9 +397,34 @@ Indexes: `ix_memberships_user_id_id` on (`user_id`, `id`), `ix_memberships_org_i
 | `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE`; index `ix_org_roles_org_id` |
 | `builtin_key` | varchar(16) | yes | CHECK `ck_org_roles_orgrole`: `owner`, `admin`, `member`, `guest`; empty for custom roles. Partial unique index `uq_org_roles_org_id_builtin_key` on (`org_id`, `builtin_key`) where it is set |
 | `name`, `description` | varchar(100), varchar(500) | no, yes | |
-| `max_holders` | integer | yes | CHECK `ck_org_roles_max_holders_positive`; empty is unlimited; for custom roles (slice 3) |
-| `deleted_at` | timestamptz | yes | soft delete |
+| `max_holders` | integer | yes | CHECK `ck_org_roles_max_holders_positive`; empty is unlimited; custom roles only |
+| `deleted_at` | timestamptz | yes | soft delete of a custom role |
 | `created_at` | timestamptz | no | server default `now()` |
+
+A partial unique index `uq_org_roles_org_id_lower_name` on (`org_id`, `lower(name)`) where `deleted_at IS NULL` makes names unique per organization regardless of case; the default rows count, so a custom role cannot be named `admin`.
+
+`org_role_permissions` (RLS policy `org_role_permissions_org_isolation`; `app_rw` deletes rows when a custom role is edited):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE`; index `ix_org_role_permissions_org_id` |
+| `role_id` | uuid | no | foreign key to `org_roles` `ON DELETE CASCADE`; unique index `uq_org_role_permissions_role_id_permission` on (`role_id`, `permission`) |
+| `permission` | varchar(128) | no | a ticked organization permission; implications are not stored. Index `ix_org_role_permissions_permission` (the stored-name report and the rename helper) |
+| `created_at` | timestamptz | no | server default `now()` |
+
+`org_role_changes` (RLS policy `org_role_changes_org_isolation`; history, no `UPDATE`, `DELETE` or `TRUNCATE` for `app_rw`):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE`; index `ix_org_role_changes_org_id` |
+| `role_id` | uuid | no | foreign key to `org_roles` `ON DELETE CASCADE`; index `ix_org_role_changes_role_id_id` on (`role_id`, `id`) |
+| `action` | varchar(16) | no | CHECK `ck_org_role_changes_rolechangeaction`: `created`, `updated`, `deleted` |
+| `changed_by` | uuid | no | the member who changed it; no foreign key, like `granted_by` |
+| `diff` | jsonb | no | `{field: [old, new]}` for `name`, `description`, `max_holders` (and `deleted_at`), and the sorted lists `permissions_added`, `permissions_removed` |
+| `reason` | varchar(500) | yes | free text; never copied into audit details |
+| `created_at` | timestamptz | no | server default `now()` |
+
+`org_role_permission_names()` returns the distinct `permission` values across every organization, for the startup report ([organizations.md](organizations.md#stored-names-the-registry-no-longer-knows)): `SECURITY DEFINER`, owned by `app_owner`, `search_path = pg_catalog, pg_temp`, `EXECUTE` for `app_rw` only.
 
 `org_role_assignments` (RLS policy `org_role_assignments_org_isolation`; history, no `DELETE`/`TRUNCATE` for `app_rw`):
 
@@ -406,14 +432,28 @@ Indexes: `ix_memberships_user_id_id` on (`user_id`, `id`), `ix_memberships_org_i
 |---|---|---|---|
 | `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE` |
 | `role_id` | uuid | no | foreign key to `org_roles` `ON DELETE CASCADE`; index `ix_org_role_assignments_role_id` |
-| `principal_type` | varchar(16) | no | CHECK `ck_org_role_assignments_principaltype`: `user` (`group` follows with slice 4) |
-| `principal_id` | uuid | no | a user id for `user`; no foreign key, because the type decides the table. Index `ix_org_role_assignments_principal` on (`org_id`, `principal_type`, `principal_id`) |
+| `principal_type` | varchar(16) | no | CHECK `ck_org_role_assignments_principaltype`: `user`, `group` |
+| `principal_id` | uuid | no | a user id for `user`, a group id for `group`; no foreign key, because the type decides the table. Index `ix_org_role_assignments_principal` on (`org_id`, `principal_type`, `principal_id`) |
 | `valid` | tstzrange | no | `[start, end)`; CHECK `ck_org_role_assignments_valid_has_start` |
 | `granted_by`, `grant_reason` | uuid, varchar(500) | yes | |
 | `revoked_at`, `revoked_by`, `revoke_reason` | timestamptz, uuid, varchar(500) | yes | filled when revoked |
 | `created_at` | timestamptz | no | server default `now()` |
 
-The columns that hold a user id are personal data for as long as the account exists. The downgrade drops the four tables with every organization, membership and role.
+`org_groups` (RLS policy `org_groups_org_isolation`; soft deleted, no `DELETE`/`TRUNCATE` for `app_rw`): `org_id` (uuid, foreign key to `organizations` `ON DELETE CASCADE`, index `ix_org_groups_org_id_id` on (`org_id`, `id`)), `name` (varchar(100)), `description` (varchar(500), nullable), `deleted_at` (timestamptz, nullable), `created_at`, `updated_at`. A partial unique index `uq_org_groups_org_id_lower_name` on (`org_id`, `lower(name)`) where `deleted_at IS NULL`.
+
+`org_group_members` (RLS policy `org_group_members_org_isolation`; history, no `DELETE`/`TRUNCATE` for `app_rw`):
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `org_id` | uuid | no | foreign key to `organizations` `ON DELETE CASCADE`; index `ix_org_group_members_org_id_user_id` on (`org_id`, `user_id`) for the resolution |
+| `group_id` | uuid | no | foreign key to `org_groups` `ON DELETE CASCADE`; index `ix_org_group_members_group_id_id` on (`group_id`, `id`) |
+| `user_id` | uuid | no | foreign key to `users` `ON DELETE RESTRICT`; index `ix_org_group_members_user_id` |
+| `valid` | tstzrange | no | `[start, end)`; CHECK `ck_org_group_members_valid_has_start` |
+| `added_by` | uuid | yes | |
+| `removed_at`, `removed_by`, `remove_reason` | timestamptz, uuid, varchar(500) | yes | filled when removed; `remove_reason` is `membership_ended` or `group_deleted` when the system removed it |
+| `created_at` | timestamptz | no | server default `now()` |
+
+The columns that hold a user id are personal data for as long as the account exists. The downgrade of `5643424e95fc` drops the first four tables with every organization, membership and role; the downgrade of `a279fa6b3df4` drops the group tables and deletes the role assignments to groups; the downgrade of `003b23b151c8` drops the ticked permissions and the role history.
 
 `invitations` (no RLS; `app_rw` keeps `DELETE`, the cleanup removes rows 30 days after they stopped being usable, [organizations.md](organizations.md#cleanup)):
 
@@ -450,6 +490,8 @@ A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`)
 | `5643424e95fc` | add `organizations`, `memberships`, `org_roles` and `org_role_assignments`, the row-level security policies of the last two and the revoke of `DELETE` and `TRUNCATE` on `memberships` and `org_role_assignments` from `app_rw` ([Row-level security](#row-level-security)); the foreign keys to `users` lock it briefly, so `lock_timeout` 5 s; the downgrade drops the tables with every organization, membership and role |
 | `8f79f00593bc` | add `invitations` with its indexes and the partial unique index of the open invitation (a new table, no policy, `DELETE` stays granted); the foreign keys to `users`, `organizations` and `org_roles` lock them briefly, so `lock_timeout` 5 s; the downgrade drops the table with its rows |
 | `385cfe40d0f8` | add the partial index `ix_sessions_user_id_family_id_active` on `sessions (user_id, family_id) WHERE is_revoked = false`, built `CONCURRENTLY` in an `autocommit_block()` (SHARE UPDATE EXCLUSIVE, writes go on; the connection's `lock_timeout` of 5 s bounds the waits, and a failed build's invalid index is dropped first on the next run); the downgrade drops it the same way |
+| `003b23b151c8` | add `org_role_permissions` and `org_role_changes` with their row-level security policies, revoke `UPDATE`, `DELETE` and `TRUNCATE` on `org_role_changes` from `app_rw`, add `uq_org_roles_org_id_lower_name` (SHARE lock on the small `org_roles`, `lock_timeout` 5 s) and the `SECURITY DEFINER` function `org_role_permission_names()` (`EXECUTE` for `app_rw` only); the downgrade drops the function, the index and both tables with their rows |
+| `a279fa6b3df4` | add `org_groups` and `org_group_members` with their policies and the revoke of `DELETE` and `TRUNCATE` from `app_rw`; the principal type `group` on `org_role_assignments` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade drops the group tables, deletes the role assignments to groups and restores the old CHECK |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 
