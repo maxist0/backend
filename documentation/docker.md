@@ -27,18 +27,18 @@ Never use this file or its credentials outside a developer machine.
 docker build -t api:latest .
 ```
 
-The `Dockerfile` builds in two stages on `python:3.14-slim`:
+The `Dockerfile` uses digest-pinned `python:3.14-slim` and `ghcr.io/astral-sh/uv:0.13.8` images:
 
-1. The builder installs uv, runs `uv sync --frozen --no-dev --no-install-project` (the dependency layer is cached), copies `src/` and runs `uv sync --frozen --no-dev --no-editable`, so the package and its metadata (`APP_VERSION`) are in the virtualenv.
-2. The runtime copies the virtualenv, creates the non-root user `appuser`, copies the rest of the build context and runs as that user. `.dockerignore` excludes `.env*`, `.git`, `documentation/`, `deployment/`, `scripts/`, caches and build output; `tests/` is not excluded, so it is in the image.
+1. The builder copies `uv` from its pinned image, compiles bytecode and uses BuildKit cache mounts while running `uv sync --frozen --no-dev --no-install-project`, then copies `src/` and runs `uv sync --frozen --no-dev --no-editable`. The package and its metadata (`APP_VERSION`) are installed in the virtualenv.
+2. The runtime uses the same pinned Python base, copies the virtualenv and application code as root-owned files, and runs as the non-root `appuser` (UID/GID 10001). Python bytecode writes are disabled at runtime. `.dockerignore` excludes `.env*`, `.git`, `documentation/`, `deployment/`, `scripts/`, caches and build output; `tests/` is not excluded, so it is in the image.
 
 The entry point is `python run.py`, so the container needs `ENVIRONMENT` in its environment. The port is 8000. The `HEALTHCHECK` calls `GET /health` every 30 seconds.
 
-Checked on 2026-11-22 with a throwaway tag (removed afterwards): the image builds, `docker run --rm <image> --help` prints the launcher's help, the user is `appuser` (uid 999) and the installed package version is `1.0.0`.
+Checked on 2026-12-20 with a throwaway tag (removed afterwards): the image builds for `linux/amd64`; `docker run --rm -e ENVIRONMENT=unittest <image> --help` prints the launcher's help; the image runs as UID/GID 10001.
 
 A container gets its settings as environment variables. Outside `dev` and `unittest` the [startup guard](environment.md#startup-guard) needs a real `JWT_SECRET_KEY` and an `https` `FRONTEND_URL`. A full `docker run` against a database is untested here.
 
-The image is not hardened yet: the base image is not pinned by digest, uv is installed with pip, and there are no build cache mounts or read-only root file system ([Roadmap I3](roadmap.md#i3-application-stack)).
+The image build is hardened, but the deployment is not production-ready yet: the Swarm service still needs a read-only root file system with the required `tmpfs` mounts, dropped capabilities, `no-new-privileges`, resource limits and a rollback-safe update policy ([Roadmap I3](roadmap.md#i3-application-stack)).
 
 ## Swarm
 

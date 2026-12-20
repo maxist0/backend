@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-19):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moved to M1.2 slice 3 (built 2026-12-19), step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 (`organizations`) is done on 2026-12-19 in four slices: organizations, memberships, default roles, role assignments, row-level security; invitations; custom roles with holder limits, the edit preview, the transfer and the stored-name report; groups with the explain endpoint. ADR 0023 is accepted. From M1.3 the session list and ending one session are built (2026-12-13), and the step-up for `sensitive` platform permissions (2026-12-19). From M2.6 the admin session is built on 2026-12-19 ([ADR 0021](adr/0021-admin-session-audience-and-step-up.md)): its own audience, cookie and 8-hour end, the admin sign-in with a required second factor, and `admin_access` checks the admin token instead of answering 404. Nothing else in M1 to M3 or in track I is built yet.
+**Status (2026-12-20):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moved to M1.2 slice 3 (built 2026-12-19), step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 (`organizations`) is done on 2026-12-19 in four slices: organizations, memberships, default roles, role assignments, row-level security; invitations; custom roles with holder limits, the edit preview, the transfer and the stored-name report; groups with the explain endpoint. ADR 0023 is accepted. From M1.3 the session list and ending one session are built (2026-12-13), and the step-up for `sensitive` platform permissions (2026-12-19). From M2.6 the admin session is built on 2026-12-19 ([ADR 0021](adr/0021-admin-session-audience-and-step-up.md)): its own audience, cookie and 8-hour end, the admin sign-in with a required second factor, and `admin_access` checks the admin token instead of answering 404. I3 now has a locally verified backend Dockerfile with pinned bases, BuildKit dependency caches and a non-root runtime; the Swarm stack and production deployment are not implemented.
 
 ## Contents
 
@@ -142,7 +142,7 @@ Internet ──────────────► Traefik entrypoint "webse
 
 ### 1.6 Deployment on one server
 
-One server, Docker Swarm with one node, Traefik v3 (owner decision 2026-12-10). Replicas protect against a crashed process and allow rolling updates without downtime. They do not protect against the loss of the server; that case is covered by backups and a documented restore (I6). High availability across servers is item I8.
+Each long-lived environment has one dedicated server and its own one-node Docker Swarm, initially in the same VPC: one server for production and one for staging (plan agreed 2026-12-20). Each uses Traefik v3 (owner decision 2026-12-10). Replicas protect against a crashed process and allow rolling updates without downtime. They do not protect against the loss of that environment's server; that case is covered by backups and a documented restore (I6). High availability across servers within an environment is item I8.
 
 | Service | Replicas | Notes |
 |---|---|---|
@@ -159,12 +159,25 @@ One server, Docker Swarm with one node, Traefik v3 (owner decision 2026-12-10). 
 | Valkey "cache" | 1 | `allkeys-lru`, no persistence: `@cached` values only |
 | Garage | 1 | object storage |
 | ClamAV (clamd) | 1 | 3–4 GiB RAM |
-| monitoring | 1 each | Prometheus, Alertmanager, Grafana, Loki, Tempo, Alloy, exporters, GlitchTip, ntfy |
+| node agents and exporters | 1 each | scrape and collect this server's signals; monitoring backends run on a separate shared server (1.7) |
 | docker socket proxy | 1 | read-only, reachable only by Traefik and the admin topology reader |
 
-The server needs about 16 GiB of RAM or more: ClamAV alone takes 3 to 4 GiB, and the monitoring stack, PostgreSQL and three API replicas follow. A measured budget is part of I3.
+The production server needs about 16 GiB of RAM or more: ClamAV alone takes 3 to 4 GiB, followed by PostgreSQL and three API replicas. A measured budget is part of I3. Staging uses a smaller measured allocation. The monitoring server has its own capacity budget.
 
 The split into two Valkey instances settles the README Phase 6 item "a separate Redis for the rate-limit counters": eviction can no longer reset the counters, and a full cache cannot block the broker.
+
+### 1.7 Environment topology and delivery
+
+| Environment | Placement | Data and access |
+|---|---|---|
+| `prod` | Dedicated, larger server and one-node Swarm in the VPC | Own database, state and cache services, volumes, secrets and deployment networks; no staging access |
+| `stage` | Separate, smaller server and one-node Swarm in the same VPC | Own services, volumes and secrets; no production data or credentials; restricted to authorized testers by default; backend digest promoted to production, frontend built separately from the same source commit |
+| `test` | Short-lived CI resources | No permanent stack or full monitoring deployment; use isolated test data and services |
+| monitoring | Separate server in the VPC | One shared observability stack for production and staging, with environment-separated access, dashboards, retention and alert labels; scrape endpoints are private and restricted to this server |
+
+The unmanaged VPC provides connectivity, not the environment isolation boundary: there are no provider-managed security groups. Host firewalls and separate deployment networks deny stage-to-prod traffic. Production and staging never share a database, broker/cache, object store, secrets or persistent volumes. Staging uses smaller resource allocations and retention, while production capacity is based on measured load and SLOs.
+
+Build the backend image once and promote that immutable digest from staging to production; do not rebuild it per environment. The frontend is built separately for staging and production from the same source commit because it embeds `VITE_SITE_URL` and `VITE_ADMIN_HOST`, and the site URL affects prerendered output. Both workflows publish images only after CI succeeds and record immutable digests; deployments must use those digests, not tags. The existing GitHub Actions CI for the backend and frontend remains in place; this plan does not introduce another CI platform. External uptime monitoring remains outside this VPC (I5).
 
 ## 2. Decisions of 2026-12-10
 
@@ -594,14 +607,15 @@ Built in slices, each reviewed before the next (owner decision of 2026-12-12, [A
 
 ## 8. Track I: Infrastructure on one server
 
-The deployment files move from the git-ignored `deployment/` folder into their own infrastructure repository. Until then, this section is their plan.
+The deployment files move from the git-ignored `deployment/` folder into the `infra` repository. Until then, this section is their plan.
 
 ### I1 Infrastructure repository and provisioning
 
-- [ ] Repository with Ansible playbooks (host setup, idempotent) and a `justfile` for daily operations: deploy, rollback, scale, logs, backup, restore test, secret rotation.
-- [ ] Host hardening: SSH keys only, no root login, automatic security updates, a firewall that opens only 80, 443 (TCP and UDP) and the WireGuard port, time sync, log rotation.
+- [ ] `infra` repository with Ansible playbooks (host setup, idempotent), separate non-secret inventory/configuration for production and staging, and a `justfile` for daily operations: deploy, rollback, scale, logs, backup, restore test, secret rotation.
+- [ ] Provision one dedicated server per long-lived environment in the same unmanaged VPC; reach hosts directly over SSH and enforce stage-to-prod isolation with host firewalls and deployment networks (there are no provider-managed security groups).
+- [ ] Host hardening: SSH keys only, no root login, automatic security updates, a firewall that opens only 80 and 443 (TCP and UDP) and the WireGuard port publicly, plus narrowly allow-listed private VPC paths for management and monitoring; time sync and log rotation.
 - [ ] Docker daemon: no socket mounts into application containers; a read-only socket proxy for Traefik and the topology reader.
-- *A fresh server reaches a running stack with one playbook run and the secrets.*
+- *A fresh production or staging server reaches its own running stack with one playbook run and that environment's secrets.*
 
 ### I2 Edge: Traefik v3
 
@@ -617,8 +631,10 @@ The deployment files move from the git-ignored `deployment/` folder into their o
 ### I3 Application stack
 
 - [ ] Images pinned by digest; read-only root file system with `tmpfs`; `cap_drop: ALL`; `no-new-privileges`; non-root users; resource limits; health checks; `update_config` with `start-first` and rollback; `stop_grace_period`.
-- [ ] Dockerfile: `COPY --from=ghcr.io/astral-sh/uv:<pinned>`, cache mounts, `UV_COMPILE_BYTECODE=1`, digest-pinned `python:3.14-slim`, exec-form start; decide `psycopg[c]` versus `psycopg[binary]`.
+- [x] Dockerfile: copy pinned `uv` 0.13.8; BuildKit cache mounts; `UV_COMPILE_BYTECODE=1`; digest-pinned Python 3.14 slim; non-root runtime; exec-form entrypoint and healthcheck. Verified local `linux/amd64` build 2026-12-20.
+- [ ] Decide `psycopg[c]` versus `psycopg[binary]`; finish runtime hardening in the Swarm stack.
 - [ ] Networks: `edge` (Traefik and the public services), `backend` (API, worker, data services; `internal` where no outbound traffic is needed), `monitoring`. Outbound traffic only for SMTP, IMAP, the AI providers and the backup target.
+- [ ] Keep production and staging as independent deployments with separate secrets, volumes, databases, state/cache services and networks; size staging below production. Promote the same tested backend digest between them; build frontend images separately from the same commit for environment-specific settings. Test remains short-lived CI infrastructure.
 - [ ] PostgreSQL 18 with pgvector, pgBouncer, the two Redis-compatible instances with their own configuration, Garage, ClamAV.
 - [ ] pgBouncer in transaction mode: `max_prepared_statements` set (psycopg uses protocol-level prepared statements, which pgBouncer supports; SQL `PREPARE`, plain `SET`, session advisory locks and `LISTEN` do not work through it). Row-level security uses `SET LOCAL` inside the transaction, which works.
 - [ ] Valkey (BSD-3, 9.2 as of 2026-12-10) for both instances instead of Redis (8.x is RSALv2, SSPLv1 or AGPLv3). Valkey states compatibility with Redis OSS 7.2 clients; the full test suite runs against Valkey before the switch, because redis-py 8, taskiq-redis and cashews are not confirmed on it.
@@ -636,7 +652,8 @@ The deployment files move from the git-ignored `deployment/` folder into their o
 
 ### I5 Observability
 
-- [ ] Pinned monitoring images; Prometheus scrapes by Swarm service DNS; the `api` job's `metrics_path` becomes `/metrics`; Grafana with `allow_embedding = true` and `[auth.proxy]` (`header_name = X-WEBAUTH-USER`, `whitelist` set to Traefik's address) and its admin password from a secret; cAdvisor without `privileged` where possible.
+- [ ] Run Prometheus, Alertmanager, Grafana, Loki and Tempo on a separate monitoring server in the VPC. Run Alloy and service/node exporters on the monitored hosts; send or scrape telemetry over private, firewall-restricted paths. Separate dashboards, alert labels, retention and access by environment. Test relies on CI results and does not require a permanent full monitoring stack.
+- [ ] Pin monitoring images; Prometheus scrapes environment-specific private targets, with metrics endpoints reachable only from the monitoring server; the `api` job's `metrics_path` is `/metrics`. Configure Grafana with `allow_embedding = true` and `[auth.proxy]` (`header_name = X-WEBAUTH-USER`, `whitelist` set to Traefik's address) and its admin password from a secret; run cAdvisor without `privileged` where possible.
 - [ ] Exporters: node, cAdvisor, PostgreSQL, Redis (both instances), Traefik, blackbox.
 - [ ] Alertmanager to ntfy (through a bridge such as `ntfy-alertmanager`; ntfy has no native Alertmanager receiver) and email. Rules: error rate, p95 latency, database pool, brute force, disk, certificate expiry, backup age, dead letters, outbox lag, `rate_limit_fail_open_total`, Redis memory.
 - [ ] Tracing: FastAPI's OpenTelemetry plus SQLAlchemy, psycopg, Redis and httpx instrumentation, OTLP to Alloy and Tempo, `trace_id` in log records.
