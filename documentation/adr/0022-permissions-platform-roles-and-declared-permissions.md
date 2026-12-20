@@ -6,7 +6,7 @@ decision-makers: project owner
 
 # Permissions in PostgreSQL: fixed role sets, permissions declared by modules, platform roles
 
-Settles open decision D3 in detail and amends [ADR 0020](0020-module-contract-v2.md) (`Permission` gains fields). The organization side follows in [ADR 0023](0023-organizations-roles-groups-and-resource-access.md). Roadmap items M1.1 and, for impersonation, M1.3. Accepted on 2026-12-12 with the build of M1.1. Where the build differs from the text below, [Amendments 2026-12-12](#amendments-2026-12-12) wins.
+Settles open decision D3 in detail and amends [ADR 0020](0020-module-contract-v2.md) (`Permission` gains fields). The organization side follows in [ADR 0023](0023-organizations-roles-groups-and-resource-access.md). Roadmap items M1.1 and, for impersonation, M1.3. Accepted on 2026-12-12 with the build of M1.1. Where the build differs from the text below, [Amendments 2026-12-12](#amendments-2026-12-12) and [Amendment 2026-12-20](#amendment-2026-12-20-superadmin-only-through-the-cli) win.
 
 ## Context and Problem Statement
 
@@ -80,7 +80,7 @@ Table `platform_role_assignments`: id, user, role, `valid` (`tstzrange`), grante
 * `valid` starts now by default or at a future time; its end is optional. An assignment is active while `valid @> now()` and it is not revoked; the check evaluates this on every resolution, so a start or an end takes effect to the second without a job.
 * Rows are never deleted. Revoking sets the revoke columns and ends the range. The table is the history; changes also write audit events (`permissions.platform_role_granted`, `permissions.platform_role_revoked`). Account deletion (M1.4) keeps the rows, which then point to the anonymised account.
 * An assignment requires an active second factor on the account; a holder cannot switch the second factor off. Platform permissions are honoured only in an admin session whose token's `amr` shows a second factor. This needs TOTP before any platform role is assigned, so TOTP moves to roadmap item M1.0.
-* The CLI (`superadmin set`, M1.5) and a superadmin with step-up assign platform roles.
+* The CLI (`superadmin set`, M1.5) and a superadmin with step-up assign platform roles. Since [Amendment 2026-12-20](#amendment-2026-12-20-superadmin-only-through-the-cli), `superadmin` itself only through the CLI.
 
 ### Separation of platform and organizations
 
@@ -175,3 +175,12 @@ Decisions of the owner while building M1.1. They amend the sections above; where
 
 * The audit events are `core.platform_role_granted` and `core.platform_role_revoked`, not `permissions.*`, because the core writes them.
 * The CLI (`superadmin set`, pulled forward from M1.5) also has `superadmin unset`.
+
+## Amendment 2026-12-20: superadmin only through the CLI
+
+Owner decision: the `superadmin` role is granted and revoked only with `python -m app.cli superadmin set|unset <email>`, never through the admin API. The CLI is the permanent path for this role, not a stopgap until the admin pages.
+
+* Why: an account that reaches a superadmin's admin session (a stolen session, a hijacked browser) cannot use it to make itself or an accomplice superadmin, nor to lock out the other superadmins by revoking their role. Changing the role needs shell access to the deployment, which is a separate and audited barrier.
+* `POST /admin/permissions/assignments` accepts only `admin` and `support`; `superadmin` is a 422 `validation_error` at `role`, before any lookup.
+* `POST /admin/permissions/assignments/{assignment_id}/revoke` answers 403 `superadmin_cli_only` for a `superadmin` assignment and changes nothing. The check reads the assignment's role before the lock (a row's role never changes), so it comes after the 404 of an unknown id and before `own_platform_role` and the 404 of a closed row. The caller holds `permissions:platform_role.assign`, which implies reading every assignment, so the order reveals nothing new.
+* The listing, the role resolution and the check are unchanged: superadmin assignments are still listed with their history.

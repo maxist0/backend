@@ -7,7 +7,7 @@ to whom. See documentation/permissions.md#platform-roles.
 
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,10 +37,12 @@ from app.modules.permissions.errors import (
     AssignmentNotFoundError,
     OwnPlatformRoleError,
     PlatformRoleNotEligibleError,
+    SuperadminCliOnlyError,
     UserNotFoundError,
 )
 from app.modules.permissions.schemas import (
     AssignmentStatus,
+    AssignmentUser,
     CatalogueModule,
     CataloguePermission,
     CatalogueResource,
@@ -172,7 +174,10 @@ async def list_assignments(
         db, page, user_id=user_id, role=role, include_closed=include_closed
     )
     now = await database_now(db)
-    return Page(items=[_response(row, now) for row in rows], next_cursor=next_cursor)
+    users = await _users_of(db, rows)
+    return Page(
+        items=[_response(row, now, users) for row in rows], next_cursor=next_cursor
+    )
 
 
 async def grant(
@@ -206,14 +211,16 @@ async def grant(
     assignment = await grant_platform_role(
         db,
         user_id=user.id,
-        role=body.role,
+        role=PlatformRole(body.role),
         actor=Actor(ActorType.ADMIN, actor_id),
         starts_at=body.starts_at,
         ends_at=body.ends_at,
         reason=body.reason,
         ip_address=ip_address,
     )
-    response = _response(assignment, await database_now(db))
+    response = _response(
+        assignment, await database_now(db), await _users_of(db, [assignment])
+    )
     await db.commit()
     _log_granted(assignment)
     return response
@@ -337,11 +344,19 @@ async def revoke(
 
     Raises:
         AssignmentNotFoundError: Unknown, already revoked or ended.
+        SuperadminCliOnlyError: A `superadmin` assignment; only the CLI
+            revokes it.
         OwnPlatformRoleError: The assignment is the admin's own.
     """
-    user_id = await crud.get_assignment_user(db, assignment_id)
-    if user_id is None:
+    found_row = await crud.get_assignment_user_and_role(db, assignment_id)
+    if found_row is None:
         raise AssignmentNotFoundError
+    user_id, role = found_row
+    # The role of a row never changes, so this needs no lock. The caller may
+    # read every assignment, so the 403 before the 404 of a closed row tells
+    # nothing new.
+    if role is PlatformRole.SUPERADMIN:
+        raise SuperadminCliOnlyError
     if user_id == actor_id:
         raise OwnPlatformRoleError
     # Lock order: users before platform_role_assignments.
@@ -357,7 +372,9 @@ async def revoke(
         reason=reason,
         ip_address=ip_address,
     )
-    response = _response(assignment, await database_now(db))
+    response = _response(
+        assignment, await database_now(db), await _users_of(db, [assignment])
+    )
     await db.commit()
     logger.info(
         "permissions.platform_role_revoked",
@@ -367,8 +384,31 @@ async def revoke(
     return response
 
 
+async def _users_of(
+    db: AsyncSession, rows: Sequence[PlatformRoleAssignment]
+) -> dict[uuid.UUID, User]:
+    """The accounts the rows name (holder, granter, revoker), in one query."""
+    ids = {row.user_id for row in rows}
+    ids |= {row.granted_by for row in rows if row.granted_by is not None}
+    ids |= {row.revoked_by for row in rows if row.revoked_by is not None}
+    return await crud.get_users(db, ids)
+
+
+def _summary(user: User) -> AssignmentUser:
+    return AssignmentUser(
+        id=user.id, username=user.username, display_name=user.display_name
+    )
+
+
+def _optional_summary(
+    users: Mapping[uuid.UUID, User], user_id: uuid.UUID | None
+) -> AssignmentUser | None:
+    user = users.get(user_id) if user_id is not None else None
+    return _summary(user) if user is not None else None
+
+
 def _response(
-    row: PlatformRoleAssignment, now: datetime
+    row: PlatformRoleAssignment, now: datetime, users: Mapping[uuid.UUID, User]
 ) -> PlatformRoleAssignmentResponse:
     end = row.valid.upper
     # CHECK `valid_has_start` keeps the start; the fallback only narrows the type.
@@ -394,4 +434,9 @@ def _response(
         revoked_at=row.revoked_at,
         revoked_by=row.revoked_by,
         revoke_reason=row.revoke_reason,
+        # The holder's account exists: accounts that could hold a role are
+        # anonymised, never deleted (`PlatformRoleAssignment.user_id`).
+        user=_summary(users[row.user_id]),
+        granted_by_user=_optional_summary(users, row.granted_by),
+        revoked_by_user=_optional_summary(users, row.revoked_by),
     )

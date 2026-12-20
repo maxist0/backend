@@ -10,6 +10,13 @@ class OwnPlatformRoleError(Forbidden):
     detail = "You cannot change your own platform roles"
 
 
+class SuperadminCliOnlyError(Forbidden):
+    """`superadmin` is granted and revoked only with the command line."""
+
+    code = "superadmin_cli_only"
+    detail = "The superadmin role is changed only with the command line"
+
+
 class PlatformRoleNotEligibleError(Conflict):
     """A platform role needs an active, verified account with a second factor."""
 

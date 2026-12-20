@@ -20,13 +20,23 @@ class AssignmentStatus(StrEnum):
     REVOKED = "revoked"
 
 
+class GrantablePlatformRole(StrEnum):
+    """The platform roles the admin API grants; `superadmin` is CLI-only."""
+
+    ADMIN = PlatformRole.ADMIN.value
+    SUPPORT = PlatformRole.SUPPORT.value
+
+
 class CreatePlatformRoleAssignmentRequest(BaseModel):
     """Give a user a platform role for a time range."""
 
     model_config = ConfigDict(extra="forbid")
 
     user_id: uuid.UUID
-    role: PlatformRole
+    role: GrantablePlatformRole = Field(
+        description="`admin` or `support`. `superadmin` is granted and revoked "
+        "only with the command line (`superadmin set|unset`)."
+    )
     starts_at: AwareDatetime | None = Field(
         default=None,
         description="Start of the role; empty or in the past means now.",
@@ -54,6 +64,14 @@ class RevokePlatformRoleAssignmentRequest(BaseModel):
     )
 
 
+class AssignmentUser(BaseModel):
+    """The account an assignment names, as the admin list shows it."""
+
+    id: uuid.UUID
+    username: str
+    display_name: str | None
+
+
 class PlatformRoleAssignmentResponse(BaseModel):
     """One platform role of one user, with its history columns."""
 
@@ -71,6 +89,15 @@ class PlatformRoleAssignmentResponse(BaseModel):
     revoked_at: datetime | None
     revoked_by: uuid.UUID | None
     revoke_reason: str | None
+    user: AssignmentUser = Field(description="The account that holds the role.")
+    granted_by_user: AssignmentUser | None = Field(
+        description="Who granted it; `null`: granted from the command line, "
+        "or the account no longer exists."
+    )
+    revoked_by_user: AssignmentUser | None = Field(
+        description="Who revoked it; `null`: not revoked, revoked from the "
+        "command line, or the account no longer exists."
+    )
 
 
 class MyPlatformAccessResponse(BaseModel):

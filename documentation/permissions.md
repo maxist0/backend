@@ -24,7 +24,7 @@ A module adds permissions and never roles. The role sets are fixed in the core, 
 | Table `platform_role_assignments`, grant, revoke, the resolution, the check, the metric | core, `src/app/core/permissions/` | `users` and `auth` sit left of `permissions` in the import order, but `users` needs the check and the rule that a holder keeps the second factor |
 | `require_platform_permission(name)` | `app.modules.users`, `dependencies.py`, beside `AdminIdempotent` | it needs `AdminUser` and the admin token |
 | Admin API, catalogue, sqladmin view, rules of who may grant what | module `permissions`, `src/app/modules/permissions/` | the part that is only an API |
-| `python -m app.cli superadmin ...` | `src/app/cli/superadmin.py` | the operator's tool until the admin pages |
+| `python -m app.cli superadmin ...` | `src/app/cli/superadmin.py` | the only way to grant and revoke `superadmin` |
 
 ## Declaring permissions
 
@@ -119,13 +119,14 @@ The service of the module `permissions` (`src/app/modules/permissions/service.py
 
 | Rule | Refusal |
 |---|---|
+| The role is `admin` or `support` (the admin API; the CLI grants `superadmin`) | 422 `validation_error` at `role` |
 | The caller is not the target | 403 `own_platform_role` |
 | The account exists | 404 `user_not_found` |
 | The account is active, its email address is verified and it has a confirmed second factor | 409 `platform_role_not_eligible` |
 | The end is after the start | 400 `invalid_validity_range` |
 | No overlap with the user's open assignment of the same role | 409 `platform_role_overlap` |
 
-Revoking follows the same lock order and refuses the caller's own assignment (403 `own_platform_role`) and an assignment that is unknown, already revoked or ended (404 `platform_role_assignment_not_found`).
+Revoking follows the same lock order and refuses a `superadmin` assignment (403 `superadmin_cli_only`; only the CLI revokes it), the caller's own assignment (403 `own_platform_role`) and an assignment that is unknown, already revoked or ended (404 `platform_role_assignment_not_found`).
 
 Grant and revoke take the user's row lock (`SELECT ... FOR NO KEY UPDATE`, `lock_user`) before they touch `platform_role_assignments`, which comes last in the global lock order ([authentication.md → Serialisation](authentication.md#serialisation)). The same lock is held by the removal of a second factor, so a grant and the removal of the user's last factor cannot pass each other.
 
@@ -212,10 +213,12 @@ Mounted by `create_app()` under `<API_PREFIX>/admin/permissions`, outside the Op
 | `GET /me` | none beyond the admin session | the caller's active platform roles and every permission they hold, for the admin frontend. A user without a role gets empty lists |
 | `GET /catalogue` | `permissions:platform_role.read` | the platform catalogue, see [Declaring permissions](#declaring-permissions) |
 | `GET /assignments` | `permissions:platform_role.read` | assignments, newest first, cursor pagination. Filters `user_id`, `role`; `include_closed=true` adds revoked and ended ones, which is the history |
-| `POST /assignments` | `permissions:platform_role.assign` (sensitive: step-up) | grants a role: `user_id`, `role`, optional `starts_at`, `ends_at`, `reason` (at most 500 characters). 201. Rate limit 30 a minute per admin; `AdminIdempotent` |
-| `POST /assignments/{assignment_id}/revoke` | `permissions:platform_role.assign` (sensitive: step-up) | ends or cancels an assignment, optional `reason`. 200 with the assignment. Same rate limit; `AdminIdempotent` |
+| `POST /assignments` | `permissions:platform_role.assign` (sensitive: step-up) | grants a role: `user_id`, `role` (`admin` or `support`; `superadmin` is a 422), optional `starts_at`, `ends_at`, `reason` (at most 500 characters). 201. Rate limit 30 a minute per admin; `AdminIdempotent` |
+| `POST /assignments/{assignment_id}/revoke` | `permissions:platform_role.assign` (sensitive: step-up) | ends or cancels an assignment, optional `reason`. 200 with the assignment; 403 `superadmin_cli_only` for a `superadmin` assignment. Same rate limit; `AdminIdempotent` |
 
-A response shows `status` (`scheduled`, `active`, `ended`, `revoked`), `starts_at`, `ends_at`, `granted_by`, `grant_reason`, `created_at` and the revoke columns. The refusals are in [Rules for a grant](#rules-for-a-grant).
+A response shows `status` (`scheduled`, `active`, `ended`, `revoked`), `starts_at`, `ends_at`, `granted_by`, `grant_reason`, `created_at` and the revoke columns. It also names the accounts, so an admin page needs no lookup of its own: `user`, `granted_by_user` and `revoked_by_user` are each `{id, username, display_name}`, without the email. `granted_by_user` and `revoked_by_user` are `null` when the command line did it, when nobody revoked yet, or when no account has the id any more (the columns have no foreign key); the id columns stay. The list reads the names of a whole page in one query. The refusals are in [Rules for a grant](#rules-for-a-grant).
+
+`superadmin` is granted and revoked only with [the CLI](#the-cli), never through this API ([ADR 0022 → Amendment 2026-12-20](adr/0022-permissions-platform-roles-and-declared-permissions.md#amendment-2026-12-20-superadmin-only-through-the-cli)): an account that takes over an admin session can neither make a new superadmin nor lock the others out. The grant refuses the role in validation (422 at `role`). A revocation checks the role after the 404 of an unknown id and before `own_platform_role` and the 404 of a closed row; the caller may read every assignment, so the order reveals nothing. The listing still shows superadmin assignments.
 
 `permissions:platform_role.assign` is sensitive, so granting and revoking answer 403 `step_up_required` unless the session showed a second factor within `STEP_UP_MAX_AGE_MINUTES`. The audit events of a grant and a revocation name the admin as the actor.
 
@@ -223,7 +226,7 @@ The module `permissions` has no kill switch (`can_disable=False`): switching it 
 
 ## The CLI
 
-`superadmin` makes the first platform administrator, before any admin UI exists, and is the way back in when the last one is gone. It runs as the application role and builds the registry and `Settings` like `flag` and `setting` ([runtime-config.md → The CLI](runtime-config.md#the-cli)), so it reads `.env.local` with `--env dev`. It needs no Redis: roles are resolved from PostgreSQL on every check, so running processes see the change on their next request.
+The command `superadmin` is the only way to grant and revoke the `superadmin` role: the admin API refuses it ([The admin API](#the-admin-api)). It makes the first platform administrator and is the way back in when the last one is gone. It runs as the application role and builds the registry and `Settings` like `flag` and `setting` ([runtime-config.md → The CLI](runtime-config.md#the-cli)), so it reads `.env.local` with `--env dev`. It needs no Redis: roles are resolved from PostgreSQL on every check, so running processes see the change on their next request.
 
 ```bash
 uv run python -m app.cli --env dev superadmin set user@example.com --reason "first administrator"

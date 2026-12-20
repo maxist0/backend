@@ -15,6 +15,7 @@ from app.core import (
     rate_limit,
 )
 from app.modules.permissions import service
+from app.modules.permissions.errors import SuperadminCliOnlyError
 from app.modules.permissions.schemas import (
     PlatformRoleAssignmentResponse,
     RevokePlatformRoleAssignmentRequest,
@@ -45,6 +46,7 @@ router = APIRouter()
         PasswordChangeRequiredError,
         Forbidden,
         StepUpRequiredError,
+        SuperadminCliOnlyError,
         NotFound,
         422,
         RateLimitedError,
@@ -60,7 +62,9 @@ async def revoke_platform_role(
     """End an active assignment now, or cancel a scheduled one.
 
     404 `platform_role_assignment_not_found` if it is unknown, revoked or
-    ended; 403 `own_platform_role` for one's own assignment; 403
+    ended; 403 `superadmin_cli_only` for a `superadmin` assignment, which
+    only the command line revokes; 403 `own_platform_role` for one's own
+    assignment; 403
     `step_up_required` without a recent second factor.
     """
     return await service.revoke(

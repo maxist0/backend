@@ -101,6 +101,20 @@ def _state(db: Db, assignment_id: str) -> dict[str, object]:
     )
 
 
+def _summary(
+    user_id: str, username: str, display_name: str | None = None
+) -> dict[str, str | None]:
+    return {"id": user_id, "username": username, "display_name": display_name}
+
+
+def _set_display_name(db: Db, user_id: str, display_name: str) -> None:
+    db.execute(
+        "UPDATE users SET display_name = :d WHERE id = CAST(:u AS uuid)",
+        d=display_name,
+        u=user_id,
+    )
+
+
 def _iso(value: datetime) -> str:
     return value.isoformat()
 
@@ -133,6 +147,9 @@ class TestGrant:
             None,
         )
         assert before <= datetime.fromisoformat(body["starts_at"]) <= db_clock(db)
+        assert body["user"] == _summary(bob, "bob")
+        assert body["granted_by_user"] == _summary(root.id, "root")
+        assert body["revoked_by_user"] is None
         row = db.one(
             "SELECT id FROM platform_role_assignments WHERE user_id = CAST(:u AS uuid)",
             u=bob,
@@ -350,10 +367,24 @@ class TestGrant:
     def test_nobody_grants_themselves_a_role(
         self, client: TestClient, db: Db, root: Person
     ) -> None:
-        r = _grant(client, root, root.id, "superadmin")
+        r = _grant(client, root, root.id, "admin")
 
         assert_problem(r, 403, "own_platform_role")
         assert _count(db) == 1
+
+    def test_superadmin_is_granted_only_with_the_command_line(
+        self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
+    ) -> None:
+        bob = eligible("bob")
+
+        r = _grant(client, root, bob, "superadmin")
+
+        assert_problem(r, 422, "validation_error")
+        [error] = r.json()["errors"]
+        assert error["field"] == "role"
+        assert "'admin' or 'support'" in error["message"]
+        assert _count(db) == 1
+        assert len(audit_events(db, "core.platform_role_granted", "bob")) == 0
 
     @pytest.mark.parametrize(
         "body",
@@ -559,6 +590,9 @@ class TestRevoke:
         body = r.json()
         assert body["status"] == "revoked"
         assert body["revoked_by"] == root.id
+        assert body["revoked_by_user"] == _summary(root.id, "root")
+        assert body["user"] == _summary(bob, "bob")
+        assert body["granted_by_user"] == _summary(root.id, "root")
         assert body["revoke_reason"] == "left the team"
         revoked_at = datetime.fromisoformat(body["revoked_at"])
         assert before <= revoked_at <= db_clock(db)
@@ -680,12 +714,46 @@ class TestRevoke:
     def test_nobody_revokes_their_own_role(
         self, client: TestClient, db: Db, root: Person
     ) -> None:
-        own = db.scalar("SELECT id FROM platform_role_assignments")
+        own = insert_platform_role(db, root.id, "admin")
+        before = _state(db, own)
 
-        r = _revoke(client, root, str(own))
+        r = _revoke(client, root, own)
 
         assert_problem(r, 403, "own_platform_role")
-        assert db.scalar("SELECT revoked_at FROM platform_role_assignments") is None
+        assert _state(db, own) == before
+
+    @pytest.mark.parametrize(
+        ("starts", "holder_is_caller"),
+        [("-1 hour", False), ("1 day", False), ("-1 hour", True)],
+        ids=["active", "scheduled", "own"],
+    )
+    def test_superadmin_is_revoked_only_with_the_command_line(
+        self,
+        client: TestClient,
+        db: Db,
+        root: Person,
+        person: PersonFactory,
+        starts: str,
+        holder_is_caller: bool,  # noqa: FBT001 - a pytest parameter
+    ) -> None:
+        holder = root.id if holder_is_caller else person("carol").id
+        assignment = (
+            db.scalar(
+                "SELECT id FROM platform_role_assignments "
+                "WHERE user_id = CAST(:u AS uuid)",
+                u=root.id,
+            )
+            if holder_is_caller
+            else insert_platform_role(db, holder, "superadmin", starts=starts)
+        )
+        before = _state(db, str(assignment))
+
+        r = _revoke(client, root, str(assignment), reason="no")
+
+        assert_problem(r, 403, "superadmin_cli_only")
+        assert _state(db, str(assignment)) == before
+        assert _revoked_count(db) == 0
+        assert len(audit_events(db, "core.platform_role_revoked")) == 0
 
     @pytest.mark.parametrize(
         "body",
@@ -811,7 +879,72 @@ class TestList:
             "revoked_at",
             "revoked_by",
             "revoke_reason",
+            "user",
+            "granted_by_user",
+            "revoked_by_user",
         }
+        assert item["user"] == _summary(bob, "bob")
+        assert item["granted_by_user"] == _summary(root.id, "root")
+        assert item["revoked_by_user"] is None
+
+    def test_an_item_names_the_accounts_with_their_display_names(
+        self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
+    ) -> None:
+        bob = eligible("bob")
+        _set_display_name(db, bob, "Bob Builder")
+        _set_display_name(db, root.id, "Root Admin")
+        assignment = _grant(client, root, bob, "support").json()
+        _revoke(client, root, assignment["id"])
+
+        [item] = _list(client, root, user_id=bob, include_closed="true").json()["items"]
+
+        assert item["user"] == _summary(bob, "bob", "Bob Builder")
+        assert item["granted_by_user"] == _summary(root.id, "root", "Root Admin")
+        assert item["revoked_by_user"] == _summary(root.id, "root", "Root Admin")
+
+    def test_a_grant_from_the_command_line_names_no_granter(
+        self, client: TestClient, db: Db, root: Person, person: PersonFactory
+    ) -> None:
+        carol = person("carol")
+        insert_platform_role(db, carol.id, "support")
+
+        [item] = _list(client, root, user_id=carol.id).json()["items"]
+
+        assert item["user"] == _summary(carol.id, "carol")
+        assert (item["granted_by"], item["granted_by_user"]) == (None, None)
+        assert (item["revoked_by"], item["revoked_by_user"]) == (None, None)
+
+    def test_a_granter_without_an_account_keeps_the_id_but_no_name(
+        self, client: TestClient, db: Db, root: Person, person: PersonFactory
+    ) -> None:
+        carol = person("carol")
+        gone = str(uuid.uuid4())
+        assignment = insert_platform_role(db, carol.id, "support", revoked=True)
+        db.execute(
+            "UPDATE platform_role_assignments SET granted_by = CAST(:g AS uuid), "
+            "revoked_by = CAST(:g AS uuid) WHERE id = CAST(:i AS uuid)",
+            g=gone,
+            i=assignment,
+        )
+
+        [item] = _list(client, root, user_id=carol.id, include_closed="true").json()[
+            "items"
+        ]
+
+        assert (item["granted_by"], item["granted_by_user"]) == (gone, None)
+        assert (item["revoked_by"], item["revoked_by_user"]) == (gone, None)
+        assert item["user"] == _summary(carol.id, "carol")
+
+    def test_every_item_of_a_page_names_its_own_holder(
+        self, client: TestClient, db: Db, root: Person, person: PersonFactory
+    ) -> None:
+        holders = {p.id: p.username for p in (person("carol"), person("dave"))}
+        for user_id in holders:
+            insert_platform_role(db, user_id, "support")
+
+        items = _list(client, root, role="support").json()["items"]
+
+        assert {i["user_id"]: i["user"]["username"] for i in items} == holders
 
     def test_pages_follow_the_cursor_without_gaps_or_repeats(
         self, client: TestClient, db: Db, root: Person, person: PersonFactory

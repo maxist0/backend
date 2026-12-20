@@ -91,6 +91,9 @@ async def grant_platform_role(
 ) -> PlatformRoleAssignmentResponse:
     """Give a user a platform role from `starts_at` (default now) to `ends_at`.
 
+    Only `admin` and `support`: `superadmin` is granted only with the command
+    line, so it is a 422 here.
+
     The user needs an active, verified account with a second factor (409
     `platform_role_not_eligible`); 409 `platform_role_overlap` if they hold
     the role in that range already; 400 `invalid_validity_range` if the end
