@@ -25,6 +25,23 @@ ASSIGN = "permissions:platform_role.assign"
 # Declared by the users module (its admin API).
 USER_READ = "users:user.read"
 USER_MANAGE = "users:user.manage"
+# Declared by the organizations module (its admin view) and the audit module.
+ORG_READ = "organizations:organization.read"
+AUDIT_READ = "audit:event.read"
+AUDIT_SUBJECT = "audit:subject.read"
+AUDIT_PII = "audit:pii.read"
+AUDIT_VERIFY = "audit:chain.verify"
+ALL = [
+    AUDIT_VERIFY,
+    AUDIT_READ,
+    AUDIT_PII,
+    AUDIT_SUBJECT,
+    ORG_READ,
+    ASSIGN,
+    READ,
+    USER_MANAGE,
+    USER_READ,
+]
 
 
 class TestMe:
@@ -41,9 +58,9 @@ class TestMe:
     @pytest.mark.parametrize(
         ("role", "permissions"),
         [
-            ("superadmin", [ASSIGN, READ, USER_MANAGE, USER_READ]),
-            ("admin", [READ, USER_MANAGE, USER_READ]),
-            ("support", [READ, USER_READ]),
+            ("superadmin", ALL),
+            ("admin", [p for p in ALL if p != ASSIGN]),
+            ("support", [AUDIT_READ, ORG_READ, READ, USER_READ]),
         ],
     )
     def test_the_roles_and_the_permissions_they_hold_with_what_they_imply(
@@ -69,7 +86,7 @@ class TestMe:
         r = client.get(ME, headers=bearer(holder.token))
 
         assert r.json()["roles"] == ["superadmin", "admin", "support"]
-        assert r.json()["permissions"] == [ASSIGN, READ, USER_MANAGE, USER_READ]
+        assert r.json()["permissions"] == ALL
 
     @pytest.mark.parametrize(
         "shape",

@@ -30,6 +30,7 @@ INVITE = "organizations:member.invite"
 ROLE_MANAGE = "organizations:role.manage"
 GROUP_READ = "organizations:group.read"
 GROUP_MANAGE = "organizations:group.manage"
+ADMIN_READ = "organizations:organization.read"
 SEND_TASK = "organizations.send_invitation"
 CLEANUP_TASK = "organizations.cleanup_invitations"
 
@@ -191,9 +192,17 @@ def test_it_declares_the_audit_events_it_writes() -> None:
     assert module.audit_events is AuditEventType
 
 
-def test_it_declares_nine_organization_permissions() -> None:
-    declared = {permission.name: permission for permission in module.permissions}
+def test_it_declares_nine_organization_permissions_and_one_for_the_admin() -> None:
+    declared = {
+        permission.name: permission
+        for permission in module.permissions
+        if permission.scope == "organization"
+    }
+    admin = [p for p in module.permissions if p.scope == "platform"]
 
+    assert [(p.name, p.default_roles, p.sensitive) for p in admin] == [
+        (ADMIN_READ, ("admin", "support"), False)
+    ]
     assert set(declared) == {
         UPDATE,
         MEMBER_READ,
@@ -369,3 +378,26 @@ def test_only_the_reads_the_leave_and_the_founding_need_no_permission() -> None:
         ("POST", "/orgs/{org_id}/members/me/leave"),
         ("GET", "/orgs/{org_id}/members/me/permissions"),
     }
+
+
+def test_the_admin_lookup_needs_the_platform_read_permission_and_a_rate_limit() -> None:
+    assert module.admin is not None
+    assert module.admin.router is not None
+    routes = {
+        (method, str(context.path)): context
+        for context in iter_route_contexts(module.admin.router.routes)
+        for method in context.methods or ()
+    }
+
+    assert set(routes) == {("GET", ""), ("GET", "/{org_id}")}
+    for key, context in routes.items():
+        required = [
+            (found.name, found.scope)
+            for d in context.dependant.dependencies
+            if isinstance(
+                found := getattr(d.call, "required_permission", None),
+                RequiredPermission,
+            )
+        ]
+        assert required == [(ADMIN_READ, "platform")], key
+        assert "check_rate_limit" in _call_names(context), key

@@ -17,6 +17,7 @@ from app.core import (
     SYSTEM_ACTOR,
     Actor,
     ActorType,
+    EntityLabel,
     OrgRole,
     Page,
     Pagination,
@@ -178,6 +179,22 @@ async def list_assignments(
     return Page(
         items=[_response(row, now, users) for row in rows], next_cursor=next_cursor
     )
+
+
+async def get_assignment(
+    db: AsyncSession, assignment_id: uuid.UUID
+) -> PlatformRoleAssignmentResponse:
+    """One platform role assignment in any state, as the list shows it.
+
+    Raises:
+        AssignmentNotFoundError: No assignment has this id.
+    """
+    row = await crud.get_assignment(db, assignment_id)
+    if row is None:
+        raise AssignmentNotFoundError("Platform role assignment not found")
+    now = await database_now(db)
+    users = await _users_of(db, [row])
+    return _response(row, now, users)
 
 
 async def grant(
@@ -440,3 +457,25 @@ def _response(
         granted_by_user=_optional_summary(users, row.granted_by),
         revoked_by_user=_optional_summary(users, row.revoked_by),
     )
+
+
+async def assignment_labels(
+    db: AsyncSession, ids: Sequence[str]
+) -> Mapping[str, EntityLabel]:
+    """The role of each existing platform role assignment in `ids`, as its label.
+
+    Args:
+        db: The request's session.
+        ids: Assignment ids as strings; one that is not a UUID names nothing.
+
+    Returns:
+        The label of each assignment found, by its id in canonical form.
+    """
+    parsed: list[uuid.UUID] = []
+    for value in ids:
+        try:
+            parsed.append(uuid.UUID(value))
+        except ValueError:
+            continue
+    roles = await crud.get_assignment_roles(db, parsed)
+    return {str(key): EntityLabel(role.value) for key, role in roles.items()}

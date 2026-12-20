@@ -8,18 +8,34 @@ the sqladmin view and the `superadmin` command. See
 documentation/permissions.md and ADR 0022.
 """
 
-from app.core import AdminContribution, AdminNavItem, Module, Permission
+from app.core import (
+    AdminContribution,
+    AdminNavItem,
+    AuditRef,
+    EntityKind,
+    Module,
+    Permission,
+)
+from app.modules.permissions import service
 from app.modules.permissions.admin import VIEWS
 from app.modules.permissions.router import admin_router, router
 
 READ = "permissions:platform_role.read"
 ASSIGN = "permissions:platform_role.assign"
+_ASSIGNMENT = "permissions.platform_role_assignment"
 
 # No kill switch: switching it off must not hide who holds which role.
 module = Module(
     name="permissions",
     router=router,
     can_disable=False,
+    entities=(
+        EntityKind(
+            name=_ASSIGNMENT, read_permission=READ, resolve=service.assignment_labels
+        ),
+    ),
+    # The core writes the grant and revoke events (`core.platform_role_*`).
+    audit_refs=(AuditRef(key="assignment_id", kind=_ASSIGNMENT, event_module="core"),),
     permissions=(
         Permission(
             name=READ,

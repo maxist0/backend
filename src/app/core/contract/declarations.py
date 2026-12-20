@@ -5,7 +5,7 @@ documentation/modules.md#what-a-module-declares.
 """
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -182,6 +182,68 @@ class UserDataHooks:
 
     export: UserDataExport
     erase: UserDataErase
+
+
+@dataclass(frozen=True, slots=True)
+class EntityLabel:
+    """What an admin sees instead of an entity's id.
+
+    Attributes:
+        label: A short name, for example a username or a role's name.
+    """
+
+    label: str
+
+
+# Labels of the entities whose ids are given; an unknown or malformed id is
+# left out. One call per kind and page, so it is one query.
+EntityResolver = Callable[
+    [AsyncSession, Sequence[str]], Awaitable[Mapping[str, EntityLabel]]
+]
+# The `audit_events` columns that can point at an entity: the actor's and the
+# target's pseudonym (a user) and `org_id`.
+AuditColumn = Literal["actor", "target", "org"]
+AUDIT_COLUMNS: tuple[AuditColumn, ...] = ("actor", "target", "org")
+
+
+@dataclass(frozen=True, slots=True)
+class EntityKind:
+    """A kind of object other modules may name, named `<module>.<kind>`.
+
+    The audit search shows a reference to it with its kind, and with its
+    label when the admin holds `read_permission`; see
+    documentation/modules.md#entities-and-audit-references and ADR 0034.
+
+    Attributes:
+        name: For example `users.user`.
+        read_permission: The platform permission an admin needs to see the
+            label (and, in the admin frontend, to open the object).
+        resolve: Returns labels for a batch of ids; None if the kind has no
+            label (only its id is shown).
+        audit_columns: The `audit_events` columns that point at this kind;
+            each column belongs to one kind in the whole registry.
+    """
+
+    name: str
+    read_permission: str
+    resolve: EntityResolver | None = None
+    audit_columns: tuple[AuditColumn, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AuditRef:
+    """A key in an audit event's `details` whose value is an entity's id.
+
+    Attributes:
+        key: The key in `details`, for example `session_id`.
+        kind: The name of a declared `EntityKind`.
+        event_module: The module whose events carry the key; None for the
+            declaring module, `core` for the core's own events.
+    """
+
+    key: str
+    kind: str
+    event_module: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -120,6 +120,10 @@ class UpdateOrganizationRequest(BaseModel):
     name: OrganizationName
 
 
+# The fields the admin list sorts by (`crud.ADMIN_ORGANIZATION_SORT_COLUMNS`).
+ADMIN_ORGANIZATION_SORT_FIELDS = ("name", "created_at")
+
+
 class OrganizationResponse(BaseModel):
     """An organization."""
 

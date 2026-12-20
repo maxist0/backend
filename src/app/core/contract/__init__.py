@@ -7,8 +7,14 @@ from app.core.contract.admin import (
     admin_access,
 )
 from app.core.contract.declarations import (
+    AUDIT_COLUMNS,
     OWN_SUFFIX,
     AnyTask,
+    AuditColumn,
+    AuditRef,
+    EntityKind,
+    EntityLabel,
+    EntityResolver,
     Flag,
     NotificationType,
     Permission,
@@ -31,12 +37,18 @@ from app.core.contract.roles import (
 
 __all__ = [
     "ALL_PERMISSIONS_ROLE",
+    "AUDIT_COLUMNS",
     "OWN_SUFFIX",
     "SCOPE_ROLES",
     "AdminContribution",
     "AdminJob",
     "AdminNavItem",
     "AnyTask",
+    "AuditColumn",
+    "AuditRef",
+    "EntityKind",
+    "EntityLabel",
+    "EntityResolver",
     "Flag",
     "Module",
     "NotificationType",

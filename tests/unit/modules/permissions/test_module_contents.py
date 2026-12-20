@@ -77,6 +77,7 @@ def test_every_admin_route_but_me_names_the_permission_it_needs() -> None:
         ("GET", "/me"): set(),
         ("GET", "/catalogue"): {READ},
         ("GET", "/assignments"): {READ},
+        ("GET", "/assignments/{assignment_id}"): {READ},
         ("POST", "/assignments"): {ASSIGN},
         ("POST", "/assignments/{assignment_id}/revoke"): {ASSIGN},
     }

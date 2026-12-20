@@ -31,7 +31,15 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import OrgRole, Pagination, paginate
+from app.core import (
+    OrgRole,
+    PageRows,
+    Pagination,
+    SortColumn,
+    SortedPageParams,
+    paginate,
+    paginate_sorted,
+)
 from app.modules.organizations.models import (
     Invitation,
     InvitationEndReason,
@@ -122,6 +130,45 @@ async def lock_organization(db: AsyncSession, org_id: uuid.UUID) -> Organization
 async def get_organization(db: AsyncSession, org_id: uuid.UUID) -> Organization | None:
     """The organization, or None."""
     return await db.get(Organization, org_id)
+
+
+# The sortable fields of the admin list (`ADMIN_ORGANIZATION_SORT_FIELDS` in
+# schemas); names sort without case, as the search compares.
+ADMIN_ORGANIZATION_SORT_COLUMNS: dict[str, SortColumn] = {
+    "name": SortColumn(Organization.name, case_insensitive=True),
+    "created_at": SortColumn(Organization.created_at),
+}
+# The escape character of the admin search's LIKE pattern.
+_ESCAPE = "!"
+
+
+async def list_organizations_for_admin(
+    db: AsyncSession, page: SortedPageParams, q: str | None
+) -> PageRows[Organization]:
+    """One page of all organizations in the requested sort, and the count.
+
+    `q` is a case-insensitive substring of the name, LIKE's wildcards taken
+    literally; a sequential scan, as the admin's user search.
+    """
+    statement = select(Organization)
+    if q:
+        escaped = (
+            q.lower()
+            .replace(_ESCAPE, _ESCAPE * 2)
+            .replace("%", f"{_ESCAPE}%")
+            .replace("_", f"{_ESCAPE}_")
+        )
+        statement = statement.where(
+            func.lower(Organization.name).like(f"%{escaped}%", escape=_ESCAPE)
+        )
+    return await paginate_sorted(
+        db,
+        statement,
+        key=Organization.id,
+        page=page,
+        columns=ADMIN_ORGANIZATION_SORT_COLUMNS,
+        count=True,
+    )
 
 
 async def get_organizations(

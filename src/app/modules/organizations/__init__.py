@@ -7,7 +7,15 @@ the caller's context. See
 documentation/organizations.md and ADR 0023.
 """
 
-from app.core import AdminContribution, Module, Permission, RuntimeSetting, Subscription
+from app.core import (
+    AdminContribution,
+    AuditRef,
+    EntityKind,
+    Module,
+    Permission,
+    RuntimeSetting,
+    Subscription,
+)
 from app.modules.organizations import models, service, tasks
 from app.modules.organizations.admin import VIEWS
 from app.modules.organizations.dependencies import (
@@ -17,18 +25,57 @@ from app.modules.organizations.dependencies import (
     require_org_permission,
 )
 from app.modules.organizations.errors import OrganizationNotFoundError
-from app.modules.organizations.router import router
+from app.modules.organizations.router import admin_router, router
 
 ROLE_READ = "organizations:role.read"
 MEMBER_READ = "organizations:member.read"
 GROUP_READ = "organizations:group.read"
+# The admin's view of organizations (platform scope): names in the audit
+# search, links to them in the admin.
+ORGANIZATION_ADMIN_READ = "organizations:organization.read"
+
+_ROLE = "organizations.role"
+_GROUP = "organizations.group"
+_MEMBERSHIP = "organizations.membership"
+_INVITATION = "organizations.invitation"
+_ROLE_ASSIGNMENT = "organizations.role_assignment"
+_GROUP_MEMBER = "organizations.group_member"
 
 module = Module(
     name="organizations",
     router=router,
     models=models,
     audit_events=service.AuditEventType,
+    entities=(
+        EntityKind(
+            name="organizations.organization",
+            read_permission=ORGANIZATION_ADMIN_READ,
+            resolve=service.organization_labels,
+            audit_columns=("org",),
+        ),
+        EntityKind(name=_ROLE, read_permission=ORGANIZATION_ADMIN_READ),
+        EntityKind(name=_GROUP, read_permission=ORGANIZATION_ADMIN_READ),
+        EntityKind(name=_MEMBERSHIP, read_permission=ORGANIZATION_ADMIN_READ),
+        EntityKind(name=_INVITATION, read_permission=ORGANIZATION_ADMIN_READ),
+        EntityKind(name=_ROLE_ASSIGNMENT, read_permission=ORGANIZATION_ADMIN_READ),
+        EntityKind(name=_GROUP_MEMBER, read_permission=ORGANIZATION_ADMIN_READ),
+    ),
+    audit_refs=(
+        AuditRef(key="role_id", kind=_ROLE),
+        AuditRef(key="group_id", kind=_GROUP),
+        AuditRef(key="membership_id", kind=_MEMBERSHIP),
+        AuditRef(key="invitation_id", kind=_INVITATION),
+        AuditRef(key="assignment_id", kind=_ROLE_ASSIGNMENT),
+        AuditRef(key="to_assignment_id", kind=_ROLE_ASSIGNMENT),
+        AuditRef(key="group_member_id", kind=_GROUP_MEMBER),
+    ),
     permissions=(
+        Permission(
+            name=ORGANIZATION_ADMIN_READ,
+            scope="platform",
+            description="See organizations in the admin control plane",
+            default_roles=("admin", "support"),
+        ),
         Permission(
             name="organizations:organization.update",
             scope="organization",
@@ -128,7 +175,7 @@ module = Module(
     subscriptions=(
         Subscription(service.INVITATION_CREATED, tasks.send_invitation_task),
     ),
-    admin=AdminContribution(views=VIEWS),
+    admin=AdminContribution(router=admin_router, views=VIEWS),
 )
 
 __all__ = [

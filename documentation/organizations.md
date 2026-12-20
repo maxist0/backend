@@ -479,6 +479,17 @@ The three routes under `/orgs/{org_id}/invitations` and the five under `/invitat
 
 An assignment in a response shows `principal_type` (`user` or `group`), `user_id` or `group_id` (the other is `null`), `status` (`scheduled`, `active`, `ended`, `revoked`), `starts_at`, `ends_at`, `granted_by`, `grant_reason`, `created_at` and the revoke columns. The module adds read-only sqladmin views of organizations and memberships. The role and group tables have no view, because the admin session is not bound to an organization.
 
+## The admin lookup
+
+The module's admin router is mounted by `create_app()` under `<API_PREFIX>/admin/organizations`, outside the OpenAPI document, behind the admin access token ([ADR 0021](adr/0021-admin-session-audience-and-step-up.md)). It lets an admin find any organization, member or not, for example for the organization filter of the audit search.
+
+| Route | Needs | Does |
+|---|---|---|
+| `GET /admin/organizations` | `organizations:organization.read` (platform: `admin`, `support`) | every organization, newest first unless `sort` says otherwise, cursor pagination: `{items, next_cursor, total}` (`CountedPage`), each item `{id, name, created_at, updated_at}`. `q` (1 to 100 characters) is a case-insensitive part of the name, `%` and `_` taken literally; `sort` takes up to 3 keys over `name` (without case) and `created_at`; `limit` 1 to 200 (default 20) |
+| `GET /admin/organizations/{org_id}` | the same | the same item. 404 `organization_not_found` |
+
+Both share a rate limit of 300 a minute per admin (`organizations.admin_read.user`), because the filter searches as the admin types. Only `organizations` is read: it is the cross-organization index and has no row-level security, so the routes need no binding. An organization has no slug, and the item carries no member count: counting the active memberships of every organization on a page would cost more than the page. `q` is a sequential scan, like the admin's user search.
+
 ## What comes later
 
 | Item | What |

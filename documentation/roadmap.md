@@ -529,9 +529,21 @@ Built in slices, each reviewed before the next (owner decision of 2026-12-12, [A
 
 ### M2.3 `audit`
 
-- [ ] Search API: actor, organization, module, event type, target, time range; cursor pagination; permission `audit:event.read`.
-- [ ] Chain status page: last verification, last checkpoint, failures.
-- *The search never returns personal data from `audit_subjects` without the permission `audit:subject.read`.*
+Backend done on 2026-12-20 ([audit.md → The admin API](audit.md#the-admin-api), [ADR 0034](adr/0034-entity-references-and-audit-search.md)); the admin pages follow in the frontend.
+
+- [x] Search API: actor, organization, module, event type, target, time range, plus actor type, outcome and request id; cursor pagination in both directions with a count capped at 10,000; a histogram for the timeline; permission `audit:event.read`.
+- [x] Chain status page: the open chain and the sealer's backlog, the last verification, the status of each day; verification on demand (`audit:chain.verify`).
+- [x] Owner decisions of 2026-12-20, beyond the draft:
+  - no stored verification table: every verification (the sealer's for each closed day, an admin's on demand) is an audit event `core.chain_verified` inside the chain, because a table in the same database proves nothing against someone who can rewrite it; the trust anchor stays the offsite copy of the heads (D15);
+  - references to other modules' objects through the module contract: `EntityKind` with a batched label resolver, `AuditRef` for `details` keys, `audit_failures` for the outcome filter; the registry checks them;
+  - client data (IP, user agent) needs `audit:pii.read`, a sensitive permission with step-up;
+  - `organizations:organization.read` (platform scope) gates the organization names; roles and groups of organizations show ids only, because row-level security keeps a batch across organizations from reading them.
+- [x] Additions of 2026-12-20 ([ADR 0034 → Amendment](adr/0034-entity-references-and-audit-search.md#amendment-2026-12-20-seal-events-audited-client-data-reads-the-sealed-filter)):
+  - the sealer records every closed day as `core.chain_sealed` (one per day, not per round), which the next day's chain seals;
+  - reading client data is audited as `audit.client_data_read`;
+  - the search and the histogram filter by `sealed`;
+  - for the admin pages: an organization lookup (`GET /admin/organizations`, [organizations.md](organizations.md#the-admin-lookup)) and one platform role assignment by id (`GET /admin/permissions/assignments/{assignment_id}`).
+- *The search never returns personal data from `audit_subjects` without the permission `audit:subject.read`.* `tests/integration/modules/audit/test_admin_events.py` proves it: without it, actors and targets are pseudonyms without id or name.
 
 ### M2.4 `notification`
 

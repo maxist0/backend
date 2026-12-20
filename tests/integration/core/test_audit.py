@@ -9,7 +9,7 @@ database access would.
 import logging
 import uuid
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -38,6 +38,7 @@ from tests.helpers import (
     Db,
     app_of,
     call_in_app,
+    db_clock,
     log_events,
     login,
     register_ok,
@@ -436,6 +437,12 @@ class TestApplicationRole:
         assert _verify(db, sealed.open_chain, sealed.open_chain) == []
 
 
+async def _seal_pending(client: TestClient) -> tuple[date, ...]:
+    """Run the sealer in the app; the days it closed."""
+    report = await seal_pending(app_of(client).state.session_factory, batch_size=10)
+    return report.closed
+
+
 class TestSealer:
     @pytest.mark.usefixtures("captured_emails")
     def test_seal_pending_chains_everything_and_logs_the_head(
@@ -454,6 +461,141 @@ class TestSealer:
         head = db.scalar("SELECT row_hash FROM audit_events WHERE seq = 2")
         assert [e["last_seq"] for e in events] == [1, 2]
         assert events[-1]["head_hash"] == head
+
+    @pytest.mark.parametrize("state", ["intact", "tampered"])
+    def test_seal_pending_records_the_verification_of_each_closed_day(
+        self, client: TestClient, db: Db, state: str
+    ) -> None:
+        tampered = state == "tampered"
+        yesterday = db_clock(db).astimezone(UTC).date() - timedelta(days=1)
+        _insert_events(db, 3)
+        _seal_at(db, yesterday)
+        if tampered:
+            db.execute("UPDATE audit_events SET details = '{}' WHERE seq = 2")
+
+        async def _seal() -> tuple[date, ...]:
+            factory = app_of(client).state.session_factory
+            report = await seal_pending(factory, batch_size=10)
+            return report.closed
+
+        closed = call_in_app(client, _seal)
+
+        rows = db.rows(
+            "SELECT actor_type, actor_pseudonym, details FROM audit_events "
+            "WHERE event_type = 'core.chain_verified'"
+        )
+        day = yesterday.isoformat()
+        assert closed == (yesterday,)
+        assert [(r["actor_type"], r["actor_pseudonym"]) for r in rows] == [
+            ("system", None)
+        ]
+        assert rows[0]["details"] == {
+            "first": day,
+            "last": day,
+            "problems": 1 if tampered else 0,
+            "first_problem": f"{day}#2 hash_mismatch" if tampered else None,
+            "problem_days": f"{day}:1" if tampered else "",
+        }
+
+    def test_seal_pending_records_each_closed_day_before_its_verification(
+        self, client: TestClient, db: Db
+    ) -> None:
+        yesterday = db_clock(db).astimezone(UTC).date() - timedelta(days=1)
+        _insert_events(db, 3)
+        _seal_at(db, yesterday)
+        head = db.scalar(
+            "SELECT row_hash FROM audit_events WHERE chain = :d AND seq = 3",
+            d=yesterday,
+        )
+
+        call_in_app(client, lambda: _seal_pending(client))
+
+        rows = db.rows(
+            "SELECT event_type, actor_type, actor_pseudonym, details FROM audit_events "
+            "WHERE event_type IN ('core.chain_sealed', 'core.chain_verified') "
+            "ORDER BY id"
+        )
+        assert [r["event_type"] for r in rows] == [
+            "core.chain_sealed",
+            "core.chain_verified",
+        ]
+        assert (rows[0]["actor_type"], rows[0]["actor_pseudonym"]) == ("system", None)
+        assert rows[0]["details"] == {
+            "chain": yesterday.isoformat(),
+            "last_seq": 3,
+            "head_hash": head,
+            "events": 3,
+        }
+
+    def test_the_seal_event_is_chained_into_the_next_day(
+        self, client: TestClient, db: Db
+    ) -> None:
+        """The closed day's head becomes part of the following day's chain."""
+        today = db_clock(db).astimezone(UTC).date()
+        yesterday = today - timedelta(days=1)
+        _insert_events(db, 2)
+        _seal_at(db, yesterday)
+
+        call_in_app(client, lambda: _seal_pending(client))
+        call_in_app(client, lambda: _seal_pending(client))
+
+        sealed = db.one(
+            "SELECT chain, seq FROM audit_events WHERE event_type = 'core.chain_sealed'"
+        )
+        assert sealed["chain"] == today
+        assert sealed["seq"] is not None
+        assert _verify(db, yesterday, today) == []
+
+    def test_a_day_closed_again_gets_no_second_seal_event(
+        self, client: TestClient, db: Db
+    ) -> None:
+        yesterday = db_clock(db).astimezone(UTC).date() - timedelta(days=1)
+        _insert_events(db, 2)
+        _seal_at(db, yesterday)
+        assert call_in_app(client, lambda: _seal_pending(client)) == (yesterday,)
+        # The closing step runs once more for the same day.
+        db.execute("DELETE FROM audit_checkpoints WHERE chain = :d", d=yesterday)
+
+        assert call_in_app(client, lambda: _seal_pending(client)) == (yesterday,)
+
+        count = "SELECT count(*) FROM audit_events WHERE event_type = :t"
+        assert db.scalar(count, t="core.chain_sealed") == 1
+        assert db.scalar(count, t="core.chain_verified") == 2
+
+    def test_a_day_without_events_is_sealed_with_the_previous_head(
+        self, client: TestClient, db: Db
+    ) -> None:
+        today = db_clock(db).astimezone(UTC).date()
+        two_days_ago = today - timedelta(days=2)
+        _insert_events(db, 1)
+        _seal_at(db, two_days_ago)
+        head = db.scalar(
+            "SELECT row_hash FROM audit_events WHERE chain = :d", d=two_days_ago
+        )
+
+        call_in_app(client, lambda: _seal_pending(client))
+
+        details = [
+            row["details"]
+            for row in db.rows(
+                "SELECT details FROM audit_events "
+                "WHERE event_type = 'core.chain_sealed' ORDER BY id"
+            )
+        ]
+        assert details == [
+            {
+                "chain": two_days_ago.isoformat(),
+                "last_seq": 1,
+                "head_hash": head,
+                "events": 1,
+            },
+            {
+                "chain": (two_days_ago + timedelta(days=1)).isoformat(),
+                "last_seq": 0,
+                "head_hash": head,
+                "events": 0,
+            },
+        ]
 
     def test_verify_through_the_session(self, client: TestClient, db: Db) -> None:
         _history(db)

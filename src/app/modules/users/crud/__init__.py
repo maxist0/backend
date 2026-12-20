@@ -82,6 +82,7 @@ from app.modules.users.crud.users import (
     get_user_by_email,
     get_user_by_id,
     get_user_by_username,
+    get_user_names,
     list_users,
     update_user,
 )
@@ -123,6 +124,7 @@ __all__ = [
     "get_user_by_email",
     "get_user_by_id",
     "get_user_by_username",
+    "get_user_names",
     "has_mfa",
     "held_or_scheduled_platform_roles",
     "invalidate_email_token",

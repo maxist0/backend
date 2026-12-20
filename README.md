@@ -174,7 +174,7 @@ backend/
 │       ├── auth/              # the sign-in flows under /auth: register, login and its MFA step, refresh, logout, reset, verify
 │       ├── permissions/       # admin API of the platform roles, catalogue, sqladmin view (reachable with roadmap M2.6)
 │       ├── organizations/     # /orgs, /invitations: organizations, memberships, default roles and their assignments, invitations, OrgMember, require_org_permission
-│       └── audit/             # admin views of the audit trail (search API with roadmap M2.3)
+│       └── audit/             # admin search, chain status and verification of the audit trail; sqladmin views
 ├── tests/
 │   ├── helpers.py             # shared test helpers
 │   ├── unit/                  # no Docker: core/, modules/<name>/

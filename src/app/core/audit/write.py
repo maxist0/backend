@@ -70,6 +70,19 @@ async def audit_pseudonym(db: AsyncSession, user_id: uuid.UUID) -> uuid.UUID:
     return pseudonym
 
 
+async def find_audit_pseudonym(
+    db: AsyncSession, user_id: uuid.UUID
+) -> uuid.UUID | None:
+    """Return the user's audit pseudonym, or None if the user has none.
+
+    Unlike `audit_pseudonym` it never creates one, so a search for a user
+    leaves no trace in `audit_subjects`.
+    """
+    return await db.scalar(
+        select(AuditSubject.pseudonym).where(AuditSubject.user_id == user_id)
+    )
+
+
 async def record_audit(  # noqa: PLR0913 - every argument is a column of the event
     db: AsyncSession,
     event_type: str,

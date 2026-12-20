@@ -67,6 +67,7 @@ from app.modules.users.service.email import (
     request_email_change,
     verify_email_by_invitation,
 )
+from app.modules.users.service.labels import user_labels
 from app.modules.users.service.mail import (
     ACCOUNT_LOCKED_SUBJECT,
     EMAIL_CHANGE_COMPLETED_SUBJECT,
@@ -210,6 +211,7 @@ __all__ = [
     "token_link",
     "totp_step",
     "update_profile",
+    "user_labels",
     "user_to_response",
     "verify_email_by_invitation",
 ]

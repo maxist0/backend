@@ -12,6 +12,8 @@ from fastapi import APIRouter
 
 from app.core.contract.admin import AdminContribution
 from app.core.contract.declarations import (
+    AuditRef,
+    EntityKind,
     Flag,
     NotificationType,
     Permission,
@@ -44,6 +46,11 @@ class Module:
         flags: Its feature flags.
         runtime_settings: Its values changeable at runtime.
         audit_events: The event types it writes to the audit trail.
+        audit_failures: The members of `audit_events` that record a failure
+            (a refused login); the audit search filters by them.
+        entities: The kinds of its objects that others may name (audit
+            references, admin links).
+        audit_refs: The keys in audit `details` that hold an entity's id.
         topics: The outbox topics it publishes.
         subscriptions: Tasks that run for messages of a topic.
         notifications: Its notification types.
@@ -60,6 +67,9 @@ class Module:
     flags: tuple[Flag, ...] = ()
     runtime_settings: tuple[RuntimeSetting, ...] = ()
     audit_events: type[StrEnum] | None = None
+    audit_failures: tuple[StrEnum, ...] = ()
+    entities: tuple[EntityKind, ...] = ()
+    audit_refs: tuple[AuditRef, ...] = ()
     topics: tuple[str, ...] = ()
     subscriptions: tuple[Subscription, ...] = ()
     notifications: tuple[NotificationType, ...] = ()

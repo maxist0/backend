@@ -5,13 +5,16 @@ design is in documentation/audit.md#the-chain.
 """
 
 import uuid
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.audit.models import AuditEvent
+from app.core.audit.models import ActorType, AuditEvent, AuditValue, CoreAuditEvent
+from app.core.audit.write import record_audit
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -99,6 +102,109 @@ async def verify_chains(
     return [ChainProblem(row.bad_chain, row.bad_seq, row.problem) for row in rows]
 
 
+def chain_verified_details(
+    first: date, last: date, problems: Sequence[ChainProblem]
+) -> dict[str, AuditValue]:
+    """The `details` of a `core.chain_verified` event.
+
+    See documentation/audit.md#verification-events.
+    """
+    per_day = Counter(problem.chain for problem in problems)
+    first_problem = None
+    if problems:
+        head = problems[0]
+        place = (
+            head.chain.isoformat()
+            if head.seq is None
+            else (f"{head.chain.isoformat()}#{head.seq}")
+        )
+        first_problem = f"{place} {head.problem}"
+    return {
+        "first": first.isoformat(),
+        "last": last.isoformat(),
+        "problems": len(problems),
+        "first_problem": first_problem,
+        "problem_days": ",".join(
+            f"{day.isoformat()}:{count}" for day, count in sorted(per_day.items())
+        ),
+    }
+
+
+async def record_chain_verified(
+    db: AsyncSession,
+    first: date,
+    last: date,
+    problems: Sequence[ChainProblem],
+    *,
+    actor_type: ActorType = ActorType.SYSTEM,
+    actor_user_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Record the result of a verification as an audit event; no commit.
+
+    Args:
+        db: The caller's session.
+        first: The first day verified.
+        last: The last day verified.
+        problems: What `verify_chains` found.
+        actor_type: `SYSTEM` for the sealer, `ADMIN` for an admin's check.
+        actor_user_id: The admin.
+
+    Returns:
+        The event id.
+    """
+    return await record_audit(
+        db,
+        CoreAuditEvent.CHAIN_VERIFIED.event_type,
+        actor_type=actor_type,
+        actor_user_id=actor_user_id,
+        details=chain_verified_details(first, last, problems),
+    )
+
+
+async def _record_chain_sealed(db: AsyncSession, day: date) -> tuple[int, str]:
+    """Record the closing of `day` as a `core.chain_sealed` event; no commit.
+
+    Writes nothing if the day already has one, so a repeated closing step
+    adds no second event. See documentation/audit.md#seal-events.
+
+    Returns:
+        The checkpoint's `last_seq` and `head_hash`.
+    """
+    checkpoint = (
+        await db.execute(
+            text(
+                "SELECT last_seq, head_hash FROM audit_checkpoints WHERE chain = :day"
+            ),
+            {"day": day},
+        )
+    ).one()
+    chain = day.isoformat()
+    recorded = await db.scalar(
+        select(AuditEvent.id)
+        .where(
+            AuditEvent.event_type == CoreAuditEvent.CHAIN_SEALED.event_type,
+            AuditEvent.details.contains({"chain": chain}),
+        )
+        .limit(1)
+    )
+    if recorded is None:
+        events = await db.scalar(
+            select(func.count()).select_from(AuditEvent).where(AuditEvent.chain == day)
+        )
+        await record_audit(
+            db,
+            CoreAuditEvent.CHAIN_SEALED.event_type,
+            actor_type=ActorType.SYSTEM,
+            details={
+                "chain": chain,
+                "last_seq": checkpoint.last_seq,
+                "head_hash": checkpoint.head_hash,
+                "events": int(events or 0),
+            },
+        )
+    return checkpoint.last_seq, checkpoint.head_hash
+
+
 async def seal_pending(
     session_factory: async_sessionmaker[AsyncSession], *, batch_size: int
 ) -> SealReport:
@@ -106,7 +212,10 @@ async def seal_pending(
 
     Logs the open chain's head after a round that sealed rows, so the log
     stream holds every head outside the database
-    (documentation/audit.md#checkpoints).
+    (documentation/audit.md#checkpoints). Each closed day is recorded as a
+    `core.chain_sealed` event and its verification as a `core.chain_verified`
+    event, in this order and in one transaction; a later round seals both
+    into the open chain (documentation/audit.md#seal-events).
     """
     sealed = 0
     closed: list[date] = []
@@ -129,21 +238,15 @@ async def seal_pending(
     problems: list[ChainProblem] = []
     for day in closed:
         async with session_factory() as db:
+            last_seq, head_hash = await _record_chain_sealed(db, day)
             found = await verify_chains(db, day, day)
-            checkpoint = (
-                await db.execute(
-                    text(
-                        "SELECT last_seq, head_hash FROM audit_checkpoints "
-                        "WHERE chain = :day"
-                    ),
-                    {"day": day},
-                )
-            ).one()
+            await record_chain_verified(db, day, day, found)
+            await db.commit()
         logger.info(
             "audit.chain_closed",
             chain=day.isoformat(),
-            last_seq=checkpoint.last_seq,
-            head_hash=checkpoint.head_hash,
+            last_seq=last_seq,
+            head_hash=head_hash,
         )
         for problem in found:
             logger.error(

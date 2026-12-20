@@ -668,6 +668,9 @@ From now on `create_app()` mounts the router under `API_PREFIX`, the worker impo
 | `flags` | `<module>.<flag>`; `module.<name>.enabled` is reserved for the kill switch | `flag_enabled` ([runtime-config.md](runtime-config.md)) |
 | `runtime_settings` | `<module>.<setting>`; the type of `default` is the setting's type; optional `minimum`, `maximum` (numbers) and `choices` | `runtime_setting` ([runtime-config.md](runtime-config.md)) |
 | `audit_events` | a `StrEnum`; written with `record_audit(db, "<module>.<value>", ...)` | the audit trail ([audit.md](audit.md)) |
+| `audit_failures` | members of the module's `audit_events` that record a failure | the audit search's `outcome` filter ([audit.md](audit.md#the-admin-api)) |
+| `entities` | `EntityKind(name, read_permission, resolve, audit_columns)`; `name` is `<module>.<kind>`; see [Entities and audit references](#entities-and-audit-references) | the audit search's references and labels |
+| `audit_refs` | `AuditRef(key, kind, event_module)`: `details[key]` holds the id of an entity of `kind` | the audit search's references |
 | `topics` | `<module>.<event>` | the outbox (M0.3) |
 | `subscriptions` | `Subscription(topic, task)` on any module's declared topic | the outbox relay (M0.3) |
 | `notifications` | `<module>.<type>` | notification opt-outs (M2.4) |
@@ -690,6 +693,43 @@ An operator changes them at runtime with `python -m app.cli flag ...` and `setti
 A route that needs a platform permission lists `require_platform_permission("<module>:<resource>.<action>")` from `app.modules.users` in its `dependencies`, after the rate limit and before `AdminIdempotent`, as the dependency of an admin route; a `sensitive` permission adds the step-up (403 `step_up_required`, [permissions.md](permissions.md#checking)). A route under `/orgs/{org_id}/...` lists `require_org_permission("<module>:<resource>.<action>")` from `app.modules.organizations` in the same place and takes `member: OrgMember`; a table that holds an organization's data carries `org_id` and a row-level security policy ([module-features.md](module-features.md#guarding-organization-routes)). A module never defines a role: it declares permissions, and the default roles that hold them, in `Permission` ([permissions.md](permissions.md), [organizations.md](organizations.md)).
 
 A module's admin `router` is mounted under `<API_PREFIX>/admin/<module>`, outside the OpenAPI document, behind the core guard `admin_access`: a request without an admin access token gets 401, and a token of the public API too ([authentication.md → Admin session](authentication.md#admin-session), [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)). Admin routes take the admin with `AdminUser`, mark idempotent writes with `AdminIdempotent` and key rate limits with `by_admin_user`, all from `app.modules.users`; `CurrentUser`, `Idempotent` and `by_user` read the public token and refuse an admin one. `AdminContribution.sign_in_router` is mounted under the same prefix without `admin_access`; it exists for the routes that start and end the admin session, which only `auth` has. Admin routes live in the module's `router/` package, one file per route like the public ones, and the package exports a second router `admin_router` next to `router` (`src/app/modules/permissions/router/__init__.py` is the example); `Module(admin=AdminContribution(router=admin_router))` passes it on. A module without public routes leaves `router` empty. The registry is `app.state.registry` in the API; the worker builds the same one at import. Design: [ADR 0020](adr/0020-module-contract-v2.md).
+
+### Entities and audit references
+
+The audit search shows what an id in an event names. A module declares the kinds of its objects that others may name, and which keys of its audit `details` hold such an id ([ADR 0034](adr/0034-entity-references-and-audit-search.md)):
+
+```python
+from collections.abc import Mapping, Sequence
+
+from app.core import AuditRef, EntityKind, EntityLabel
+
+async def note_labels(db: AsyncSession, ids: Sequence[str]) -> Mapping[str, EntityLabel]:
+    """The title of each existing note in `ids`; one query."""
+    ...
+
+module = Module(
+    name="notes",
+    ...,
+    audit_events=AuditEventType,
+    audit_failures=(AuditEventType.SHARE_REFUSED,),
+    entities=(
+        EntityKind(
+            name="notes.note",
+            read_permission="notes:note.read_any",
+            resolve=note_labels,
+        ),
+    ),
+    audit_refs=(AuditRef(key="note_id", kind="notes.note"),),
+)
+```
+
+- `resolve(db, ids)` gets the ids of one page as strings and returns a label for each one it finds; a string that is not an id of the kind is left out. It runs one query, through the module's crud. A kind without `resolve` is shown with its id only. A label is never personal data beyond what `read_permission` already shows.
+- `read_permission` is a declared platform permission. The search resolves a label only for an admin who holds it; the admin frontend shows a link only then.
+- `audit_columns` (`actor`, `target`, `org`) says which `audit_events` columns point at the kind. Only `users.user` (actor, target) and `organizations.organization` (org) use it; each column belongs to one kind.
+- `AuditRef(key, kind, event_module=None)` applies to the declaring module's events. `event_module` names another module's events or `core` for the core's own: `auth` declares `session_id` of its events as `users.session`, `permissions` declares `assignment_id` of `core.platform_role_*` as `permissions.platform_role_assignment`. Each `(event module, key)` has one meaning.
+- `audit_failures` lists the members of `audit_events` that record a failure (a refused login); the search's `outcome=failure` selects them.
+
+The registry refuses a kind without the module's prefix or with an undeclared or organization-scope `read_permission`, a column claimed twice, a reference to an undeclared kind or module, a key with two meanings, and a failure that is not a member of the module's own enum.
 
 ## Step 11: the migration
 

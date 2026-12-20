@@ -24,6 +24,7 @@ MARKED = {
     ("PUT", "/api/v1/users/me/password"),
     ("PATCH", "/api/v1/users/me"),
     ("POST", "/api/v1/admin/permissions/assignments"),
+    ("POST", "/api/v1/admin/audit/verifications"),
     ("POST", "/api/v1/admin/permissions/assignments/{assignment_id}/revoke"),
     ("POST", "/api/v1/admin/users/{user_id}/lock"),
     ("POST", "/api/v1/admin/users/{user_id}/unlock"),

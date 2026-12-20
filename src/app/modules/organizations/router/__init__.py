@@ -2,6 +2,9 @@
 
 One file per route; this package only combines them (ADR 0032) and reports
 stored permission names the registry no longer knows when the API starts.
+`admin_router` is the admin's lookup of organizations, which `create_app()`
+mounts under `<API_PREFIX>/admin/organizations` behind `admin_access`
+(ADR 0021).
 """
 
 from collections.abc import AsyncGenerator
@@ -14,6 +17,8 @@ from app.core import get_logger, log_unexpected_error
 from app.modules.organizations import service
 from app.modules.organizations.router import (
     accept,
+    admin_organization,
+    admin_organizations,
     catalogue,
     decline,
     explain,
@@ -92,4 +97,9 @@ for _routes in (lookup, accept, decline, my_invitations):
         _routes.router, prefix=INVITATIONS_PREFIX, tags=["invitations"]
     )
 
-__all__ = ["router"]
+# The list route's path is empty, which FastAPI cannot include into another
+# router without a prefix, so its router is the base of the admin router.
+admin_router = admin_organizations.router
+admin_router.include_router(admin_organization.router)
+
+__all__ = ["admin_router", "router"]

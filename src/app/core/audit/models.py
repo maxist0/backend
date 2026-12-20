@@ -56,6 +56,12 @@ class CoreAuditEvent(StrEnum):
     LOG_LEVEL_CHANGED = "log_level_changed"
     PLATFORM_ROLE_GRANTED = "platform_role_granted"
     PLATFORM_ROLE_REVOKED = "platform_role_revoked"
+    # A verification of the chains of some days: by the sealer for each day
+    # it closes, or by an admin on demand.
+    CHAIN_VERIFIED = "chain_verified"
+    # The sealer closed a day with a checkpoint; written before that day's
+    # `chain_verified`, into the next open chain.
+    CHAIN_SEALED = "chain_sealed"
 
     @property
     def event_type(self) -> str:
@@ -75,6 +81,18 @@ class AuditEvent(Base):
         Index("ix_audit_events_event_type", "event_type"),
         Index("ix_audit_events_actor_pseudonym", "actor_pseudonym"),
         Index("ix_audit_events_target", "target_type", "target_ref"),
+        # The admin search by organization (newest first) and by request.
+        Index(
+            "ix_audit_events_org_id_occurred_at",
+            "org_id",
+            "occurred_at",
+            postgresql_where=text("org_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_audit_events_request_id",
+            "request_id",
+            postgresql_where=text("request_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "(chain IS NULL) = (seq IS NULL) "
             "AND (seq IS NULL) = (prev_hash IS NULL) "

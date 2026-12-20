@@ -996,3 +996,91 @@ class TestList:
 
         assert_problem(r, 422, "validation_error")
         assert "forged" not in r.text
+
+
+class TestDetail:
+    def _get(self, client: TestClient, token: str, assignment_id: str) -> Response:
+        return client.get(
+            f"{PLATFORM_ROLE_ASSIGNMENTS}/{assignment_id}", headers=bearer(token)
+        )
+
+    def test_it_answers_the_item_of_the_list(
+        self, client: TestClient, root: Person, eligible: EligibleFactory
+    ) -> None:
+        bob = eligible("bob")
+        granted = _grant(client, root, bob, "support", reason="rota").json()
+
+        r = self._get(client, root.token, granted["id"])
+
+        assert r.status_code == 200, r.text
+        [listed] = _list(client, root, user_id=bob).json()["items"]
+        assert r.json() == listed
+        assert r.json()["user"] == _summary(bob, "bob")
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            ("-1 hour", None, True, "revoked"),
+            ("-2 days", "-1 day", False, "ended"),
+            ("1 day", None, False, "scheduled"),
+        ],
+        ids=["revoked", "ended", "scheduled"],
+    )
+    def test_a_closed_or_scheduled_assignment_is_shown_with_its_status(
+        self,
+        client: TestClient,
+        db: Db,
+        root: Person,
+        person: PersonFactory,
+        shape: tuple[str, str | None, bool, str],
+    ) -> None:
+        """`shape` is start, end (database intervals from now), revoked, status."""
+        starts, ends, revoked, status = shape
+        carol = person("carol")
+        assignment = insert_platform_role(
+            db, carol.id, "support", starts=starts, ends=ends, revoked=revoked
+        )
+
+        r = self._get(client, root.token, assignment)
+
+        assert r.status_code == 200, r.text
+        assert (r.json()["id"], r.json()["status"]) == (assignment, status)
+
+    def test_support_may_read_it(
+        self, client: TestClient, db: Db, person: PersonFactory
+    ) -> None:
+        helper = person("helper", "support")
+        assignment = insert_platform_role(db, helper.id, "support")
+
+        assert self._get(client, helper.token, assignment).status_code == 200
+
+    def test_an_unknown_assignment_is_a_404(
+        self, client: TestClient, root: Person
+    ) -> None:
+        r = self._get(client, root.token, str(uuid.uuid4()))
+
+        assert_problem(r, 404, "platform_role_assignment_not_found")
+
+    def test_an_id_that_is_no_uuid_is_a_422(
+        self, client: TestClient, root: Person
+    ) -> None:
+        assert_problem(self._get(client, root.token, "nope"), 422, "validation_error")
+
+    def test_without_a_token_it_is_a_401(
+        self, client: TestClient, db: Db, root: Person
+    ) -> None:
+        assignment = insert_platform_role(db, root.id, "support")
+
+        r = client.get(f"{PLATFORM_ROLE_ASSIGNMENTS}/{assignment}")
+
+        assert r.status_code == 401, r.text
+
+    def test_without_a_platform_role_it_is_a_403(
+        self, client: TestClient, db: Db, root: Person, person: PersonFactory
+    ) -> None:
+        nobody = person("nobody")
+        assignment = insert_platform_role(db, root.id, "support")
+
+        r = self._get(client, nobody.token, assignment)
+
+        assert_problem(r, 403, "permission_denied")

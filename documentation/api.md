@@ -114,7 +114,9 @@ The flows behind these routes are described in [authentication.md](authenticatio
 | POST | `/admin/users/{user_id}/lock`, `/unlock`, `/deactivate`, `/reactivate`, `/force-password-change`, `/verify-email` | 200 | Admin bearer, `users:user.manage` (step-up) | The action; answers with the account; key |
 | POST | `/admin/users/{user_id}/password-reset` | 202 | Admin bearer, `users:user.manage` (step-up) | Mail a reset link; 409 `account_unavailable` for a deactivated or admin-locked account (a timed lock does not refuse); key |
 | DELETE | `/admin/users/{user_id}/mfa`, `/sessions`, `/sessions/{session_id}` | 204 | Admin bearer, `users:user.manage` (step-up) | Remove MFA, end all sessions, end one; key |
-| GET, POST | `/admin/permissions/...` | | Admin bearer | Platform roles ([permissions.md](permissions.md#the-admin-api)) |
+| GET, POST | `/admin/permissions/...` | | Admin bearer | Platform roles, one assignment by id ([permissions.md](permissions.md#the-admin-api)) |
+| GET | `/admin/organizations`, `/admin/organizations/{org_id}` | 200 | Admin bearer, `organizations:organization.read` | Every organization with a name search (`q`), `sort`, `CountedPage`; one by id ([organizations.md](organizations.md#the-admin-lookup)) |
+| GET, POST | `/admin/audit/...` | | Admin bearer, `audit:event.read` | The audit search (with `sealed`), one event, its client data (`audit:pii.read`, step-up; each read is audited), the event types, the chain status and days, a verification on demand (`audit:chain.verify`) ([audit.md](audit.md#the-admin-api)) |
 
 A route that checks a `sensitive` permission answers 403 `step_up_required` without a second factor of the last `STEP_UP_MAX_AGE_MINUTES`; after `POST /admin/auth/step-up` the client repeats it with the new token and the same `Idempotency-Key`.
 
@@ -154,6 +156,9 @@ A route that checks a `sensitive` permission answers 403 `step_up_required` with
 | `POST /admin/auth/refresh` | client address; login session | 60 per minute; 10 per minute |
 | `POST /admin/auth/step-up` | admin | 10 per 15 minutes |
 | every action under `/admin/users/{user_id}` | admin | 60 per minute (`users.admin_action.user`) |
+| every read under `/admin/audit` | admin | 600 per minute (`audit.read.user`) |
+| every read under `/admin/organizations` | admin | 300 per minute (`organizations.admin_read.user`) |
+| `POST /admin/audit/verifications` | admin | 6 per minute (`audit.verify.user`) |
 
 - The login and forgot-password limits count the submitted username or address whether or not an account has it, before any lookup, so a 429 tells nothing about accounts. The same holds for the new address of an email change.
 - A 429 on refresh leaves the refresh cookie valid; refresh again after `Retry-After`. A refresh token that was already rotated is never refused with 429: it always reaches the reuse check, which revokes its family.

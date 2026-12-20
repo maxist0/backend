@@ -21,8 +21,12 @@ from taskiq import AsyncTaskiqDecoratedTask
 from app.core.audit.models import CORE_EVENT_PREFIX, CoreAuditEvent
 from app.core.contract import (
     ALL_PERMISSIONS_ROLE,
+    AUDIT_COLUMNS,
     OWN_SUFFIX,
     SCOPE_ROLES,
+    AuditColumn,
+    AuditRef,
+    EntityKind,
     Flag,
     Module,
     NotificationType,
@@ -58,6 +62,12 @@ class Registry:
         runtime_settings: Runtime settings by name.
         audit_event_types: Every audit event type, `<module>.<value>`, and
             the core's own (`core.<value>`).
+        audit_failure_types: The event types the modules mark as failures.
+        entities: Entity kinds by name.
+        audit_columns: Each `audit_events` column that points at a kind, to
+            that kind.
+        audit_refs: `(event module, details key)` to the reference; the
+            event module is filled in.
         topics: Outbox topic to the module that publishes it.
         subscriptions: Outbox topic to the tasks that run for it.
         notifications: Notification types by name.
@@ -74,6 +84,10 @@ class Registry:
     kill_switches: Mapping[str, str]
     runtime_settings: Mapping[str, RuntimeSetting]
     audit_event_types: frozenset[str]
+    audit_failure_types: frozenset[str]
+    entities: Mapping[str, EntityKind]
+    audit_columns: Mapping[AuditColumn, EntityKind]
+    audit_refs: Mapping[tuple[str, str], AuditRef]
     topics: Mapping[str, str]
     subscriptions: Mapping[str, tuple[Subscription, ...]]
     notifications: Mapping[str, NotificationType]
@@ -160,6 +174,10 @@ def build_registry(modules: Iterable[Module]) -> Registry:
                     f"{permission!r} in its admin contribution"
                 )
 
+    entities = _by_name(
+        "entity kind", [(m, e.name, e) for m in modules for e in m.entities]
+    )
+
     return Registry(
         modules=modules,
         permissions=MappingProxyType(permissions),
@@ -190,6 +208,10 @@ def build_registry(modules: Iterable[Module]) -> Registry:
             for event in module.audit_events
         )
         | {event.event_type for event in CoreAuditEvent},
+        audit_failure_types=_audit_failure_types(modules),
+        entities=MappingProxyType(entities),
+        audit_columns=MappingProxyType(_audit_columns(entities, permissions)),
+        audit_refs=MappingProxyType(_audit_refs(modules, entities)),
         topics=MappingProxyType(topics),
         subscriptions=MappingProxyType(subscriptions),
         notifications=MappingProxyType(notifications),
@@ -377,6 +399,79 @@ def _required_permissions(dependant: Dependant) -> list[RequiredPermission]:
             found.append(required)
         found += _required_permissions(sub)
     return found
+
+
+def _audit_failure_types(modules: tuple[Module, ...]) -> frozenset[str]:
+    """`<module>.<value>` of every `audit_failures` member; each must be declared."""
+    found: set[str] = set()
+    for module in modules:
+        for event in module.audit_failures:
+            members = list(module.audit_events or ())
+            # Identity: a member of another enum with an equal value is wrong.
+            if not any(event is member for member in members):
+                raise RegistryError(
+                    f"module {module.name!r} marks {event!r} as a failure, but it "
+                    "is not one of its audit_events"
+                )
+            found.add(f"{module.name}.{event.value}")
+    return frozenset(found)
+
+
+def _audit_columns(
+    entities: Mapping[str, EntityKind], permissions: Mapping[str, Permission]
+) -> dict[AuditColumn, EntityKind]:
+    """Check each kind's read permission and map the columns to their kind."""
+    columns: dict[AuditColumn, EntityKind] = {}
+    for kind in entities.values():
+        permission = permissions.get(kind.read_permission)
+        if permission is None or permission.scope != "platform":
+            raise RegistryError(
+                f"entity kind {kind.name!r} needs a declared platform permission, "
+                f"not {kind.read_permission!r}"
+            )
+        for column in kind.audit_columns:
+            if column not in AUDIT_COLUMNS:
+                raise RegistryError(
+                    f"entity kind {kind.name!r} names the unknown audit column "
+                    f"{column!r}; the columns are {list(AUDIT_COLUMNS)}"
+                )
+            if column in columns:
+                raise RegistryError(
+                    f"audit column {column!r} is claimed by {columns[column].name!r} "
+                    f"and {kind.name!r}"
+                )
+            columns[column] = kind
+    return columns
+
+
+def _audit_refs(
+    modules: tuple[Module, ...], entities: Mapping[str, EntityKind]
+) -> dict[tuple[str, str], AuditRef]:
+    """Index the audit references by event module and key; check what they name."""
+    event_modules = {module.name for module in modules} | {CORE_EVENT_PREFIX}
+    refs: dict[tuple[str, str], AuditRef] = {}
+    for module in modules:
+        for ref in module.audit_refs:
+            event_module = ref.event_module or module.name
+            if event_module not in event_modules:
+                raise RegistryError(
+                    f"module {module.name!r} declares an audit reference for the "
+                    f"events of the unknown module {event_module!r}"
+                )
+            if ref.kind not in entities:
+                raise RegistryError(
+                    f"audit reference {ref.key!r} of module {module.name!r} names "
+                    f"the undeclared entity kind {ref.kind!r}"
+                )
+            if not ref.key:
+                raise RegistryError(f"module {module.name!r} declares an empty key")
+            if (event_module, ref.key) in refs:
+                raise RegistryError(
+                    f"audit reference {ref.key!r} of the {event_module!r} events is "
+                    "declared twice"
+                )
+            refs[event_module, ref.key] = AuditRef(ref.key, ref.kind, event_module)
+    return refs
 
 
 def _check_setting(setting: RuntimeSetting) -> None:

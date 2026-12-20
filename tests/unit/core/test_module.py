@@ -22,6 +22,7 @@ def test_module_defaults() -> None:
     )
     assert module.can_disable is True
     assert (module.permissions, module.flags, module.topics) == ((), (), ())
+    assert (module.audit_failures, module.entities, module.audit_refs) == ((), (), ())
 
 
 def test_module_is_frozen() -> None:

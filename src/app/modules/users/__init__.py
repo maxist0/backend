@@ -6,7 +6,15 @@ the auth module use. Other modules use the names in `__all__`; it depends on
 no other module (ADR 0032).
 """
 
-from app.core import AdminContribution, AdminNavItem, Module, Permission, Subscription
+from app.core import (
+    AdminContribution,
+    AdminNavItem,
+    AuditRef,
+    EntityKind,
+    Module,
+    Permission,
+    Subscription,
+)
 from app.modules.users import models, service, tasks
 from app.modules.users.admin import VIEWS
 from app.modules.users.dependencies import (
@@ -33,6 +41,22 @@ module = Module(
     tasks=tasks,
     can_disable=False,
     audit_events=service.AuditEventType,
+    audit_failures=(service.AuditEventType.LOGIN_FAILED,),
+    entities=(
+        EntityKind(
+            name="users.user",
+            read_permission=USER_READ,
+            resolve=service.user_labels,
+            audit_columns=("actor", "target"),
+        ),
+        EntityKind(name="users.session", read_permission=USER_READ),
+        # The rotations of one login share a family; the admin ends it whole.
+        EntityKind(name="users.session_family", read_permission=USER_READ),
+    ),
+    audit_refs=(
+        AuditRef(key="session_id", kind="users.session"),
+        AuditRef(key="family_id", kind="users.session_family"),
+    ),
     topics=service.TOPICS,
     subscriptions=(
         Subscription(service.EMAIL_TOKEN_ISSUED, tasks.send_token_email_task),

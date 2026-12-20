@@ -24,6 +24,25 @@ async def get_assignment_user_and_role(
     return (row.user_id, row.role) if row is not None else None
 
 
+async def get_assignment(
+    db: AsyncSession, assignment_id: uuid.UUID
+) -> PlatformRoleAssignment | None:
+    """The assignment with this id in any state, or None."""
+    return await db.get(_Row, assignment_id)
+
+
+async def get_assignment_roles(
+    db: AsyncSession, assignment_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, PlatformRole]:
+    """The role of each existing assignment among `assignment_ids`, by id."""
+    if not assignment_ids:
+        return {}
+    rows = await db.execute(
+        select(_Row.id, _Row.role).where(_Row.id.in_(assignment_ids))
+    )
+    return {row.id: row.role for row in rows}
+
+
 async def list_assignments(
     db: AsyncSession,
     page: Pagination,

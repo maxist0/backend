@@ -213,6 +213,7 @@ Mounted by `create_app()` under `<API_PREFIX>/admin/permissions`, outside the Op
 | `GET /me` | none beyond the admin session | the caller's active platform roles and every permission they hold, for the admin frontend. A user without a role gets empty lists |
 | `GET /catalogue` | `permissions:platform_role.read` | the platform catalogue, see [Declaring permissions](#declaring-permissions) |
 | `GET /assignments` | `permissions:platform_role.read` | assignments, newest first, cursor pagination. Filters `user_id`, `role`; `include_closed=true` adds revoked and ended ones, which is the history |
+| `GET /assignments/{assignment_id}` | `permissions:platform_role.read` | one assignment in any state, the same item as the list, so an admin page can open one from a link (an audit reference). 404 `platform_role_assignment_not_found` |
 | `POST /assignments` | `permissions:platform_role.assign` (sensitive: step-up) | grants a role: `user_id`, `role` (`admin` or `support`; `superadmin` is a 422), optional `starts_at`, `ends_at`, `reason` (at most 500 characters). 201. Rate limit 30 a minute per admin; `AdminIdempotent` |
 | `POST /assignments/{assignment_id}/revoke` | `permissions:platform_role.assign` (sensitive: step-up) | ends or cancels an assignment, optional `reason`. 200 with the assignment; 403 `superadmin_cli_only` for a `superadmin` assignment. Same rate limit; `AdminIdempotent` |
 

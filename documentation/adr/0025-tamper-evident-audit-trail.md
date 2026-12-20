@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (amended by ADR 0034)
 date: 2026-12-10
 decision-makers: project owner
 ---

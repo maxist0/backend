@@ -13,6 +13,10 @@ from app.modules.organizations.service._shared import (
     permissions_of,
     resolve_access,
 )
+from app.modules.organizations.service.admin_organizations import (
+    get_organization_for_admin,
+    list_organizations_for_admin,
+)
 from app.modules.organizations.service.cleanup import (
     INVITATION_RETENTION,
     cleanup_invitations,
@@ -53,6 +57,7 @@ from app.modules.organizations.service.invitations import (
     lookup_invitation,
     revoke_invitation,
 )
+from app.modules.organizations.service.labels import organization_labels
 from app.modules.organizations.service.members import (
     leave,
     list_members,
@@ -111,6 +116,7 @@ __all__ = [
     "delete_role",
     "explain_permission",
     "get_organization",
+    "get_organization_for_admin",
     "invitation_link",
     "invitation_status",
     "leave",
@@ -120,12 +126,14 @@ __all__ = [
     "list_members",
     "list_my_invitations",
     "list_my_organizations",
+    "list_organizations_for_admin",
     "list_role_assignments",
     "list_role_changes",
     "list_roles",
     "lookup_invitation",
     "may_transfer",
     "my_permissions",
+    "organization_labels",
     "permissions_of",
     "prepare_invitation_mail",
     "preview_role_edit",
