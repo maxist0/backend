@@ -198,6 +198,8 @@ class TestSetting:
         ] == [
             "notes.max_length 500 (default) int, min 1, max 10000",
             "notes.public True bool",
+            "organizations.custom_roles_max 50 (default) int, min 1, max 1000",
+            "organizations.groups_max 100 (default) int, min 1, max 10000",
             "organizations.invitation_days 7 (default) int, min 1, max 30",
             "organizations.open_invitations_max 100 (default) int, min 1, max 10000",
         ]

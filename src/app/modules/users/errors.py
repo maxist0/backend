@@ -96,3 +96,49 @@ class SessionNotFoundError(NotFound):
 
     code = "session_not_found"
     detail = "Session not found"
+
+
+class StepUpRequiredError(Forbidden):
+    """A `sensitive` permission needs a second factor shown in the last minutes.
+
+    Raised by `require_platform_permission`; the admin confirms with
+    `POST /admin/auth/step-up` and repeats the request with the new token.
+    """
+
+    code = "step_up_required"
+    detail = "Confirm this action with a second factor"
+
+
+class UserNotFoundError(NotFound):
+    """The admin API names a user that does not exist."""
+
+    code = "user_not_found"
+    detail = "User not found"
+
+
+class OwnAccountError(Forbidden):
+    """An admin action on the admin's own account; it is made in the public API."""
+
+    code = "own_account"
+    detail = "This action is not allowed on your own account"
+
+
+class PlatformAccountProtectedError(Forbidden):
+    """An admin action on an account that holds a platform role.
+
+    A `superadmin` account is changed only through the CLI; an account with
+    another platform role (now or scheduled) only by a superadmin.
+    """
+
+    code = "platform_account_protected"
+    detail = "This account holds a platform role and is protected"
+
+
+class AccountUnavailableError(Conflict):
+    """The account is deactivated or admin-locked, so no reset mail is sent.
+
+    A timed lock (failed sign-ins) does not refuse: a reset is the way out.
+    """
+
+    code = "account_unavailable"
+    detail = "The account is deactivated or locked by an administrator"

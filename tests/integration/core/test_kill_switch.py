@@ -6,6 +6,7 @@ restart, and switching it on again restores it.
 
 import asyncio
 import time
+import uuid
 from collections.abc import Iterator
 
 import pytest
@@ -19,7 +20,13 @@ from app.core.config import get_settings
 from app.core.registry import kill_switch_name
 from app.core.runtime import clear_flag, module_enabled, set_flag
 from app.modules import MODULES
-from tests.helpers import app_of, call_in_app, new_test_client
+from tests.helpers import (
+    app_of,
+    bearer,
+    call_in_app,
+    forge_admin_access_token,
+    new_test_client,
+)
 
 PROPAGATION_SECONDS = 1.0
 
@@ -87,12 +94,13 @@ def test_switching_a_module_off_and_on_again(probe_client: TestClient) -> None:
 def test_the_admin_routes_of_a_switched_off_module_get_no_kill_switch(
     probe_client: TestClient,
 ) -> None:
-    """Until M2.6 `admin_access` answers 404; the point is: not 503."""
+    """An admin can still reach the pages of a module that is switched off."""
     assert _switch(probe_client, on=False)
+    token = forge_admin_access_token(str(uuid.uuid7()))
 
-    r = probe_client.get("/api/v1/admin/kill_probe/items/")
+    r = probe_client.get("/api/v1/admin/kill_probe/items/", headers=bearer(token))
 
-    assert r.status_code == 404
+    assert r.json() == []
 
 
 def test_only_modules_that_can_be_disabled_document_the_503(

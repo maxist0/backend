@@ -44,6 +44,7 @@ from app.modules.users.crud.mfa import (
     replace_pending_mfa_method,
     replace_recovery_codes,
     use_recovery_code,
+    users_with_mfa,
 )
 from app.modules.users.crud.passwords import (
     StoredPassword,
@@ -54,6 +55,10 @@ from app.modules.users.crud.passwords import (
     require_password_change,
     update_password_hash,
 )
+from app.modules.users.crud.platform_roles import (
+    current_platform_roles,
+    held_or_scheduled_platform_roles,
+)
 from app.modules.users.crud.sessions import (
     RotatedFamily,
     SessionOwner,
@@ -63,7 +68,9 @@ from app.modules.users.crud.sessions import (
     get_session_by_token_hash,
     get_session_owner,
     get_session_user_id,
+    is_session_idle,
     list_active_session_families,
+    renew_auth_time,
     revoke_active_session,
     revoke_family,
     revoke_user_sessions,
@@ -75,6 +82,7 @@ from app.modules.users.crud.users import (
     get_user_by_email,
     get_user_by_id,
     get_user_by_username,
+    list_users,
     update_user,
 )
 
@@ -95,6 +103,7 @@ __all__ = [
     "create_password_credential",
     "create_session",
     "create_user",
+    "current_platform_roles",
     "delete_closed_email_tokens",
     "delete_ended_sessions",
     "delete_mfa_method",
@@ -115,10 +124,13 @@ __all__ = [
     "get_user_by_id",
     "get_user_by_username",
     "has_mfa",
+    "held_or_scheduled_platform_roles",
     "invalidate_email_token",
     "invalidate_open_email_tokens",
     "invalidate_tokens_for_user_purpose",
+    "is_session_idle",
     "list_active_session_families",
+    "list_users",
     "lock_and_get_user",
     "lock_open_email_token",
     "lock_user",
@@ -127,6 +139,7 @@ __all__ = [
     "mark_password_changed_if_unchanged",
     "record_successful_login",
     "register_failed_login",
+    "renew_auth_time",
     "replace_pending_mfa_method",
     "replace_recovery_codes",
     "require_password_change",
@@ -141,4 +154,5 @@ __all__ = [
     "update_password_hash",
     "update_user",
     "use_recovery_code",
+    "users_with_mfa",
 ]

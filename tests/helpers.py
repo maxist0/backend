@@ -901,6 +901,7 @@ def forge_access_token(
         "iat": now,
         "nbf": now,
         "amr": ["pwd"],
+        "auth_time": int(now.timestamp()),
     }
     claims.update(overrides)
     for name in drop:
@@ -1049,13 +1050,86 @@ MFA_AMR = ["pwd", "otp", "mfa"]
 
 
 def forge_mfa_access_token(user_id: str) -> str:
-    """An access token of a session that signed in with a second factor.
-
-    The platform permission check reads the `amr` claim only, so a role
-    holder in a test needs no TOTP enrolment; one test per flow logs in for
-    real (`password_step` and `mfa_step`).
-    """
+    """An access token of the public API whose session showed a second factor."""
     return forge_access_token(user_id, secret=jwt_secret(), amr=MFA_AMR)
+
+
+def forge_admin_access_token(
+    user_id: str, *, auth_time: datetime | None = None, **overrides: object
+) -> str:
+    """An admin access token (admin audience, `mfa` in `amr`).
+
+    The admin routes read the token's claims and the account only, so a role
+    holder in a test needs no TOTP enrolment and no admin sign-in; one test
+    per flow signs in for real (`admin_sign_in`). `auth_time` defaults to
+    now, a fresh step-up; an older one makes `sensitive` permissions answer
+    403 `step_up_required`.
+    """
+    shown = auth_time if auth_time is not None else datetime.now(UTC)
+    # Any: claim values of any JSON type, passed on as keyword overrides.
+    claims: dict[str, Any] = {
+        "aud": get_settings().admin_audience,
+        "amr": MFA_AMR,
+        "auth_time": int(shown.timestamp()),
+        **overrides,
+    }
+    return forge_access_token(user_id, secret=jwt_secret(), **claims)
+
+
+ADMIN_AUTH = "/api/v1/admin/auth"
+ADMIN_REFRESH_COOKIE = "admin_refresh_token"
+
+
+def admin_password_step(
+    client: TestClient,
+    username: str = "alice",
+    password: str = PASSWORD,
+    headers: dict[str, str] | None = None,
+) -> Response:
+    """POST /admin/auth/login with the OAuth2 password form."""
+    return client.post(
+        f"{ADMIN_AUTH}/login",
+        data={"username": username, "password": password},
+        headers=headers or {},
+    )
+
+
+def admin_mfa_step(
+    client: TestClient, challenge: dict[str, Any], code: str, method: str = "totp"
+) -> Response:
+    """POST /admin/auth/login/mfa with the challenge of `admin_password_step`."""
+    return client.post(
+        f"{ADMIN_AUTH}/login/mfa",
+        json={
+            "challenge_token": challenge["challenge_token"],
+            "method": method,
+            "code": code,
+        },
+    )
+
+
+def admin_sign_in(client: TestClient, username: str, secret: str) -> Tokens:
+    """Sign in to the admin with the password and the next TOTP code.
+
+    Returns the admin access token and the admin refresh token; the cookie
+    jar is left empty.
+    """
+    r = admin_password_step(client, username)
+    assert r.status_code == 200, r.text
+    r = admin_mfa_step(client, r.json(), next_totp_code(secret))
+    assert r.status_code == 200, r.text
+    refresh = r.cookies.get(ADMIN_REFRESH_COOKIE)
+    assert refresh
+    client.cookies.clear()
+    return Tokens(access=r.json()["access_token"], refresh=refresh)
+
+
+def claims_of(access_token: str) -> dict[str, Any]:
+    """The claims of an access token (not verified)."""
+    claims: dict[str, Any] = jwt.decode(
+        access_token, options={"verify_signature": False}
+    )
+    return claims
 
 
 def insert_platform_role(

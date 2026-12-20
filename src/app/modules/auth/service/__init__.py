@@ -16,6 +16,10 @@ from app.modules.auth.service._shared import (
     publish_token_email,
     refuse_email_token,
 )
+from app.modules.auth.service.admin_session import (
+    authenticate_admin,
+    step_up,
+)
 from app.modules.auth.service.cleanup import (
     CLEANUP_BATCH_SIZE,
     CLEANUP_MAX_BATCHES,
@@ -28,6 +32,7 @@ from app.modules.auth.service.email_verification import (
 from app.modules.auth.service.login import (
     MfaChallenge,
     authenticate_user,
+    open_challenge,
 )
 from app.modules.auth.service.mfa_login import (
     MfaLogin,
@@ -43,9 +48,12 @@ from app.modules.auth.service.registration import (
 from app.modules.auth.service.sessions import (
     REFRESH_TOKEN_REUSE,
     REFRESH_TOKEN_REUSE_TOLERATED,
+    AccessToken,
     SessionFamily,
     SessionTokens,
+    audience_details,
     create_session_tokens,
+    issue_access_token,
     logout_all_sessions,
     logout_session,
     refresh_session,
@@ -63,24 +71,30 @@ __all__ = [
     "REFRESH_TOKEN_REUSE",
     "REFRESH_TOKEN_REUSE_TOLERATED",
     "TOPICS",
+    "AccessToken",
     "AuditEventType",
     "MfaChallenge",
     "MfaLogin",
     "SessionFamily",
     "SessionTokens",
+    "audience_details",
     "audit",
+    "authenticate_admin",
     "authenticate_user",
     "cleanup_ended_login_challenges",
     "complete_mfa_login",
     "create_session_tokens",
     "forgot_password",
+    "issue_access_token",
     "logout_all_sessions",
     "logout_session",
+    "open_challenge",
     "publish_token_email",
     "refresh_session",
     "refuse_email_token",
     "register_user",
     "resend_verification_email",
     "reset_password",
+    "step_up",
     "verify_email",
 ]

@@ -45,6 +45,49 @@ async def list_notes(
 - **Order:** newest first along `key`, one unique and immutable UUID column, normally the UUIDv7 primary key (`Model.id`). `paginate` replaces any ordering or limit of the statement. A table that opted out to UUIDv4 keys still pages stably, but not by age.
 - **Filters:** put every filter, the caller's ownership above all, into the statement. It runs on every page, so a cursor cannot reach rows the caller may not see; the cursor is not signed.
 - **Index:** one on the filter columns and the key together, here `(owner_id, id)`, so a page is one index range scan.
+
+### Sorting and counting
+
+A list whose client chooses the order, or needs the number of matches, opts in with three other names from `app.core` ([ADR 0017, amendment](adr/0017-cursor-pagination.md#amendment-2026-12-19-sorting-and-a-total-count)). `GET /admin/users` is the example (`src/app/modules/users/router/admin_users.py`, `crud/users.py`):
+
+```python
+# schemas.py: the allow-list, shared by the route and crud
+NOTE_SORT_FIELDS = ("title", "created_at", "due_at")
+
+# crud.py
+NOTE_SORT_COLUMNS = {
+    "title": SortColumn(Note.title, case_insensitive=True),
+    "created_at": SortColumn(Note.created_at),
+    "due_at": SortColumn(Note.due_at),  # nullable: NULLs come last
+}
+
+async def list_notes(
+    db: AsyncSession, owner_id: uuid.UUID, page: SortedPageParams
+) -> PageRows[Note]:
+    return await paginate_sorted(
+        db,
+        select(Note).where(Note.owner_id == owner_id),
+        key=Note.id,
+        page=page,
+        columns=NOTE_SORT_COLUMNS,
+        count=True,
+    )
+
+# router file
+NotePagination = Annotated[
+    SortedPageParams, Depends(sorted_pagination(*NOTE_SORT_FIELDS))
+]
+
+async def list_notes(db: DbSession, user: CurrentUser, page: NotePagination) -> CountedPage[NoteResponse]:
+    ...  # the service builds CountedPage(items=..., next_cursor=..., total=...)
+```
+
+- **Query parameters:** `limit` and `cursor` as above, and `sort`: up to three comma-separated keys `field:asc` or `field:desc`, each field once, only from the allow-list, for example `sort=due_at:asc,title:asc`. Without `sort` the order is newest first. A bad `sort` is a 422 `validation_error` at `query.sort`; a cursor of another sort (or of no sort) one at `query.cursor`.
+- **Order:** the keys, each with `NULLS LAST` in both directions, then `id` descending as the tiebreaker. A text column that the list searches without case gets `case_insensitive=True` (`lower(column)`). Sort only by bounded columns (at most 255 characters): the cursor carries the last row's values and is at most 4,400 characters.
+- **Page size:** `limit` is 1 to 100 like `Pagination`. An admin list whose table offers bigger pages passes `sorted_pagination(..., max_page_size=200)`; 200 is the hard cap (`SORTED_MAX_PAGE_SIZE`), so one page with its count stays a bounded query. The admin user list does this.
+- **`total`:** `count=True` runs one `count(*)` over the filtered statement on every page; answer with `CountedPage`. Without it `PageRows.total` is None and the route answers with `Page`.
+- **Indexes:** each sort that should be fast needs an index matching it, `(column DESC NULLS LAST, id DESC)` for a descending one. Measure first: an index on a column that changes often costs every write ([ADR 0017](adr/0017-cursor-pagination.md#amendment-2026-12-19-sorting-and-a-total-count)).
+- **Keep the allow-list and the mapping equal;** a unit test that compares them catches a field the route allows but crud cannot sort (`paginate_sorted` raises `ValueError`).
 - **Stable under writes:** rows created after the first page have larger keys and do not appear on the following pages; a deleted row, the cursor's own included, leaves no gap and no duplicate.
 - **What it does not do:** no total count, no backward paging, no sort options. A list that needs them is a core change; ask first.
 - Annotate the crud and service functions' `page` parameter with `Pagination` too: it is the validated `limit` and cursor.
@@ -130,6 +173,7 @@ That is all. The service stays as it is: it commits its use case once, and the k
 Rules for the service and the route behind the marker:
 
 - **Checks a replay must pass go before the marker.** A replay skips everything after the marker: the endpoint's own dependencies (`CurrentUser`, a permission check), the route and the service. The marker itself checks only the account state of the bearer token's user (active, not admin-locked, token not older than the last password change, no forced password change pending: such an account is scoped like an anonymous request, so a replay never returns it an answer stored before the restriction). So every authorisation check that must hold for a retry too (a role, a permission, a membership) is a route-level dependency listed before `Idempotent`, which is the last entry of `dependencies`. Object-level checks in the service still protect the first execution; a replay only returns the same user's earlier answer.
+- **Admin routes use `AdminIdempotent`.** On a module's admin router the marker is `AdminIdempotent` (and the rate-limit key `by_admin_user`): its scope reads the admin access token, while `Idempotent` reads only public tokens and would scope every key by route. `tests/unit/core/test_idempotency.py` checks it.
 - **Only for answers that depend on the user, method, path, query and body.** The key's scope is the signed-in user or, without a valid access token, the route; the fingerprint covers method, path, query and body. Other credentials (an API-key header, a cookie) are not part of either, so on such a route all their holders would share the route scope. Do not mark it.
 - **The same commit point on every success path when the answer must not reveal state.** A parallel request with the same key sees the first one's key row when that request first commits: before the response is stored it gets 409 `idempotency_key_in_use`, after it a replay. If one success path commits early and another only at the end (the guard then commits the row with the response), the pair answers differently and tells the paths apart. `forgot_password` therefore commits on the unknown-address path too.
 - **Never on a route whose response carries credentials** (an access or refresh token, `Set-Cookie`): a stored response is replayed to whoever repeats the request. Such a response is never stored anyway, but the route would then not be protected. GET routes and routes that are idempotent by nature (a logout) need no marker.
@@ -198,7 +242,7 @@ A caller who is not an active member gets 404 `organization_not_found` and a mem
 | A FastAPI dependency | `dependencies.py` with `Annotated` aliases, for example `CurrentUser` in `src/app/modules/users/dependencies.py` |
 | Email | Put Jinja templates into `templates/` (never `base.html`; that is the core layout in `src/app/core/templates/`) and call `send_templated_email(..., template_dir=...)` from a task. It returns `False` when mail is not configured. See `src/app/modules/users/service/mail.py` |
 | Caching | `@cached(ttl, key)` and `invalidate(pattern)` from `app.core`; the key holds every input that changes the result, `{user_id}` included ([redis.md](redis.md)) |
-| Lists | `Pagination`, `paginate` and `Page` from `app.core`, see [Listing with pagination](#listing-with-pagination) |
+| Lists | `Pagination`, `paginate` and `Page` from `app.core`, see [Listing with pagination](#listing-with-pagination); a client-chosen sort and a total: `sorted_pagination`, `paginate_sorted`, `CountedPage`, see [Sorting and counting](#sorting-and-counting) |
 | Rate limits | `rate_limit(...)` on a route or `hit(...)` in a service, see [Rate-limiting a route](#rate-limiting-a-route) |
 | Safe retries | `Idempotent` from `app.modules.users` on every route that creates something or has a side effect, see [Making a route idempotent](#making-a-route-idempotent) |
 | Platform permissions | Declare `Permission` in the `Module` and check it with `require_platform_permission` from `app.modules.users`, see [permissions.md](permissions.md) |

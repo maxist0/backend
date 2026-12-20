@@ -27,6 +27,7 @@ from app.core.idempotency import (
     request_fingerprint,
 )
 from app.main import create_app
+from app.modules.users.dependencies import admin_idempotency_scope
 from tests.helpers import SettingsFactory
 
 UUID_KEY = "019abcde-f012-7345-8678-9abcdef01234"
@@ -34,6 +35,7 @@ UUID_KEY = "019abcde-f012-7345-8678-9abcdef01234"
 # here so a change of the parser's pattern fails a test.
 KEY_PATTERN = r"[A-Za-z0-9+/=_.:~-]{16,255}"
 SECRET = "s" * 40
+ADMIN_PREFIX = "/api/v1/admin/"
 
 
 class TestParseKey:
@@ -301,6 +303,26 @@ class TestMarkedRouteConventions:
             dependencies: list[params.Depends] = context.dependencies
             last = getattr(dependencies[-1].dependency, "__name__", "")
             assert last == "idempotency_guard", context.path_format
+
+    def test_admin_routes_scope_keys_by_the_admin_token(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        """An admin route is marked `AdminIdempotent`, a public one never is.
+
+        Each scope reads only its own audience's token (ADR 0021), so the
+        wrong marker would scope every key of the route by route.
+        """
+        contexts = list(_contexts(settings_factory))
+        assert any((c.path_format or "").startswith(ADMIN_PREFIX) for c in contexts)
+        for context in contexts:
+            (guard,) = [
+                d
+                for d in context.dependant.dependencies
+                if _call_name(d) == "idempotency_guard"
+            ]
+            scopes = {sub.call for sub in guard.dependencies}
+            admin = (context.path_format or "").startswith(ADMIN_PREFIX)
+            assert (admin_idempotency_scope in scopes) is admin, context.path_format
 
     def test_marked_operations_document_the_header_and_errors(
         self, settings_factory: SettingsFactory

@@ -2,7 +2,7 @@
 
 `router` is the public router (empty). `admin_router` is the module's admin
 API, which `create_app()` mounts under `<API_PREFIX>/admin/permissions`
-behind the admin session (Roadmap M2.6). One file per route (ADR 0032).
+behind `admin_access` (ADR 0021). One file per route (ADR 0032).
 """
 
 from fastapi import APIRouter

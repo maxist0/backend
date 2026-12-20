@@ -17,14 +17,14 @@ Token encoding, Argon2 hashing and token hashing are core infrastructure in `src
 
 | Token | Format | Lifetime | Stored |
 |---|---|---|---|
-| Access token | JWT, HS256 pinned in code, header `typ: at+jwt`. Claims `iss` (`JWT_ISSUER`), `aud` (`JWT_AUDIENCE`), `exp`, `iat`, `nbf`, `sub` (user UUID), `jti`, `sid` (session family id), `amr` ([The `amr` claim](#the-amr-claim)); no personal data | `ACCESS_TOKEN_EXPIRE_MINUTES` (15), never past the end of its session family; `expires_in` in the response says the actual value | not stored |
+| Access token | JWT, HS256 pinned in code, header `typ: at+jwt`. Claims `iss` (`JWT_ISSUER`), `aud` (`JWT_AUDIENCE`, or `<JWT_AUDIENCE>-admin` for the admin API, [Admin session](#admin-session)), `exp`, `iat`, `nbf`, `sub` (user UUID), `jti`, `sid` (session family id), `amr` ([The `amr` claim](#the-amr-claim)), `auth_time` (the session's last proof of authentication in seconds since the epoch, [Step-up](#step-up)); no personal data | `ACCESS_TOKEN_EXPIRE_MINUTES` (15), never past the end of its session family; `expires_in` in the response says the actual value | not stored |
 | Refresh token | opaque, 32 random bytes (urlsafe) | `REFRESH_TOKEN_EXPIRE_DAYS` (30), never past the end of its family: `SESSION_MAX_LIFETIME_DAYS` (90) after the login | SHA-256 hash in `sessions`, Postgres only; cookie, see [The refresh cookie](#the-refresh-cookie) |
 | Email token | opaque, random (`token_urlsafe(32)`) | password reset 1 hour; verification and email change 24 hours | SHA-256 hash in `email_tokens` |
 | Login challenge | opaque, random (`token_urlsafe(32)`) | `LOGIN_CHALLENGE_TTL_SECONDS` (300), single use, at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` codes | SHA-256 hash in `login_challenges` ([MFA](#mfa)) |
 
 **Absolute session lifetime.** A login starts a session family that ends `SESSION_MAX_LIFETIME_DAYS` later (`sessions.family_expires_at`). Every rotation copies that end unchanged and gives the new session `min(now + REFRESH_TOKEN_EXPIRE_DAYS, family end)`; a CHECK constraint makes sure no session expires after its family. An access token issued shortly before the family end expires with the family. A refresh after the family end is refused like any expired token (401 `invalid_refresh_token`), and the user must log in again. Active use therefore keeps a login alive for at most `SESSION_MAX_LIFETIME_DAYS` ([OWASP Session Management Cheat Sheet, absolute timeout](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)). The setting must be at least `REFRESH_TOKEN_EXPIRE_DAYS`; it applies to logins made after a change.
 
-Decoding reads the algorithm from a fixed list, never from the token. It requires `exp`, `iat`, `nbf`, `sub`, `jti`, `sid`, `iss`, `aud` and `amr`; `iss` must equal `JWT_ISSUER` and `aud` must equal `JWT_AUDIENCE` exactly (a list is refused); the header `typ` must be `at+jwt` (explicit typing, RFC 8725 section 3.11 and RFC 9068), so no other JWT signed with the key passes as an access token; `sub` and `sid` must be UUIDs. A token without these claims, issued before they existed, gets 401 and the client refreshes. Access tokens are stateless and stay valid until they expire, with these exceptions: a deleted, deactivated or admin-locked user gets 401 at once (`CurrentUser` reads the user on every request), so does every token issued before the account's last password change or reset, and a forced password change restricts them at once ([Forced password change](#forced-password-change)). Revoking a session alone therefore ends refresh, not access tokens already issued.
+Decoding reads the algorithm from a fixed list, never from the token. It requires `exp`, `iat`, `nbf`, `sub`, `jti`, `sid`, `iss`, `aud`, `amr` and `auth_time` (a positive whole number); `iss` must equal `JWT_ISSUER` and `aud` must equal the audience of the API exactly (`JWT_AUDIENCE`, or `Settings.admin_audience` on the admin API; a list is refused); the header `typ` must be `at+jwt` (explicit typing, RFC 8725 section 3.11 and RFC 9068), so no other JWT signed with the key passes as an access token; `sub` and `sid` must be UUIDs. A token without these claims, issued before they existed, gets 401 and the client refreshes. Access tokens are stateless and stay valid until they expire, with these exceptions: a deleted, deactivated or admin-locked user gets 401 at once (`CurrentUser` reads the user on every request), so does every token issued before the account's last password change or reset, and a forced password change restricts them at once ([Forced password change](#forced-password-change)). Revoking a session alone therefore ends refresh, not access tokens already issued.
 
 **Access tokens after a password change.** `CurrentUser` (and `OptionalUser`) compares the token's `iat` with `users.password_changed_at` and refuses an older token with 401 `unauthorized` and `WWW-Authenticate: Bearer`, the answer of any invalid token; the log gets `auth.access_token_outdated` with the `user_id`. After a reset no session is left, so the user signs in again. After `PUT /users/me/password` the caller's own access token is refused too; its session is kept, so the client refreshes once and goes on with the new token. `iat` has whole seconds, so the change time is cut to whole seconds before the comparison (`iat < floor(password_changed_at)`): a token issued in the same second as the change is kept, even if it was issued up to one second before the change. Both values come from the application clock (`utcnow()` writes `password_changed_at`), so database clock skew does not matter; the API hosts' clocks must agree to within that second. The users module reads `iat` from `TokenData.issued_at`, which the core decoder (`decode_token` in `src/app/core/security.py`) fills after PyJWT has validated the claim: parsing the JWT again in a module would duplicate the core's token handling, so the core got this one additive field (owner decision, 2026-11-22, no ADR).
 
@@ -95,7 +95,7 @@ When the server rotated a token but the answer never arrived, the client present
 
 ### Managing sessions
 
-A session, as the user sees it, is one login's rotation family: `GET /users/me/sessions` lists them and `DELETE /users/me/sessions/{session_id}` ends one (module `users`, `service/sessions.py`). The session id is the `family_id`, which the access token carries as `sid`, so the list marks the calling session with `current: true`.
+A session, as the user sees it, is one login's rotation family: `GET /users/me/sessions` lists the public ones (admin sessions are not shown there) and `DELETE /users/me/sessions/{session_id}` ends one (module `users`, `service/sessions.py`). The session id is the `family_id`, which the access token carries as `sid`, so the list marks the calling session with `current: true`.
 
 - **One item per live family.** Rotation and supersede revoke the predecessor in the same transaction as the successor's insert, under the user lock, so a family has at most one live row (not revoked, not expired). That row holds the client data of the last login or refresh (`ip_address`, `user_agent`, `device_name`; rotated rows drop them), and its `created_at` is the last activity. The sign-in time is the family's earliest `created_at`; the cleanup keeps the rotated rows of a family until it ended. The list pages along `family_id` (UUIDv7, so newest login first) on the partial index `ix_sessions_user_id_family_id_active` ([database.md](database.md#sessions-module-auth)). The user agent goes out unparsed; the client derives browser and system from it.
 - **Ending one** calls `revoke_family(..., reason="user_revoked", skip_expired=True)` under the user lock and writes the audit event `users.session_revoked` (`{"reason": "user_revoked", "family_id": <family id>}`) in the same commit. No password is asked: the caller holds a valid access token of the same account, and ending a session only takes access away. If nothing was revoked (another user's family, an unknown id, a family already revoked or expired) the answer is 404 `session_not_found`, the same in every case, so it reveals nothing about other users' ids. A repeat answers 404 too, so the route takes no `Idempotency-Key`. At most 30 per 15 minutes per user.
@@ -258,6 +258,87 @@ SMS and email codes are planned, not built. A new method:
 
 `mfa_methods.target` holds the phone number or the address. The answers already list methods (`methods`, `enrollable_methods`), so clients that read them need no change.
 
+## Admin session
+
+The admin API (`<API_PREFIX>/admin/*`, every module's `AdminContribution.router`) takes only admin access tokens; the decision is [ADR 0021](adr/0021-admin-session-audience-and-step-up.md). The admin sign-in is the public one with the audience `admin` (`src/app/modules/auth/service/admin_session.py`, the router files `admin_login.py`, `admin_refresh.py`, `admin_logout.py` and `admin_step_up.py`).
+
+| | Public | Admin |
+|---|---|---|
+| Routes | `/auth/login`, `/auth/login/mfa`, `/auth/refresh`, `/auth/logout` | `/admin/auth/login`, `/admin/auth/login/mfa`, `/admin/auth/refresh`, `/admin/auth/logout`, `/admin/auth/step-up` |
+| Access token `aud` | `JWT_AUDIENCE` | `<JWT_AUDIENCE>-admin` (`Settings.admin_audience`) |
+| Accepted by | `CurrentUser`, `OptionalUser`, `Idempotent` | `admin_access`, `AdminUser`, `AdminIdempotent`, `require_platform_permission` |
+| Sign-in | password, then the MFA step if the account has a factor | password, then always the MFA step; only with a platform role held now and a confirmed second factor |
+| Family end | `SESSION_MAX_LIFETIME_DAYS` (90 days) | `ADMIN_SESSION_MAX_HOURS` (8 hours) |
+| Idle timeout | none | `ADMIN_SESSION_IDLE_MINUTES` (10) without a sign-in, refresh or step-up |
+| Access token lifetime | `ACCESS_TOKEN_EXPIRE_MINUTES` (15) | `ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES` (5), less than the idle timeout |
+| Refresh cookie | `refresh_token`, `Path=<API_PREFIX>/auth` | `admin_refresh_token`, `Path=<API_PREFIX>/admin/auth` |
+| `sessions.audience`, `login_challenges.audience` | `user` | `admin` |
+
+```
+POST /admin/auth/login (password form)
+  ├─ the password check of the public login (rate limits, lock, Argon2, counter)
+  ├─ no platform role now, or no confirmed second factor
+  │     → 401 invalid_credentials, the answer of a wrong password; no failed attempt counted;
+  │       audit auth.admin_login_failed {reason: no_platform_role | no_mfa}
+  └─ 200 {mfa_required: true, challenge_token, expires_in, methods}, login_challenges row with audience admin
+POST /admin/auth/login/mfa {challenge_token, method, code}
+  ├─ the gate and checks of POST /auth/login/mfa, for a challenge of audience admin only
+  ├─ under the user lock: no platform role any more → 401 login_challenge_invalid,
+  │       audit auth.admin_login_failed {reason: no_platform_role, step: mfa}
+  └─ right code → auth.admin_login_success, admin session (auth_time = now, family end = now + 8 h)
+                   → LoginResponse + cookie admin_refresh_token
+```
+
+- **The guard.** `admin_access` (core, `src/app/core/contract/admin.py`) runs first on every route of a module's admin router: no bearer token, an invalid one or a token of the public API get 401 `unauthorized` with `WWW-Authenticate: Bearer`, without a database query. `AdminUser` (module `users`) then reads the account like `CurrentUser` (401 for a deleted, deactivated or admin-locked account or an outdated token, 403 `password_change_required`; the password is changed in the public API) and requires `mfa` in `amr`. A public route refuses an admin token with 401, because it checks the other audience.
+- **The audience separates everything.** The refresh, the logout and the MFA step filter `sessions` and `login_challenges` on their audience. An admin cookie presented to `POST /auth/refresh` is unknown there (401 `invalid_refresh_token`, nothing revoked), and the reverse; a public challenge at `POST /admin/auth/login/mfa` gets 401 `login_challenge_invalid`, and the reverse. The two cookies also have different names and paths, so a browser never sends one to the other's routes.
+- **Refresh** rotates like the public one ([Refresh rotation](#refresh-rotation), [Reuse interval](#reuse-interval)) and copies `auth_time`, `amr` and the family end; it never extends the 8 hours. Under the user lock and before the rotation it ends the session (revokes the family, audit event `auth.session_revoked` with actor `system`, log `auth.admin_session_ended`, 401 `invalid_refresh_token`, cookie cleared) in two cases:
+  - **idle** (`admin_idle_timeout`): the presented live row's last issuance, `greatest(created_at, auth_time)` on the database clock, lies more than `ADMIN_SESSION_IDLE_MINUTES` back. A sign-in and every refresh write a new row (`created_at`), and a step-up renews `auth_time`, so all three count as activity. An active client refreshes when its 5-minute access token runs out, well inside the window. The cookie's `Max-Age` is not cut to the window: a step-up does not rewrite the cookie, and the server-side check is the control ([ADR 0021, amendment](adr/0021-admin-session-audience-and-step-up.md#amendment-2026-12-19-idle-timeout));
+  - **no platform role** (`platform_role_ended`): the user holds no platform role any more.
+- **Ending it.** `POST /admin/auth/logout` revokes the admin session of the cookie and leaves the public session alone. Logout-all, a password change or reset, an admin lock, a deactivation and "Remove MFA" revoke admin sessions as well: those revocations do not look at the audience.
+- **Rate limits** are their own policies with the public values: `auth.admin_login.ip` (20 a minute), `auth.admin_login.ipv6_48` (100 a minute), `auth.admin_login.ip_username` (10 per 15 minutes), `auth.admin_login_mfa.ip` (20 a minute), `auth.admin_refresh.ip` (60 a minute) and the per-family refresh limit; the step-up has `auth.step_up.user` (10 per 15 minutes per admin).
+- **Not in OpenAPI.** The admin routes are mounted with `include_in_schema=False` (ADR 0020); the frontend contract is in [ADR 0021](adr/0021-admin-session-audience-and-step-up.md) and the route docstrings.
+
+## Step-up
+
+A `sensitive` permission ([permissions.md](permissions.md#declaring-permissions)) needs a second factor shown within the last `STEP_UP_MAX_AGE_MINUTES` (5). `require_platform_permission` checks it after the permission: `auth_time` of the admin token older than that gives 403 `step_up_required` (log `auth.step_up_required` with the `user_id` and the permission; not counted in `authz_denied_total`). The refusal comes before `AdminIdempotent`, so the request stored no key, and the client retries it with the same `Idempotency-Key` after the step-up.
+
+`POST /admin/auth/step-up` with `{method, code}` (the methods of the MFA step):
+
+1. takes the user lock; a deleted, deactivated or admin-locked account gets 401;
+2. refuses an active timed lock with 400 `wrong_mfa_code` without checking the code (no oracle while locked);
+3. sets `auth_time` of the family's live admin session to now (`renew_auth_time`, in the lock order `users` → `sessions` → `mfa_methods` → `mfa_recovery_codes`); without a live session, 401: the session ended;
+4. checks the code; a wrong or used code rolls the new `auth_time` back, counts like a wrong password (`users.login_failed`, `context` `step_up`, the same lock and lock notice) and answers 400 `wrong_mfa_code`, never 401, so a client does not refresh and replay it;
+5. a right code resets the failure counter, writes `auth.step_up` (`{"mfa": <method>}`), publishes the recovery-code notice for a recovery code, commits, and answers 200 with a new access token of the same session (`sid` unchanged, the new `auth_time`). The refresh cookie stays; later refreshes copy the new `auth_time`.
+
+Not `Idempotent`: the answer carries a credential.
+
+## Admin user management
+
+The users admin API under `<API_PREFIX>/admin/users` (module `users`: `service/admin_users.py` for the reads, `service/admin_actions.py` for the actions, one router file per route) lets platform staff see and change accounts. It needs an admin access token ([Admin session](#admin-session)) and the platform permissions the module declares:
+
+| Permission | Default roles | Routes |
+|---|---|---|
+| `users:user.read` | `admin`, `support` (and `superadmin`) | the list, the detail, the session list |
+| `users:user.manage` | `admin` (and `superadmin`); sensitive, implies `users:user.read` | every action; needs a [step-up](#step-up) |
+
+| Method | Path (under `/admin/users`) | Answer |
+|---|---|---|
+| GET | (the prefix itself) | `CountedPage[AdminUserListItem]` (`items`, `next_cursor`, `total`); `q` (1 to 100 characters, case-insensitive part of the username, email address or display name; `%`, `_` and the escape character count literally), `status` (repeatable, any of `active`, `deactivated`, `locked`, `unverified`, `password_change_required`; at most 5, a value twice counts once), `mfa` and `platform_role` (true or false), `role` (repeatable, any of the platform roles `superadmin`, `admin`, `support` held now; at most 3), `created_from`/`created_to` and `last_login_from`/`last_login_to` (RFC 3339 with an offset; `from` inclusive, `to` exclusive; a last-login bound never matches an account that has not signed in), `never_logged_in` (true or false; combinations: "List filters" below), `sort` (up to 3 keys `field:asc|desc` over `username`, `email`, `display_name`, `created_at`, `last_login_at`; empty values last; default newest first), `limit` (1 to 200 on this list), `cursor` ([module-features.md → Sorting and counting](module-features.md#sorting-and-counting)) |
+| GET | `/{user_id}` | `AdminUserResponse`: the list fields plus `locked_until`, `failed_login_attempts`, `mfa_methods`, `recovery_codes_remaining`, `updated_at` and `manage_block` |
+| GET | `/{user_id}/sessions` | `Page[AdminSessionResponse]`: the live sessions of both audiences, the fields of `GET /users/me/sessions` plus `audience` |
+| POST | `/{user_id}/lock`, `/unlock`, `/deactivate`, `/reactivate`, `/force-password-change`, `/verify-email` | 200 `AdminUserResponse`, also when nothing changed |
+| POST | `/{user_id}/password-reset` | 202; a reset link (1 hour) to the account's address, audit event `users.password_reset_sent`; 409 `account_unavailable` for a deactivated or admin-locked account; a timed lock (failed sign-ins) does not refuse, because the reset is the way out of it, as for `POST /auth/password/forgot` |
+| DELETE | `/{user_id}/mfa` | 204; "Remove MFA" ([Admin panel](#admin-panel)); an account without MFA: 204, nothing changes |
+| DELETE | `/{user_id}/sessions/{session_id}` | 204; ends one session family; 404 `session_not_found` |
+| DELETE | `/{user_id}/sessions` | 204; ends every session, admin sessions included |
+
+- **Guard rules.** Every action checks, under the user lock, in this order: the caller's own account gets 403 `own_account` (it is changed in the public API); an account that holds `superadmin`, now or scheduled, gets 403 `platform_account_protected` whoever asks (only the CLI changes those); an account with another platform role, now or scheduled, gets the same unless the caller holds `superadmin` now. The detail and every action answer carry `manage_block` (`own_account`, `platform_account_protected` or null) for the calling admin, so the frontend can disable what the API would refuse. The order of the refusals is the permission (`permission_denied`), the step-up (`step_up_required`), the account (`user_not_found`), then the guard.
+- **The actor is named.** Every action passes the admin's user id (`actor_id`), so its audit event has the actor type `admin` and the admin's pseudonym. The sqladmin panel calls the same functions without an actor: no guard and no person (known issue 47).
+- **A no-op commits.** An action that finds the account in the requested state ends its transaction with a commit, not a rollback, so the key row of `AdminIdempotent` survives and the answer is stored.
+- **Limits.** `users.admin_action.user`: 60 actions a minute per admin. The reads have no limit of their own.
+- **List filters.** Every filter given narrows the list (AND); the values of one repeated parameter (`status`, `role`) widen it (OR). Contradictions are a 422 `validation_error` at the parameter named, never an empty page: a range whose `from` is not before its `to` (equal is empty too, the range is half-open) at `query.created_to` or `query.last_login_to`, and `never_logged_in=true` with a last-login bound at `query.never_logged_in`. A time without an offset is a 422 at its parameter, an unknown `role` or `status` at `query.role.<n>` or `query.status.<n>`, too many values at `query.role` or `query.status`. `total` counts the matches of all filters. A cursor is bound to `sort` but not to the filters: with other filters it continues after the same row, as for `q` before.
+- **Search cost.** `q` is a substring match on `lower(...)` with `LIKE`, a sequential scan of `users` (known issue 48). The time filters have no index either: measured on 200,000 users, a month of `created_at` or a week of `last_login_at` takes 14 ms (count and page); an index brings it to 1.5 to 4 ms, but the unfiltered count is a 9 ms scan anyway, and an index on `last_login_at` would make every login's update of `users` a non-HOT update (known issue 48).
+
 ## Two kinds of lock
 
 | | Timed lock | Admin lock |
@@ -302,7 +383,7 @@ Refresh and the bulk revocations (`revoke_user_sessions`: logout-all, password r
 - **Inside the limiter.** A failed login commits its counter before it leaves the admission limiter, so the guesses queued behind it see the lock.
 - **Batches.** `auth.cleanup` commits after every batch (see Cleanup below).
 
-**Idempotency keys.** Register, forgot password, reset, verify, resend and the password and email changes accept `Idempotency-Key` ([api.md](api.md#idempotency-keys), [ADR 0014](adr/0014-idempotency-keys-in-postgres-same-transaction.md)); login, refresh, the logouts and the MFA routes do not, so no token, refresh cookie, TOTP secret or recovery code is ever stored or replayed. The key row commits with the flow's first commit, which decides what a retry with the same key sees:
+**Idempotency keys.** Register, forgot password, reset, verify, resend and the password and email changes accept `Idempotency-Key` ([api.md](api.md#idempotency-keys), [ADR 0014](adr/0014-idempotency-keys-in-postgres-same-transaction.md)); login, refresh, the logouts, the MFA routes and the admin sign-in with its step-up do not, so no token, refresh cookie, TOTP secret or recovery code is ever stored or replayed. The key row commits with the flow's first commit, which decides what a retry with the same key sees:
 
 - Forgot password commits at the same point on every path, also for an unknown address where nothing is written: the commit decides whether a parallel request with the same key gets 409 or a replay, so a later commit would tell unknown from known addresses.
 - A refusal before any commit (a refused token in the reset's pre-check or on verify, a token of a blocked account, `user_exists`, `email_already_verified`, `password_change_required`) leaves no key; the retry runs again and answers alike.
@@ -362,11 +443,11 @@ The sqladmin panel at `/admin` is mounted when `ADMIN_ENABLED` is true (unset me
 | Remove MFA | deletes every MFA method and recovery code, ends all sessions and revokes the user's platform roles (reason `mfa_removed_by_admin`); skips users without MFA (audit event `users.mfa_disabled`, details `{"reason": "admin"}` plus the counts, `revoked_platform_roles` included; notice mail) |
 | Revoke selected (sessions) | revokes the selected sessions |
 
-Each user or session is one transaction in the lock order above, and each writes an audit event with the actor type `admin`. The panel has one shared login, so the event names no admin; the admin session of roadmap M2.6 adds the person. A row that no longer exists is skipped. There is no create or delete; account deletion is a later GDPR flow. CSRF protection: the session cookie is `SameSite=Strict`, `HttpOnly` and `Secure` outside `dev`/`unittest` (8 hours), and a Fetch Metadata guard answers 403 to every state-changing admin request without `Sec-Fetch-Site: same-origin` (`src/app/core/admin.py`, [ADR 0006](adr/0006-slim-admin-via-services.md)).
+Each user or session is one transaction in the lock order above, and each writes an audit event with the actor type `admin`. The service functions take the acting admin's user id (`actor_id`), which becomes the event's actor; the sqladmin panel has one shared login and passes none, so its events name no admin until ForwardAuth replaces that login (known issue 47). A row that no longer exists is skipped. There is no create or delete; account deletion is a later GDPR flow. CSRF protection: the session cookie is `SameSite=Strict`, `HttpOnly` and `Secure` outside `dev`/`unittest` (8 hours), and a Fetch Metadata guard answers 403 to every state-changing admin request without `Sec-Fetch-Site: same-origin` (`src/app/core/admin.py`, [ADR 0006](adr/0006-slim-admin-via-services.md)).
 
 ## Cross-site requests
 
-`POST /auth/login`, `/auth/refresh`, `/auth/logout` and `/auth/logout-all` set or clear the refresh cookie. A page on another site must not be able to call them in the user's browser. The danger is mainly login CSRF: the attacker signs the victim into the attacker's own account. The route dependency `SameSiteOnly` (`src/app/core/csrf.py`) runs before the rate limits and answers 403 `cross_site_request` unless one of these holds:
+`POST /auth/login`, `/auth/refresh`, `/auth/logout` and `/auth/logout-all` set or clear the refresh cookie, and so do `POST /admin/auth/login`, `/admin/auth/login/mfa`, `/admin/auth/refresh` and `/admin/auth/logout` for the admin cookie. A page on another site must not be able to call them in the user's browser. The danger is mainly login CSRF: the attacker signs the victim into the attacker's own account. The route dependency `SameSiteOnly` (`src/app/core/csrf.py`) runs before the rate limits and answers 403 `cross_site_request` unless one of these holds:
 
 1. `Origin` is one of `CORS_ORIGINS`: a trusted frontend, even on another site. Outside `dev` and `unittest` the startup guard accepts only `https` origins there.
 2. `Sec-Fetch-Site` is `same-origin` or `none` (the user typed the URL). Every other value is refused: `cross-site`, and also `same-site`, because a sibling subdomain (a status page, a tool host, a taken-over CNAME) is not trusted. A frontend on another origin of the same site passes through rule 1.
@@ -396,6 +477,7 @@ Implemented:
 - Security headers on every response, the 500 included: `Content-Security-Policy: frame-ancestors 'none'`, plus `default-src 'none'` and `Cache-Control: no-store` under `API_PREFIX`; a validated request id; the client IP only from the ASGI scope, with proxy headers trusted only from `FORWARDED_ALLOW_IPS`.
 - CORS origins from `CORS_ORIGINS`; `*` is refused because credentials are allowed. Methods and request headers are a fixed list in `src/app/main.py` (`CORS_METHODS`, `CORS_HEADERS`).
 - Login CSRF protection on the routes that set or clear the refresh cookie ([Cross-site requests](#cross-site-requests)).
+- A separate admin session: its own token audience, cookie and 8-hour end, sign-in only with a platform role and a second factor, and a step-up for `sensitive` permissions ([Admin session](#admin-session), [Step-up](#step-up)).
 - A startup guard outside `dev` and `unittest` ([README → Configuration](../README.md#configuration)).
 - OpenAPI docs are off in `prod`. The container runs as a non-root user.
 

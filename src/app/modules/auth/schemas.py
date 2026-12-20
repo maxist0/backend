@@ -104,6 +104,15 @@ LoginResult = Annotated[
 ]
 
 
+class StepUpRequest(BaseModel):
+    """A second factor for the admin session's step-up."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: MfaCodeMethod
+    code: MfaCode
+
+
 class MfaLoginRequest(BaseModel):
     """The MFA step of a sign-in: the challenge and one code."""
 

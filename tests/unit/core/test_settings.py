@@ -404,6 +404,74 @@ class TestCleanupRetention:
         )
 
 
+class TestAdminSessionSettings:
+    def test_defaults(self, settings_factory: SettingsFactory) -> None:
+        settings = settings_factory()
+
+        assert (
+            settings.ADMIN_SESSION_MAX_HOURS,
+            settings.STEP_UP_MAX_AGE_MINUTES,
+            settings.ADMIN_SESSION_IDLE_MINUTES,
+            settings.ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES,
+        ) == (8, 5, 10, 5)
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("ADMIN_SESSION_MAX_HOURS", 0),
+            ("ADMIN_SESSION_MAX_HOURS", 25),
+            ("STEP_UP_MAX_AGE_MINUTES", 0),
+            ("STEP_UP_MAX_AGE_MINUTES", 31),
+        ],
+    )
+    def test_values_outside_the_bounds_are_rejected(
+        self, settings_factory: SettingsFactory, name: str, value: int
+    ) -> None:
+        with pytest.raises(ValidationError, match=name):
+            settings_factory(**{name: value})
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("ADMIN_SESSION_MAX_HOURS", 1),
+            ("ADMIN_SESSION_MAX_HOURS", 24),
+            ("STEP_UP_MAX_AGE_MINUTES", 1),
+            ("STEP_UP_MAX_AGE_MINUTES", 30),
+        ],
+    )
+    def test_the_bounds_themselves_are_accepted(
+        self, settings_factory: SettingsFactory, name: str, value: int
+    ) -> None:
+        """Control: the rejections above are caused by the bound only."""
+        assert getattr(settings_factory(**{name: value}), name) == value
+
+    @pytest.mark.parametrize(("access", "idle"), [(5, 5), (10, 5)])
+    def test_an_admin_token_outliving_the_idle_window_is_rejected(
+        self, settings_factory: SettingsFactory, access: int, idle: int
+    ) -> None:
+        with pytest.raises(ValidationError, match="ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES"):
+            settings_factory(
+                ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES=access,
+                ADMIN_SESSION_IDLE_MINUTES=idle,
+            )
+
+    def test_an_admin_token_just_inside_the_idle_window_is_accepted(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        settings = settings_factory(
+            ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES=4, ADMIN_SESSION_IDLE_MINUTES=5
+        )
+
+        assert settings.ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES == 4
+
+    def test_the_admin_audience_follows_jwt_audience(
+        self, settings_factory: SettingsFactory
+    ) -> None:
+        assert settings_factory(JWT_AUDIENCE="shop-api").admin_audience == (
+            "shop-api-admin"
+        )
+
+
 class TestSessionMaxLifetime:
     def test_default_is_ninety_days(self, settings_factory: SettingsFactory) -> None:
         assert settings_factory().SESSION_MAX_LIFETIME_DAYS == 90

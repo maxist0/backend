@@ -11,7 +11,7 @@ from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core import Base, CreatedAt, UUIDPrimaryKey, value_enum
-from app.modules.users.models import LoginMethod
+from app.modules.users.models import LoginMethod, SessionAudience
 
 
 class LoginChallenge(UUIDPrimaryKey, CreatedAt, Base):
@@ -46,6 +46,13 @@ class LoginChallenge(UUIDPrimaryKey, CreatedAt, Base):
     # event; NULL on challenges opened before the column existed.
     login_method: Mapped[LoginMethod | None] = mapped_column(
         value_enum(LoginMethod, length=16), nullable=True
+    )
+    # The sign-in this challenge belongs to: only the MFA step of the same
+    # audience completes it.
+    audience: Mapped[SessionAudience] = mapped_column(
+        value_enum(SessionAudience, length=16),
+        nullable=False,
+        server_default=SessionAudience.USER.value,
     )
 
     __table_args__ = (

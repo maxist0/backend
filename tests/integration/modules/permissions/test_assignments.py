@@ -24,7 +24,7 @@ from tests.helpers import (
     audit_events_mentioning,
     bearer,
     db_clock,
-    forge_mfa_access_token,
+    forge_admin_access_token,
     idempotency_rows,
     insert_platform_role,
     keyed,
@@ -110,7 +110,6 @@ def root(person: PersonFactory) -> Person:
     return person("root", "superadmin")
 
 
-@pytest.mark.usefixtures("open_admin")
 class TestGrant:
     def test_a_grant_answers_201_and_the_role_counts_from_then_on(
         self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
@@ -140,7 +139,7 @@ class TestGrant:
         )
         assert str(row["id"]) == body["id"]
         # The new holder sees it on the next request.
-        me = client.get(ME, headers=bearer(forge_mfa_access_token(bob)))
+        me = client.get(ME, headers=bearer(forge_admin_access_token(bob)))
         assert me.json()["roles"] == ["admin"]
 
     def test_a_grant_is_audited_with_role_and_assignment_but_not_the_free_text(
@@ -184,7 +183,7 @@ class TestGrant:
         assert body["status"] == "scheduled"
         assert datetime.fromisoformat(body["starts_at"]) == start
         assert datetime.fromisoformat(body["ends_at"]) == end
-        me = client.get(ME, headers=bearer(forge_mfa_access_token(bob)))
+        me = client.get(ME, headers=bearer(forge_admin_access_token(bob)))
         assert me.json() == {"roles": [], "permissions": []}
 
     def test_a_start_in_the_past_counts_as_now(
@@ -482,7 +481,6 @@ class TestGrant:
         assert _grant(client, other, str(uuid.uuid4())).status_code == 404
 
 
-@pytest.mark.usefixtures("open_admin")
 class TestIdempotentReplay:
     def test_a_retry_replays_the_201_and_grants_once(
         self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
@@ -544,14 +542,13 @@ class TestIdempotentReplay:
         assert "Idempotent-Replayed" not in retry.headers
 
 
-@pytest.mark.usefixtures("open_admin")
 class TestRevoke:
     def test_revoking_an_active_role_ends_it_now_and_the_holder_loses_access(
         self, client: TestClient, db: Db, root: Person, eligible: EligibleFactory
     ) -> None:
         bob = eligible("bob")
         assignment = _grant(client, root, bob, "support").json()
-        bob_token = forge_mfa_access_token(bob)
+        bob_token = forge_admin_access_token(bob)
         catalogue = f"{PERMISSIONS_ADMIN}/catalogue"
         assert client.get(catalogue, headers=bearer(bob_token)).status_code == 200
         before = db_clock(db)
@@ -732,7 +729,6 @@ class TestRevoke:
         assert r.status_code == 422, r.text
 
 
-@pytest.mark.usefixtures("open_admin")
 class TestList:
     def test_the_default_list_holds_active_and_scheduled_assignments_newest_first(
         self, client: TestClient, db: Db, root: Person, person: PersonFactory

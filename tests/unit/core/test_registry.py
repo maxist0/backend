@@ -1,11 +1,14 @@
 """`build_registry`: the declarations of every module, checked at startup."""
 
 import re
+import time
+import uuid
 from enum import StrEnum
 from types import ModuleType
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from app import main
@@ -19,6 +22,8 @@ from app.core import (
     Permission,
     RuntimeSetting,
     Subscription,
+    create_access_token,
+    get_settings,
     task,
 )
 from app.core.audit import CoreAuditEvent
@@ -296,7 +301,18 @@ class TestRefusals:
 
 
 class TestAdminRoutes:
-    def test_a_module_admin_router_is_mounted_but_refuses_until_m2_6(
+    def _client(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        settings_factory: SettingsFactory,
+        admin: AdminContribution,
+    ) -> tuple[FastAPI, TestClient]:
+        module = _module("notes", admin=admin)
+        monkeypatch.setattr(main, "MODULES", (*MODULES, module))
+        app = main.create_app(settings_factory())
+        return app, new_test_client(app)
+
+    def test_a_module_admin_router_needs_an_admin_access_token(
         self, monkeypatch: pytest.MonkeyPatch, settings_factory: SettingsFactory
     ) -> None:
         admin_router = APIRouter(prefix="/notes")
@@ -305,14 +321,48 @@ class TestAdminRoutes:
         async def list_notes() -> list[str]:
             return ["secret"]
 
-        module = _module("notes", admin=AdminContribution(router=admin_router))
-        monkeypatch.setattr(main, "MODULES", (*MODULES, module))
-        app = main.create_app(settings_factory())
+        app, client = self._client(
+            monkeypatch, settings_factory, AdminContribution(router=admin_router)
+        )
+        settings = get_settings()
 
-        r = new_test_client(app).get("/api/v1/admin/notes/notes/")
+        def token(audience: str) -> dict[str, str]:
+            issued = create_access_token(
+                str(uuid.uuid7()),
+                str(uuid.uuid7()),
+                amr=("pwd", "otp", "mfa"),
+                audience=audience,
+                auth_time=int(time.time()),
+            )
+            return {"Authorization": f"Bearer {issued}"}
 
-        assert r.status_code == 404
-        assert "secret" not in r.text
+        for headers in ({}, token(settings.JWT_AUDIENCE)):
+            r = client.get("/api/v1/admin/notes/notes/", headers=headers)
+            assert r.status_code == 401, r.text
+            assert r.headers["www-authenticate"] == "Bearer"
+            assert "secret" not in r.text
+        r = client.get(
+            "/api/v1/admin/notes/notes/", headers=token(settings.admin_audience)
+        )
+        assert r.json() == ["secret"]
         assert not any(
             path.startswith("/api/v1/admin") for path in app.openapi()["paths"]
         )
+
+    def test_a_sign_in_router_is_mounted_without_the_guard(
+        self, monkeypatch: pytest.MonkeyPatch, settings_factory: SettingsFactory
+    ) -> None:
+        sign_in_router = APIRouter()
+
+        @sign_in_router.post("/hello")
+        async def hello() -> list[str]:
+            return ["hi"]
+
+        app, client = self._client(
+            monkeypatch,
+            settings_factory,
+            AdminContribution(sign_in_router=sign_in_router),
+        )
+
+        assert client.post("/api/v1/admin/notes/hello").json() == ["hi"]
+        assert "/api/v1/admin/notes/hello" not in app.openapi()["paths"]

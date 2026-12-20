@@ -1,9 +1,11 @@
 """Who may call the admin routes of the permissions module.
 
-Every route needs a valid access token. Every route but `/me` also needs a
-platform permission held right now, and a session that signed in with a second
-factor (`amr` contains `mfa`). Until the admin session exists (Roadmap M2.6)
-the routes sit behind `admin_access`, which refuses everything with 404.
+Every route needs an admin access token (`admin_access`, ADR 0021): the
+admin audience and `mfa` in `amr`; a token of the public API is refused with
+401. Every route but `/me` also needs a platform permission held right now.
+The routes that grant and revoke check the sensitive permission
+`permissions:platform_role.assign` and so also need a step-up: a second
+factor shown within `STEP_UP_MAX_AGE_MINUTES`.
 """
 
 import uuid
@@ -13,20 +15,21 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
+from app.core import get_settings
 from tests.helpers import (
     PERMISSIONS_ADMIN,
     PLATFORM_ROLE_ASSIGNMENTS,
     CapturedEmails,
     Db,
+    admin_sign_in,
     assert_problem,
     bearer,
     enrol_totp,
     forge_access_token,
+    forge_admin_access_token,
     forge_mfa_access_token,
     insert_platform_role,
-    jwt_secret,
     mfa_step,
-    next_totp_code,
     password_step,
     register_verified,
     user_id_of,
@@ -48,7 +51,7 @@ ALL_ROUTES: list[Route] = [
     ("POST", LIST, GRANT_BODY),
     ("POST", REVOKE, {}),
 ]
-# Every route that checks a permission; `/me` only needs a signed-in user.
+# Every route that checks a permission; `/me` only needs a signed-in admin.
 GUARDED: list[Route] = ALL_ROUTES[1:]
 READ_ROUTES: list[Route] = GUARDED[:2]
 ASSIGN_ROUTES: list[Route] = GUARDED[2:]
@@ -69,7 +72,12 @@ def _ids(routes: list[Route]) -> list[str]:
     ]
 
 
-@pytest.mark.usefixtures("open_admin")
+def _stale() -> datetime:
+    """An `auth_time` just older than the step-up window."""
+    minutes = get_settings().STEP_UP_MAX_AGE_MINUTES
+    return datetime.now(UTC) - timedelta(minutes=minutes, seconds=5)
+
+
 class TestAuthentication:
     @pytest.mark.parametrize("route", ALL_ROUTES, ids=_ids(ALL_ROUTES))
     def test_no_token_is_refused(self, client: TestClient, route: Route) -> None:
@@ -87,18 +95,26 @@ class TestAuthentication:
         assert _call(client, route, token).status_code == 401
 
     @pytest.mark.parametrize("route", ALL_ROUTES, ids=_ids(ALL_ROUTES))
+    def test_a_public_token_is_refused_even_for_a_superadmin(
+        self, client: TestClient, person: PersonFactory, route: Route
+    ) -> None:
+        """The audience is checked first: a public token never reaches a route."""
+        root = person("root", "superadmin")
+
+        r = _call(client, route, forge_mfa_access_token(root.id))
+
+        assert r.status_code == 401, r.text
+        assert r.json()["code"] == "unauthorized"
+        assert r.headers["www-authenticate"].startswith("Bearer")
+
+    @pytest.mark.parametrize("route", ALL_ROUTES, ids=_ids(ALL_ROUTES))
     def test_an_expired_token_is_refused_even_for_a_role_holder(
         self, client: TestClient, person: PersonFactory, route: Route
     ) -> None:
         root = person("root", "superadmin")
         past = datetime.now(UTC) - timedelta(hours=1)
-        token = forge_access_token(
-            root.id,
-            secret=jwt_secret(),
-            amr=["pwd", "otp", "mfa"],
-            iat=past,
-            nbf=past,
-            exp=past + timedelta(minutes=5),
+        token = forge_admin_access_token(
+            root.id, iat=past, nbf=past, exp=past + timedelta(minutes=5)
         )
 
         assert _call(client, route, token).status_code == 401
@@ -108,7 +124,12 @@ class TestAuthentication:
         self, client: TestClient, person: PersonFactory, route: Route
     ) -> None:
         root = person("root", "superadmin")
-        token = forge_access_token(root.id, secret="x" * 64, amr=["pwd", "otp", "mfa"])
+        token = forge_access_token(
+            root.id,
+            secret="x" * 64,
+            aud=get_settings().admin_audience,
+            amr=["pwd", "otp", "mfa"],
+        )
 
         assert _call(client, route, token).status_code == 401
 
@@ -117,12 +138,29 @@ class TestAuthentication:
         self, client: TestClient, route: Route
     ) -> None:
         assert (
-            _call(client, route, forge_mfa_access_token(str(uuid.uuid4()))).status_code
+            _call(
+                client, route, forge_admin_access_token(str(uuid.uuid4()))
+            ).status_code
             == 401
         )
 
+    @pytest.mark.parametrize("route", ALL_ROUTES, ids=_ids(ALL_ROUTES))
+    @pytest.mark.parametrize("role", ["superadmin", None])
+    def test_an_admin_token_without_a_second_factor_is_refused(
+        self, client: TestClient, person: PersonFactory, route: Route, role: str | None
+    ) -> None:
+        """Every admin session showed a second factor; a token without one is forged.
 
-@pytest.mark.usefixtures("open_admin")
+        The same 401 with or without a role, so the answer tells nothing.
+        """
+        holder = person("holder", role)
+        password_only = forge_admin_access_token(holder.id, amr=["pwd"])
+
+        r = _call(client, route, password_only)
+
+        assert r.status_code == 401, r.text
+
+
 class TestPermission:
     @pytest.mark.parametrize("route", GUARDED, ids=_ids(GUARDED))
     def test_a_user_without_a_role_is_refused(
@@ -133,37 +171,6 @@ class TestPermission:
         r = _call(client, route, nobody.token)
 
         assert_problem(r, 403, "permission_denied")
-        assert r.headers["content-type"] == "application/problem+json"
-        assert r.json()["request_id"] == r.headers["X-Request-ID"]
-
-    @pytest.mark.parametrize("route", GUARDED, ids=_ids(GUARDED))
-    def test_without_a_role_the_answer_does_not_depend_on_the_second_factor(
-        self, client: TestClient, person: PersonFactory, route: Route
-    ) -> None:
-        """Whoever holds nothing learns nothing about MFA from the answer."""
-        nobody = person("nobody")
-        password_only = forge_access_token(nobody.id, secret=jwt_secret(), amr=["pwd"])
-
-        r = _call(client, route, password_only)
-
-        assert_problem(r, 403, "permission_denied")
-
-    @pytest.mark.parametrize("route", GUARDED, ids=_ids(GUARDED))
-    @pytest.mark.parametrize("role", ["superadmin", "admin", "support"])
-    def test_a_holder_without_a_second_factor_is_refused(
-        self, client: TestClient, person: PersonFactory, route: Route, role: str
-    ) -> None:
-        """Platform permissions count only in a session that proved a second factor."""
-        holder = person("holder", role)
-        password_only = forge_access_token(holder.id, secret=jwt_secret(), amr=["pwd"])
-
-        r = _call(client, route, password_only)
-
-        # `assign` routes: a role without it is refused on the permission first.
-        if route in ASSIGN_ROUTES and role != "superadmin":
-            assert_problem(r, 403, "permission_denied")
-        else:
-            assert_problem(r, 403, "mfa_required")
         assert r.headers["content-type"] == "application/problem+json"
         assert r.json()["request_id"] == r.headers["X-Request-ID"]
 
@@ -297,45 +304,71 @@ class TestPermission:
         assert counted() == before + 1
 
 
-@pytest.mark.usefixtures("open_admin")
-def test_a_real_login_with_a_second_factor_opens_the_routes(
-    client: TestClient, db: Db, captured_emails: CapturedEmails
-) -> None:
-    """The same chain without forged claims: password step, TOTP step, token."""
-    register_verified(client, captured_emails)
-    enrolled = enrol_totp(client)
-    insert_platform_role(db, user_id_of(db, "alice"), "support")
+class TestStepUp:
+    """`permissions:platform_role.assign` is sensitive: it needs a recent factor."""
 
-    # The setup's own session signed in with the password only.
-    r = client.get(CATALOGUE, headers=bearer(enrolled.access))
-    assert_problem(r, 403, "mfa_required")
-
-    challenge = password_step(client)
-    r = mfa_step(client, challenge, next_totp_code(enrolled.secret))
-    assert r.status_code == 200, r.text
-    r = client.get(CATALOGUE, headers=bearer(r.json()["access_token"]))
-
-    assert r.status_code == 200, r.text
-
-
-class TestAdminSessionStillMissing:
-    """Without `admin_access` replaced (no `open_admin`): the real state."""
-
-    @pytest.mark.parametrize("route", ALL_ROUTES, ids=_ids(ALL_ROUTES))
-    def test_every_route_answers_404_even_for_a_superadmin(
+    @pytest.mark.parametrize("route", ASSIGN_ROUTES, ids=_ids(ASSIGN_ROUTES))
+    def test_a_stale_second_factor_is_refused_with_step_up_required(
         self, client: TestClient, person: PersonFactory, route: Route
     ) -> None:
         root = person("root", "superadmin")
+        stale = forge_admin_access_token(root.id, auth_time=_stale())
 
-        r = _call(client, route, root.token)
+        r = _call(client, route, stale)
 
-        assert_problem(r, 404, "not_found")
+        assert_problem(r, 403, "step_up_required")
+        assert r.headers["content-type"] == "application/problem+json"
 
-    @pytest.mark.parametrize("route", ALL_ROUTES, ids=_ids(ALL_ROUTES))
-    def test_and_the_answer_is_the_same_without_a_token(
-        self, client: TestClient, route: Route
+    @pytest.mark.parametrize("route", ASSIGN_ROUTES, ids=_ids(ASSIGN_ROUTES))
+    def test_the_permission_is_checked_before_the_step_up(
+        self, client: TestClient, person: PersonFactory, route: Route
     ) -> None:
-        """Nothing about the routes or the caller leaks while the panel is closed."""
-        r = _call(client, route, None)
+        """A caller without the permission learns nothing about the step-up."""
+        staff = person("staff", "admin")
+        stale = forge_admin_access_token(staff.id, auth_time=_stale())
 
-        assert r.status_code == 404, r.text
+        assert_problem(_call(client, route, stale), 403, "permission_denied")
+
+    @pytest.mark.parametrize("route", [ALL_ROUTES[0], *READ_ROUTES])
+    def test_a_route_without_a_sensitive_permission_needs_no_step_up(
+        self, client: TestClient, person: PersonFactory, route: Route
+    ) -> None:
+        root = person("root", "superadmin")
+        stale = forge_admin_access_token(root.id, auth_time=_stale())
+
+        assert _call(client, route, stale).status_code == 200
+
+    def test_a_second_factor_inside_the_window_passes(
+        self, client: TestClient, person: PersonFactory
+    ) -> None:
+        root = person("root", "superadmin")
+        minutes = get_settings().STEP_UP_MAX_AGE_MINUTES
+        recent = forge_admin_access_token(
+            root.id,
+            auth_time=datetime.now(UTC) - timedelta(minutes=minutes, seconds=-30),
+        )
+
+        assert_problem(_call(client, ASSIGN_ROUTES[0], recent), 404, "user_not_found")
+
+
+def test_a_real_admin_sign_in_with_a_second_factor_opens_the_routes(
+    client: TestClient, db: Db, captured_emails: CapturedEmails
+) -> None:
+    """The same chain without forged claims: the admin sign-in, then a route."""
+    register_verified(client, captured_emails)
+    enrolled = enrol_totp(client)
+    insert_platform_role(db, user_id_of(db, "alice"), "support")
+    # A public session with a second factor does not open the admin. A
+    # recovery code here: the admin sign-in below spends the next TOTP step.
+    challenge = password_step(client)
+    r = mfa_step(client, challenge, enrolled.recovery_codes[0], "recovery_code")
+    assert r.status_code == 200, r.text
+    client.cookies.clear()
+    assert client.get(
+        CATALOGUE, headers=bearer(r.json()["access_token"])
+    ).status_code == (401)
+
+    admin = admin_sign_in(client, "alice", enrolled.secret)
+    r = client.get(CATALOGUE, headers=bearer(admin.access))
+
+    assert r.status_code == 200, r.text

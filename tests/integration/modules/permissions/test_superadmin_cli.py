@@ -15,7 +15,7 @@ from tests.helpers import (
     Db,
     audit_events,
     bearer,
-    forge_mfa_access_token,
+    forge_admin_access_token,
     insert_platform_role,
     register_verified,
     user_id_of,
@@ -86,7 +86,6 @@ class TestSet:
 
         assert len(_assignments(db, alice)) == 1
 
-    @pytest.mark.usefixtures("open_admin")
     def test_the_new_superadmin_can_use_the_admin_api_with_a_second_factor(
         self, client: TestClient, eligible: EligibleFactory
     ) -> None:
@@ -94,7 +93,7 @@ class TestSet:
         cli.main(["superadmin", "set", EMAIL])
 
         r = client.get(
-            f"{PERMISSIONS_ADMIN}/me", headers=bearer(forge_mfa_access_token(alice))
+            f"{PERMISSIONS_ADMIN}/me", headers=bearer(forge_admin_access_token(alice))
         )
 
         assert r.json()["roles"] == ["superadmin"]

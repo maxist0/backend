@@ -1,4 +1,9 @@
-"""Refresh-token sessions: creation, rotation with reuse detection, logout."""
+"""Refresh-token sessions: creation, rotation with reuse detection, logout.
+
+Every flow serves one audience: the public sign-in (`SessionAudience.USER`)
+or the admin sign-in (`ADMIN`); a token of the other is unknown to it. See
+`documentation/authentication.md#admin-session`.
+"""
 
 import secrets
 import uuid
@@ -12,11 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import (
     ActorType,
+    AuditValue,
     create_access_token,
     get_logger,
     get_settings,
     hash_token,
     hit,
+    platform_roles,
     utcnow,
 )
 from app.modules.auth.errors import InvalidRefreshTokenError, SessionNotFoundError
@@ -24,7 +31,7 @@ from app.modules.auth.service._shared import AMR_PASSWORD, AuditEventType, audit
 from app.modules.users import User
 from app.modules.users import crud as users_crud
 from app.modules.users.errors import InvalidCredentialsError
-from app.modules.users.models import Session
+from app.modules.users.models import Session, SessionAudience
 from app.modules.users.service import (
     DEVICE_HEADER_MAX_LENGTH,
     USER_AGENT_MAX_LENGTH,
@@ -50,12 +57,60 @@ _REPLACED_REASONS = frozenset({"rotated", "superseded"})
 
 @dataclass(frozen=True)
 class SessionFamily:
-    """The rotation family of one login: its id, its absolute end and `amr`."""
+    """The rotation family of one login: what every session of it shares."""
 
     id: uuid.UUID
+    # The family's absolute end.
     expires_at: datetime
     # How the login was authenticated (RFC 8176), e.g. `("pwd",)`.
     amr: tuple[str, ...]
+    # The last proof of authentication: the login or the latest step-up.
+    auth_time: datetime
+    audience: SessionAudience
+
+
+@dataclass(frozen=True)
+class AccessToken:
+    """An access token and its lifetime in seconds, as encoded in its `exp`."""
+
+    token: str
+    expires_in: int
+
+
+def issue_access_token(
+    user_id: uuid.UUID, family: SessionFamily, now: datetime
+) -> AccessToken:
+    """Sign an access token of the family; it never outlives the family.
+
+    The audience is the family's: `JWT_AUDIENCE` for a public session,
+    `Settings.admin_audience` for an admin session, whose tokens live
+    `ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES` instead of `ACCESS_TOKEN_EXPIRE_MINUTES`.
+    """
+    settings = get_settings()
+    admin = family.audience is SessionAudience.ADMIN
+    minutes = (
+        settings.ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES
+        if admin
+        else settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    )
+    lifetime = max(
+        timedelta(0), min(timedelta(minutes=minutes), family.expires_at - now)
+    )
+    audience = settings.admin_audience if admin else settings.JWT_AUDIENCE
+    token = create_access_token(
+        str(user_id),
+        str(family.id),
+        lifetime,
+        amr=family.amr,
+        audience=audience,
+        auth_time=int(family.auth_time.timestamp()),
+    )
+    return AccessToken(token, int(lifetime.total_seconds()))
+
+
+def audience_details(audience: SessionAudience) -> dict[str, AuditValue]:
+    """Audit details naming an admin session; empty for a public one."""
+    return {"audience": audience.value} if audience is SessionAudience.ADMIN else {}
 
 
 @dataclass(frozen=True)
@@ -78,6 +133,7 @@ async def create_session_tokens(
     session_id: uuid.UUID | None = None,
     *,
     amr: tuple[str, ...] = AMR_PASSWORD,
+    audience: SessionAudience = SessionAudience.USER,
 ) -> SessionTokens:
     """Create an access token and a refresh token (persisted as a session).
 
@@ -94,6 +150,9 @@ async def create_session_tokens(
         session_id: The id the rotated predecessor already points at.
         amr: How a new login was authenticated; a rotation keeps the
             family's.
+        audience: The sign-in of a new login: an admin family ends
+            `ADMIN_SESSION_MAX_HOURS` after it, a public one
+            `SESSION_MAX_LIFETIME_DAYS`. A rotation keeps the family's.
 
     Returns:
         The access token, the raw refresh token and the lifetimes of both.
@@ -108,21 +167,19 @@ async def create_session_tokens(
     settings = get_settings()
     now = utcnow()
     if family is None:
+        lifetime = (
+            timedelta(hours=settings.ADMIN_SESSION_MAX_HOURS)
+            if audience is SessionAudience.ADMIN
+            else timedelta(days=settings.SESSION_MAX_LIFETIME_DAYS)
+        )
         family = SessionFamily(
             id=uuid.uuid7(),
-            expires_at=now + timedelta(days=settings.SESSION_MAX_LIFETIME_DAYS),
+            expires_at=now + lifetime,
             amr=amr,
+            auth_time=now,
+            audience=audience,
         )
-    access_lifetime = max(
-        timedelta(0),
-        min(
-            timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-            family.expires_at - now,
-        ),
-    )
-    access_token = create_access_token(
-        str(user.id), str(family.id), access_lifetime, amr=family.amr
-    )
+    access = issue_access_token(user.id, family, now)
 
     # The raw token goes to the client only; the session stores its hash.
     raw_refresh = secrets.token_urlsafe(32)
@@ -137,6 +194,9 @@ async def create_session_tokens(
         expires_at=refresh_expires_at,
         family_expires_at=family.expires_at,
         amr=list(family.amr),
+        audience=family.audience,
+        # Always explicit: the column's server default would renew the proof.
+        auth_time=family.auth_time,
         device_id=bounded_header(request, "x-device-id", DEVICE_HEADER_MAX_LENGTH),
         device_name=bounded_header(request, "x-device-name", DEVICE_HEADER_MAX_LENGTH),
         ip_address=request.client.host if request and request.client else None,
@@ -146,9 +206,9 @@ async def create_session_tokens(
     await db.commit()
 
     return SessionTokens(
-        access_token=access_token,
+        access_token=access.token,
         refresh_token=raw_refresh,
-        expires_in=int(access_lifetime.total_seconds()),
+        expires_in=access.expires_in,
         refresh_max_age=max(0, int((refresh_expires_at - now).total_seconds())),
     )
 
@@ -183,11 +243,19 @@ async def refresh_session(
     db: AsyncSession,
     raw_token: str,
     request: Request | None = None,
+    *,
+    audience: SessionAudience = SessionAudience.USER,
 ) -> SessionTokens:
     """Rotate a refresh token under the user lock; revoke the family on reuse.
 
     See `documentation/authentication.md#refresh-rotation` and
     `#reuse-interval`.
+
+    Args:
+        db: The request's session; committed here.
+        raw_token: The refresh cookie's value.
+        request: For the session's client data and the audit rows.
+        audience: The sign-in of the route; a token of the other is unknown.
 
     Returns:
         The tokens of the successor session.
@@ -195,13 +263,14 @@ async def refresh_session(
     Raises:
         InvalidRefreshTokenError: The token is unknown, expired (its family
             ended included), revoked or reused, or the account is inactive
-            or admin-locked.
+            or admin-locked; for an admin session also when the user holds
+            no platform role any more.
         RateLimitedError: More than 10 refreshes in a minute for the
             token's session family (live tokens only); nothing was changed.
     """
     token_hash_val = hash_token(raw_token)
 
-    owner = await users_crud.get_session_owner(db, token_hash_val)
+    owner = await users_crud.get_session_owner(db, token_hash_val, audience)
     if owner is None:
         raise InvalidRefreshTokenError
     # Only a live token is counted: a rotated one must always reach the reuse
@@ -233,11 +302,15 @@ async def refresh_session(
         # Before the refusal, which would roll the revocation back.
         await db.commit()
         raise InvalidRefreshTokenError
+    if audience is SessionAudience.ADMIN:
+        await _end_admin_family_if_over(db, owner, token_hash_val, user.id, request)
 
     successor_id = uuid.uuid7()
-    rotated = await users_crud.rotate_session(db, token_hash_val, successor_id)
+    rotated = await users_crud.rotate_session(
+        db, token_hash_val, successor_id, audience
+    )
     if rotated is None:
-        sess = await users_crud.get_session_by_token_hash(db, token_hash_val)
+        sess = await users_crud.get_session_by_token_hash(db, token_hash_val, audience)
         if sess is not None and sess.revoke_reason == "rotated":
             rotated = await _tolerate_reuse(db, sess, successor_id, request)
         if rotated is None:
@@ -251,11 +324,69 @@ async def refresh_session(
         db,
         user,
         request,
-        SessionFamily(owner.family_id, rotated.expires_at, tuple(rotated.amr)),
+        SessionFamily(
+            id=owner.family_id,
+            expires_at=rotated.expires_at,
+            amr=tuple(rotated.amr),
+            # Copied, never renewed: only a step-up proves a factor again.
+            auth_time=rotated.auth_time,
+            audience=audience,
+        ),
         session_id=successor_id,
     )
-    logger.info("auth.token_refreshed")
+    logger.info("auth.token_refreshed", audience=audience.value)
     return tokens
+
+
+async def _end_admin_family_if_over(
+    db: AsyncSession,
+    owner: users_crud.SessionOwner,
+    token_hash: str,
+    user_id: uuid.UUID,
+    request: Request | None,
+) -> None:
+    """End an admin session that is idle or whose user lost every platform role.
+
+    Idle means no token issued (sign-in, refresh, step-up) for
+    `ADMIN_SESSION_IDLE_MINUTES`; see
+    `documentation/authentication.md#admin-session`. The caller holds the
+    user lock.
+
+    Raises:
+        InvalidRefreshTokenError: The session was ended.
+    """
+    idle = timedelta(minutes=get_settings().ADMIN_SESSION_IDLE_MINUTES)
+    if await users_crud.is_session_idle(db, token_hash, SessionAudience.ADMIN, idle):
+        reason = "admin_idle_timeout"
+    elif not await platform_roles(db, user_id):
+        reason = "platform_role_ended"
+    else:
+        return
+    revoked = await users_crud.revoke_family(
+        db, owner.user_id, owner.family_id, reason=reason
+    )
+    logger.info(
+        "auth.admin_session_ended",
+        user_id=str(owner.user_id),
+        reason=reason,
+        revoked_sessions=revoked,
+    )
+    if revoked:
+        await audit(
+            db,
+            AuditEventType.SESSION_REVOKED,
+            owner.user_id,
+            request,
+            {
+                "reason": reason,
+                "revoked_sessions": revoked,
+                **audience_details(SessionAudience.ADMIN),
+            },
+            actor=ActorType.SYSTEM,
+        )
+    # Before the refusal, which would roll the revocation back.
+    await db.commit()
+    raise InvalidRefreshTokenError
 
 
 async def _tolerate_reuse(
@@ -277,7 +408,7 @@ async def _tolerate_reuse(
     if seconds == 0:
         return None
     rotated = await users_crud.supersede_successor(
-        db, sess.id, successor_id, timedelta(seconds=seconds)
+        db, sess.id, successor_id, timedelta(seconds=seconds), sess.audience
     )
     if rotated is None:
         return None
@@ -339,11 +470,13 @@ async def logout_session(
     db: AsyncSession,
     raw_token: str,
     request: Request | None = None,
+    *,
+    audience: SessionAudience = SessionAudience.USER,
 ) -> None:
     """Revoke the session of a refresh token (logout), under the user lock.
 
     A session revoked already is a no-op, except a replaced one: that is
-    reuse, handled like a refresh with it.
+    reuse, handled like a refresh with it. Only a session of `audience`.
 
     Raises:
         SessionNotFoundError: No session has this token.
@@ -351,11 +484,11 @@ async def logout_session(
             family is revoked.
     """
     token_hash_val = hash_token(raw_token)
-    owner = await users_crud.get_session_owner(db, token_hash_val)
+    owner = await users_crud.get_session_owner(db, token_hash_val, audience)
     if owner is None:
         raise SessionNotFoundError
     await users_crud.lock_user(db, owner.user_id)
-    sess = await users_crud.get_session_by_token_hash(db, token_hash_val)
+    sess = await users_crud.get_session_by_token_hash(db, token_hash_val, audience)
     if sess is None:
         await db.rollback()
         raise SessionNotFoundError
@@ -370,10 +503,14 @@ async def logout_session(
         AuditEventType.SESSION_REVOKED,
         sess.user_id,
         request,
-        {"reason": "logout", "session_id": str(sess.id)},
+        {
+            "reason": "logout",
+            "session_id": str(sess.id),
+            **audience_details(audience),
+        },
     )
     await db.commit()
-    logger.info("auth.user_logged_out")
+    logger.info("auth.user_logged_out", audience=audience.value)
 
 
 async def logout_all_sessions(

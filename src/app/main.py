@@ -24,7 +24,7 @@ from taskiq import async_shared_broker
 from app.core.admin import create_admin
 from app.core.cache import close_cache, close_redis, open_redis, setup_cache
 from app.core.config import Settings, get_settings
-from app.core.contract import admin_access
+from app.core.contract import Module, admin_access
 from app.core.control import start_control, stop_control
 from app.core.database import (
     build_engine,
@@ -157,6 +157,30 @@ def _add_root_route(app: FastAPI, settings: Settings) -> None:
         )
 
 
+def _include_admin_routers(app: FastAPI, settings: Settings, module: Module) -> None:
+    """Mount a module's admin routers under `<API_PREFIX>/admin/<module>`.
+
+    Both stay out of the public OpenAPI document and get no kill switch: an
+    admin needs the module's pages to clean up after it. The routes of
+    `router` need an admin access token (`admin_access`); `sign_in_router`
+    starts and ends the admin session and so cannot (ADR 0021).
+    """
+    if module.admin is None:
+        return
+    prefix = f"{settings.API_PREFIX}/admin/{module.name}"
+    if module.admin.sign_in_router is not None:
+        app.include_router(
+            module.admin.sign_in_router, prefix=prefix, include_in_schema=False
+        )
+    if module.admin.router is not None:
+        app.include_router(
+            module.admin.router,
+            prefix=prefix,
+            dependencies=[Depends(admin_access)],
+            include_in_schema=False,
+        )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Assemble the FastAPI application; performs no I/O.
 
@@ -235,16 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         else:
             app.include_router(module.router, prefix=settings.API_PREFIX)
-        if module.admin is not None and module.admin.router is not None:
-            # Out of the public OpenAPI document; admin_access refuses every
-            # request until the admin session exists (Roadmap M2.6). No kill
-            # switch: an admin needs the module's pages to clean up after it.
-            app.include_router(
-                module.admin.router,
-                prefix=f"{settings.API_PREFIX}/admin/{module.name}",
-                dependencies=[Depends(admin_access)],
-                include_in_schema=False,
-            )
+        _include_admin_routers(app, settings, module)
     # A route naming an undeclared or wrong-scope permission stops the start.
     check_route_permissions(app.routes, registry)
     _add_root_route(app, settings)

@@ -98,6 +98,26 @@ Every route under `/users/me` is in the module `users`, every route under `/auth
 
 The flows behind these routes are described in [authentication.md](authentication.md).
 
+**Admin API** (outside the OpenAPI document, [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)). Every module's admin routes are under `/admin/<module>`; "Admin bearer" means an admin access token (audience `<JWT_AUDIENCE>-admin`), which `admin_access` checks before the route (401 otherwise, also for a public token). The admin sign-in answers with the shapes of the public one (`MfaChallengeResponse`, `LoginResponse`, `TokenResponse`).
+
+| Method | Path | Status | Auth | Purpose |
+|---|---|---|---|---|
+| POST | `/admin/auth/login` | 200 | none | OAuth2 password form; always a challenge (`mfa_required: true`); 401 `invalid_credentials` also without a platform role or a second factor |
+| POST | `/admin/auth/login/mfa` | 200 | challenge in body | Finish the admin sign-in; returns an admin access token and the user, sets the cookie `admin_refresh_token` (`Path=<API_PREFIX>/admin/auth`) |
+| POST | `/admin/auth/refresh` | 200 | admin refresh cookie | Rotate the admin refresh token; keeps `auth_time`; refused when no platform role is left |
+| POST | `/admin/auth/logout` | 204 | admin refresh cookie | End the admin session, clear its cookie |
+| POST | `/admin/auth/step-up` | 200 | Admin bearer | `{method, code}`: renew `auth_time`; returns a new admin access token; 400 `wrong_mfa_code` for a wrong code |
+| GET | `/admin/users/me` | 200 | Admin bearer | The admin's own account (`UserResponse`) |
+| GET | `/admin/users` | 200 | Admin bearer, `users:user.read` | Accounts, paged, newest first unless `sort` says otherwise; `q`, `status` (repeatable), `mfa`, `platform_role`, `role` (repeatable), `created_from`, `created_to`, `last_login_from`, `last_login_to`, `never_logged_in`, `sort`; answers `CountedPage` with `total` ([authentication.md](authentication.md#admin-user-management)) |
+| GET | `/admin/users/{user_id}` | 200 | Admin bearer, `users:user.read` | One account with `manage_block` |
+| GET | `/admin/users/{user_id}/sessions` | 200 | Admin bearer, `users:user.read` | Live sessions of both audiences, paged |
+| POST | `/admin/users/{user_id}/lock`, `/unlock`, `/deactivate`, `/reactivate`, `/force-password-change`, `/verify-email` | 200 | Admin bearer, `users:user.manage` (step-up) | The action; answers with the account; key |
+| POST | `/admin/users/{user_id}/password-reset` | 202 | Admin bearer, `users:user.manage` (step-up) | Mail a reset link; 409 `account_unavailable` for a deactivated or admin-locked account (a timed lock does not refuse); key |
+| DELETE | `/admin/users/{user_id}/mfa`, `/sessions`, `/sessions/{session_id}` | 204 | Admin bearer, `users:user.manage` (step-up) | Remove MFA, end all sessions, end one; key |
+| GET, POST | `/admin/permissions/...` | | Admin bearer | Platform roles ([permissions.md](permissions.md#the-admin-api)) |
+
+A route that checks a `sensitive` permission answers 403 `step_up_required` without a second factor of the last `STEP_UP_MAX_AGE_MINUTES`; after `POST /admin/auth/step-up` the client repeats it with the new token and the same `Idempotency-Key`.
+
 ## Limits
 
 **Request body.** A body larger than `MAX_REQUEST_BODY_BYTES` (default 1 MiB) is refused with 413 `content_too_large`: at once when `Content-Length` declares it, otherwise (a chunked body) as soon as the bytes read pass the limit. The request middleware enforces it for every route ([ADR 0013](adr/0013-rate-limiting-in-the-app-on-redis.md)). Routes do not list the 413 in their OpenAPI `responses`, like the 500.
@@ -129,6 +149,11 @@ The flows behind these routes are described in [authentication.md](authenticatio
 | `DELETE /users/me/mfa/totp` | user | 5 per 15 minutes |
 | `POST /users/me/mfa/recovery-codes` | user | 5 per 15 minutes |
 | `DELETE /users/me/sessions/{session_id}` | user | 30 per 15 minutes |
+| `POST /admin/auth/login` | as `POST /auth/login`, in own policies (`auth.admin_login.*`) | 20 per minute, 100 per minute per /48, 10 per 15 minutes per address and login name |
+| `POST /admin/auth/login/mfa` | client address | 20 per minute |
+| `POST /admin/auth/refresh` | client address; login session | 60 per minute; 10 per minute |
+| `POST /admin/auth/step-up` | admin | 10 per 15 minutes |
+| every action under `/admin/users/{user_id}` | admin | 60 per minute (`users.admin_action.user`) |
 
 - The login and forgot-password limits count the submitted username or address whether or not an account has it, before any lookup, so a 429 tells nothing about accounts. The same holds for the new address of an email change.
 - A 429 on refresh leaves the refresh cookie valid; refresh again after `Retry-After`. A refresh token that was already rotated is never refused with 429: it always reaches the reuse check, which revokes its family.

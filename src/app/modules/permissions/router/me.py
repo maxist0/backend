@@ -5,7 +5,7 @@ from fastapi import APIRouter, status
 from app.core import DbSession, RegistryDep, Unauthorized, problem_responses
 from app.modules.permissions import service
 from app.modules.permissions.schemas import MyPlatformAccessResponse
-from app.modules.users import CurrentUser, PasswordChangeRequiredError
+from app.modules.users import AdminUser, PasswordChangeRequiredError
 
 router = APIRouter()
 
@@ -17,7 +17,7 @@ router = APIRouter()
     responses=problem_responses(Unauthorized, PasswordChangeRequiredError),
 )
 async def get_my_platform_access(
-    db: DbSession, registry: RegistryDep, current_user: CurrentUser
+    db: DbSession, registry: RegistryDep, current_user: AdminUser
 ) -> MyPlatformAccessResponse:
     """Return the caller's active platform roles and every permission they hold.
 

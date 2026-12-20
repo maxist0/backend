@@ -24,10 +24,11 @@ from app.modules.permissions.schemas import (
     PlatformRoleAssignmentResponse,
 )
 from app.modules.users import (
-    CurrentUser,
-    Idempotent,
+    AdminIdempotent,
+    AdminUser,
     PasswordChangeRequiredError,
-    by_user,
+    StepUpRequiredError,
+    by_admin_user,
     require_platform_permission,
 )
 
@@ -66,14 +67,15 @@ async def list_platform_role_assignments(
     status_code=status.HTTP_201_CREATED,
     summary="Grant a platform role",
     dependencies=[
-        rate_limit("permissions.assign.user", "30/minute", key=by_user),
+        rate_limit("permissions.assign.user", "30/minute", key=by_admin_user),
         require_platform_permission("permissions:platform_role.assign"),
-        Idempotent,
+        AdminIdempotent,
     ],
     responses=problem_responses(
         Unauthorized,
         PasswordChangeRequiredError,
         Forbidden,
+        StepUpRequiredError,
         NotFound,
         Conflict,
         400,
@@ -85,7 +87,7 @@ async def grant_platform_role(
     body: Annotated[CreatePlatformRoleAssignmentRequest, Body()],
     request: Request,
     db: DbSession,
-    current_user: CurrentUser,
+    current_user: AdminUser,
 ) -> PlatformRoleAssignmentResponse:
     """Give a user a platform role from `starts_at` (default now) to `ends_at`.
 
@@ -93,7 +95,9 @@ async def grant_platform_role(
     `platform_role_not_eligible`); 409 `platform_role_overlap` if they hold
     the role in that range already; 400 `invalid_validity_range` if the end
     is not after the start; 403 `own_platform_role` for one's own account;
-    404 `user_not_found`.
+    404 `user_not_found`. A sensitive permission: 403 `step_up_required`
+    unless the session showed a second factor within
+    `STEP_UP_MAX_AGE_MINUTES` (`POST /admin/auth/step-up`).
     """
     return await service.grant(
         db,

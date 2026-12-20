@@ -8,6 +8,7 @@ module; this module depends on no other.
 import uuid
 from datetime import datetime
 from enum import Enum as PyEnum
+from enum import StrEnum
 
 from sqlalchemy import (
     BigInteger,
@@ -283,6 +284,17 @@ class EmailToken(UUIDPrimaryKey, CreatedAt, Base):
     )
 
 
+class SessionAudience(StrEnum):
+    """Which API a session's tokens are for; the column stores the values.
+
+    A refresh token, a login challenge and an access token of one audience
+    are never accepted by the flows of the other.
+    """
+
+    USER = "user"
+    ADMIN = "admin"
+
+
 class Session(UUIDPrimaryKey, CreatedAt, Base):
     """A refresh-token session; rotated tokens stay for reuse detection."""
 
@@ -313,6 +325,19 @@ class Session(UUIDPrimaryKey, CreatedAt, Base):
     # Claim `amr` (RFC 8176) of the login, copied on every rotation.
     amr: Mapped[list[str]] = mapped_column(
         ARRAY(String(16)), nullable=False, server_default=text("'{pwd}'")
+    )
+    audience: Mapped[SessionAudience] = mapped_column(
+        value_enum(SessionAudience, length=16),
+        nullable=False,
+        server_default=SessionAudience.USER.value,
+    )
+    # Last proof of authentication of the family: the login, or the latest
+    # step-up with a second factor. The application sets it on every insert
+    # and copies it on rotation; the server default only covers writers that
+    # do not know the column (code of the previous release during a rolling
+    # update), and would silently renew the proof if a rotation forgot it.
+    auth_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     device_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

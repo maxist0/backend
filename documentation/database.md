@@ -181,13 +181,15 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | `expires_at` | timestamptz | no | `REFRESH_TOKEN_EXPIRE_DAYS` after creation, at most `family_expires_at` |
 | `family_expires_at` | timestamptz | no | absolute end of the family: `SESSION_MAX_LIFETIME_DAYS` after the login, copied on rotation; index `ix_sessions_family_expires_at` |
 | `amr` | varchar(16)[] | no | the `amr` claim of the login (RFC 8176): `{pwd}`, `{pwd,otp,mfa}` or `{pwd,mfa}`; server default `{pwd}`; copied on every rotation ([authentication.md](authentication.md#second-factor)) |
+| `audience` | varchar(16) | no | `user` (public sign-in) or `admin` (admin sign-in); value enum `SessionAudience`, CHECK `ck_sessions_sessionaudience`; server default `user`. The refresh, logout and list queries of one sign-in filter on their audience, so a token of the other is never accepted |
+| `auth_time` | timestamptz | no | last proof of authentication of the family: the login, or the latest step-up with a second factor; copied on every rotation, like `amr`. Server default `now()` only for writers that do not know the column (the previous release during a rolling update); the application always sets it. Rows from before revision `f443be92b8a4` got their family's first `created_at` |
 | `device_id`, `device_name` | varchar(255) | yes | from the `X-Device-*` headers, cut to 255 characters; NULL once the session is rotated |
 | `ip_address` | varchar(45) | yes | NULL once the session is rotated |
 | `user_agent` | varchar(512) | yes | cut to 512 characters; NULL once the session is rotated |
 | `created_at` | timestamptz | no | |
 | `revoked_at` | timestamptz | yes | |
 
-The partial index `ix_sessions_user_id_family_id_active` on `(user_id, family_id) WHERE is_revoked = false` serves `GET /users/me/sessions`, which pages a user's live sessions along `family_id` ([authentication.md](authentication.md#managing-sessions)). It holds only unrevoked rows, so the rotated rows that pile up per user stay out of it. The query filters with `is_revoked = false`, not `IS false`: PostgreSQL proves only the former to imply the index predicate (checked with `EXPLAIN` on PostgreSQL 18).
+The partial index `ix_sessions_user_id_family_id_active` on `(user_id, family_id) WHERE is_revoked = false` serves `GET /users/me/sessions`, which pages a user's live sessions along `family_id` ([authentication.md](authentication.md#managing-sessions)). It holds only unrevoked rows, so the rotated rows that pile up per user stay out of it. The query filters with `is_revoked = false`, not `IS false`: PostgreSQL proves only the former to imply the index predicate (checked with `EXPLAIN` on PostgreSQL 18). `audience` is deliberately not in the index: a user has a few live sessions, so filtering it from the heap rows the scan reads anyway costs nothing measurable, and an admin list over both audiences keeps the index order (`EXPLAIN (ANALYZE, BUFFERS)` on 1.2 million rows, 60,000 live, PostgreSQL 18, 2026-12-19: 5 buffers with the filter, 4 with `audience` as second key column, which made the list over both audiences sort).
 
 The nightly `users.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
 
@@ -253,6 +255,7 @@ A sign-in whose password matched, waiting for its MFA code. Only the SHA-256 has
 | `consumed_at` | timestamptz | yes | set by the sign-in that used it |
 | `password_changed_at` | timestamptz | yes | `users.password_changed_at` at the password step; a change since ends the challenge |
 | `login_method` | varchar(16) | yes | `username` or `email` (value enum, CHECK `ck_login_challenges_loginmethod`): how the password step named the account, for the MFA step's audit event; `NULL` on challenges opened before revision `9d8a2544c68c` |
+| `audience` | varchar(16) | no | `user` or `admin` (value enum `SessionAudience`, CHECK `ck_login_challenges_sessionaudience`), server default `user`: only the MFA step of the same sign-in completes the challenge |
 | `created_at` | timestamptz | no | |
 
 The cleanup task deletes a challenge once it has expired or was used.
@@ -494,6 +497,7 @@ A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`)
 | `003b23b151c8` | add `org_role_permissions` and `org_role_changes` with their row-level security policies, revoke `UPDATE`, `DELETE` and `TRUNCATE` on `org_role_changes` from `app_rw`, add `uq_org_roles_org_id_lower_name` (SHARE lock on the small `org_roles`, `lock_timeout` 5 s) and the `SECURITY DEFINER` function `org_role_permission_names()` (`EXECUTE` for `app_rw` only); the downgrade drops the function, the index and both tables with their rows |
 | `a279fa6b3df4` | add `org_groups` and `org_group_members` with their policies and the revoke of `DELETE` and `TRUNCATE` from `app_rw`; the principal type `group` on `org_role_assignments` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade drops the group tables, deletes the role assignments to groups and restores the old CHECK |
 | `9d8a2544c68c` | add `login_challenges.login_method` (nullable, no table rewrite) with its CHECK added `NOT VALID` and validated in its own transaction; `lock_timeout` 5 s |
+| `f443be92b8a4` | add `audience` to `sessions` and `login_challenges` (constant default `user`, no table rewrite) and `sessions.auth_time` (nullable, then the default `now()`, all under one short ACCESS EXCLUSIVE lock in lock order, `lock_timeout` 5 s); in autocommit: the CHECKs validated, `auth_time` backfilled in batches of 2,000 with the family's first `created_at`, then NOT NULL through a validated CHECK (no table scan under the lock). Re-runnable after a partial run. The downgrade deletes admin login challenges, revokes live admin sessions (`admin_sessions_removed`) and drops the columns |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

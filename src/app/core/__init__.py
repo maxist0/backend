@@ -65,7 +65,18 @@ from app.core.idempotency import idempotent
 from app.core.logging import get_logger
 from app.core.mail import get_mailer, mail_delivery_error, send_templated_email
 from app.core.outbox import already_processed, publish, record_delivery
-from app.core.pagination import Page, Pagination, paginate
+from app.core.pagination import (
+    CountedPage,
+    Page,
+    PageRows,
+    Pagination,
+    SortColumn,
+    SortedPageParams,
+    SortKey,
+    paginate,
+    paginate_sorted,
+    sorted_pagination,
+)
 from app.core.permissions import (
     REASON_MAX_LENGTH,
     RESOLVE_SECONDS,
@@ -120,6 +131,7 @@ __all__ = [
     "BadRequest",
     "Base",
     "Conflict",
+    "CountedPage",
     "CreatedAt",
     "CrossSiteRequestError",
     "DbSession",
@@ -132,6 +144,7 @@ __all__ = [
     "NotificationType",
     "OrgRole",
     "Page",
+    "PageRows",
     "Pagination",
     "Permission",
     "PermissionDeniedError",
@@ -149,6 +162,9 @@ __all__ = [
     "SameSiteOnly",
     "Settings",
     "SettingsDep",
+    "SortColumn",
+    "SortKey",
+    "SortedPageParams",
     "Subscription",
     "TaskDbSession",
     "Timestamps",
@@ -187,6 +203,7 @@ __all__ = [
     "login_admission_limiter",
     "mail_delivery_error",
     "paginate",
+    "paginate_sorted",
     "password_needs_rehash",
     "platform_permissions",
     "platform_roles",
@@ -201,6 +218,7 @@ __all__ = [
     "selected_ids",
     "send_templated_email",
     "session_factory",
+    "sorted_pagination",
     "task",
     "utcnow",
     "value_enum",

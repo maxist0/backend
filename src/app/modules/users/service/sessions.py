@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import Page, Pagination, get_logger
 from app.modules.users import crud
 from app.modules.users.errors import SessionNotFoundError
+from app.modules.users.models import SessionAudience
 from app.modules.users.schemas import SessionResponse
 from app.modules.users.service._shared import AuditEventType, audit
 
@@ -26,6 +27,8 @@ async def list_my_sessions(
 ) -> Page[SessionResponse]:
     """One page of the user's live sessions, newest login first.
 
+    Admin sessions are not listed: they belong to the admin API.
+
     Args:
         db: The request's session; only reads.
         user_id: The signed-in user.
@@ -36,7 +39,9 @@ async def list_my_sessions(
         The page; the live session of each family carries the device data
         and the last activity, the family's first session the sign-in time.
     """
-    rows, next_cursor = await crud.list_active_session_families(db, user_id, page)
+    rows, next_cursor = await crud.list_active_session_families(
+        db, user_id, page, SessionAudience.USER
+    )
     signed_in = await crud.get_family_sign_in_times(
         db, user_id, [row.family_id for row in rows]
     )

@@ -5,7 +5,7 @@ import unicodedata
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import (
     AfterValidator,
@@ -18,7 +18,8 @@ from pydantic import (
     ValidationError,
 )
 
-from app.modules.users.models import LoginMethod, MfaMethodType
+from app.core import PlatformRole
+from app.modules.users.models import LoginMethod, MfaMethodType, SessionAudience
 
 # Matched with `fullmatch`: `$` in `match` would accept a trailing newline.
 _USERNAME_RE = re.compile(r"[a-zA-Z0-9_-]+")
@@ -285,4 +286,135 @@ class MfaOverviewResponse(BaseModel):
     recovery_codes_remaining: int
     enrollable_methods: list[MfaMethodType] = Field(
         description="Methods this server can set up and the user has not set up yet."
+    )
+
+
+class AdminUserStatus(StrEnum):
+    """Filter of the admin user list by account state."""
+
+    # Active and not locked (neither the admin lock nor a running timed lock).
+    ACTIVE = "active"
+    DEACTIVATED = "deactivated"
+    # The admin lock or a running timed lock.
+    LOCKED = "locked"
+    UNVERIFIED = "unverified"
+    PASSWORD_CHANGE_REQUIRED = "password_change_required"  # noqa: S105 - a status name, not a secret
+
+
+class AdminUserFilters(BaseModel):
+    """The filters of the admin user list; each one given narrows the list.
+
+    Built by the list route from its query parameters; see
+    `admin_user_filter_errors` for the combinations it refuses.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    q: str | None = None
+    # Any of these states (OR); empty: no status filter.
+    statuses: frozenset[AdminUserStatus] = frozenset()
+    mfa: bool | None = None
+    platform_role: bool | None = None
+    # Any of these platform roles held now (OR); empty: no role filter.
+    roles: frozenset[PlatformRole] = frozenset()
+    # Half-open ranges: `from` inclusive, `to` exclusive.
+    created_from: datetime | None = None
+    created_to: datetime | None = None
+    last_login_from: datetime | None = None
+    last_login_to: datetime | None = None
+    never_logged_in: bool | None = None
+
+
+def admin_user_filter_errors(filters: AdminUserFilters) -> list[tuple[str, str]]:
+    """The contradictions in `filters` as `(query parameter, message)` pairs.
+
+    A range whose `from` is not before its `to` is empty, and
+    `never_logged_in=true` cannot meet a bound on the last login.
+    """
+    errors: list[tuple[str, str]] = []
+    ranges = (
+        ("created", filters.created_from, filters.created_to),
+        ("last_login", filters.last_login_from, filters.last_login_to),
+    )
+    for name, start, end in ranges:
+        if start is not None and end is not None and start >= end:
+            errors.append((f"{name}_to", f"Must be later than `{name}_from`"))
+    login_bound = (
+        filters.last_login_from is not None or filters.last_login_to is not None
+    )
+    if filters.never_logged_in and login_bound:
+        errors.append(
+            (
+                "never_logged_in",
+                "`never_logged_in=true` excludes `last_login_from` and `last_login_to`",
+            )
+        )
+    return errors
+
+
+# The fields  sorts by ().
+ADMIN_USER_SORT_FIELDS = (
+    "username",
+    "email",
+    "display_name",
+    "created_at",
+    "last_login_at",
+)
+
+# Why the calling admin may not change an account, or None if they may.
+ManageBlock = Literal["own_account", "platform_account_protected"]
+
+
+class AdminUserListItem(BaseModel):
+    """An account in the admin user list."""
+
+    id: uuid.UUID
+    username: str
+    email: str
+    display_name: str | None
+    is_active: bool
+    is_locked: bool = Field(description="The admin lock or a running timed lock.")
+    is_email_verified: bool
+    password_change_required: bool
+    has_mfa: bool = Field(description="At least one confirmed MFA method.")
+    platform_roles: list[str] = Field(description="Platform roles held now.")
+    created_at: datetime
+    last_login_at: datetime | None
+
+
+class AdminMfaMethodResponse(BaseModel):
+    """A confirmed MFA method of an account, without its secret."""
+
+    id: uuid.UUID
+    type: MfaMethodType
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+class AdminUserResponse(AdminUserListItem):
+    """An account in the admin detail view."""
+
+    locked_until: datetime | None = Field(
+        description="End of a timed lock; null for the admin lock or no lock."
+    )
+    failed_login_attempts: int
+    mfa_methods: list[AdminMfaMethodResponse]
+    recovery_codes_remaining: int
+    updated_at: datetime
+    manage_block: ManageBlock | None = Field(
+        description=(
+            "Why the calling admin may not change this account (null: they "
+            "may, given `users:user.manage`): `own_account`, or "
+            "`platform_account_protected` for an account with a platform role "
+            "(any account with `superadmin`; any other role unless the caller "
+            "is a superadmin)."
+        )
+    )
+
+
+class AdminSessionResponse(SessionResponse):
+    """A live session of an account, in the admin API."""
+
+    audience: SessionAudience = Field(
+        description="`user` for the public sign-in, `admin` for the admin sign-in."
     )

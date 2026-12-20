@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended 2026-12-19 (sorting and a total count)
 date: 2026-12-08
 decision-makers: project owner
 ---
@@ -41,6 +41,24 @@ Chosen option: "keyset pagination on one UUID column", because UUIDv7 primary ke
 * Bad, because the order is fixed: newest first by key. A module that opted out to UUIDv4 keys pages stably, but not by age.
 * Bad, because a client cannot jump to page n or count the rows; a list that needs this is a later core change.
 * Neutral, because the cursor reveals the last row's id, which the page already shows.
+
+## Amendment 2026-12-19: sorting and a total count
+
+Owner decision for the admin user list (shared data table in the admin frontend): a list route may opt into a sort chosen by the client and a count of the matches. The default stays as decided above, and routes that do not opt in are unchanged, their OpenAPI included.
+
+* **Opt-in, beside the existing names.** `sorted_pagination(*fields)` is the route dependency (query `limit`, `cursor`, `sort`), `paginate_sorted(db, statement, *, key, page, columns, count=False)` the crud helper, `CountedPage[T]` the response model (`items`, `next_cursor`, `total`). `Pagination`, `paginate` and `Page` keep their contract, so no existing schema changes: a `total: int | None` on `Page` would have changed every `Page_*` schema of the OpenAPI document.
+* **`sort`** is up to three comma-separated keys `field:asc` or `field:desc`, each field once, from the route's allow-list. Anything else is a 422 `validation_error` at `query.sort`. Without `sort` the order is newest first, as before.
+* **Still keyset, never `OFFSET`.** `ORDER BY` the sort keys, each `NULLS LAST` (in both directions: rows without a value come last, whatever the direction), then the key column descending as the unique tiebreaker. The predicate for the next page is an OR chain, one branch per key (the earlier keys equal, `IS NULL` for a NULL; this one beyond, or NULL). A row comparison is shorter, but it cannot express mixed directions or NULLs.
+* **The cursor binds the sort.** It is base64url of `[sort, values, key]`: the canonical sort text, the last row's sort values (typed: text, integer, time with zone, or NULL) and its key. A cursor of another sort, or of none, is a 422 at `query.cursor` ("The cursor belongs to another sort"), as is any cursor the API did not issue; only the canonical encoding is accepted. It stays unsigned: the caller's filters run on every page, and a forged position reaches only rows the filters allow. A value of the wrong type for its column is a 422 too. The cursor may be up to 4,400 characters (three text keys of 255 four-byte characters), so a route sorts only by bounded columns.
+* **Text sorts ignore case where the column is searched without case.** `SortColumn(column, case_insensitive=True)` sorts by `lower(column)`. For the admin list: `username` by `lower(username)`, which the unique index `uq_users_lower_username` serves; `email` as stored (in lower case, served by `uq_users_email`); `display_name` by `lower(display_name)`.
+* **`total`** is a separate `SELECT count(*)` over the filtered statement, run on every page when the route asks for it.
+
+Measured on PostgreSQL 18.7 with 200,000 users (`EXPLAIN (ANALYZE, BUFFERS)`, 2026-12-19): the default order and the sorts by `username` and `email` take an index scan (0.03 to 0.11 ms); the sorts by `created_at`, `last_login_at` and `display_name` a parallel sequential scan with a top-N sort (22 to 40 ms, also for a page deep in the list); the count 12 ms. An index on `(last_login_at DESC NULLS LAST, id DESC)` brought that sort to 0.1 ms for 7.9 MB, but `last_login_at` changes on every sign-in, and an index on it ends the HOT updates of the sign-in's `UPDATE users`. No index was added; the count and the search scan the table anyway (README known issue 48).
+
+* Good, because a client sorts by several columns without `OFFSET`, and pages stay stable under writes.
+* Good, because existing routes and their OpenAPI stay as they were.
+* Bad, because the count and the unindexed sorts scan the table; fine for an admin list, not for a large public one without an index.
+* Bad, because a cursor carries the last row's sort values, so it is longer and shows them; the page shows them too.
 
 ## Pros and Cons of the Options
 

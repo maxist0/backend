@@ -38,6 +38,8 @@ class AuditEventType(StrEnum):
     MFA_ENABLED = "mfa_enabled"
     MFA_DISABLED = "mfa_disabled"
     RECOVERY_CODES_REGENERATED = "recovery_codes_regenerated"
+    # An admin had a password-reset link mailed to the account.
+    PASSWORD_RESET_SENT = "password_reset_sent"  # noqa: S105 - audit event name, not a secret
 
 
 # The `name` of the module in the package `__init__`.
@@ -75,7 +77,7 @@ def bounded_header(request: Request | None, name: str, max_length: int) -> str |
     return value[:max_length] if value is not None else None
 
 
-async def record_account_event(
+async def record_account_event(  # noqa: PLR0913 - the columns of one audit event
     db: AsyncSession,
     event_type: str,
     user_id: uuid.UUID,
@@ -83,6 +85,7 @@ async def record_account_event(
     details: Mapping[str, AuditValue] | None = None,
     *,
     actor: ActorType = ActorType.USER,
+    actor_user_id: uuid.UUID | None = None,
     ip_address: str | None = None,
 ) -> None:
     """Add an audit event about the account `user_id` to the caller's transaction.
@@ -100,6 +103,8 @@ async def record_account_event(
         request: For the client address and the user agent.
         details: JSON details without personal data.
         actor: Who caused the event.
+        actor_user_id: The admin who acted, for `ActorType.ADMIN`; None for
+            the shared sqladmin login.
         ip_address: The client address when there is no `request`.
     """
     if request is not None and request.client is not None:
@@ -108,7 +113,7 @@ async def record_account_event(
         db,
         event_type,
         actor_type=actor,
-        actor_user_id=user_id if actor is ActorType.USER else None,
+        actor_user_id=user_id if actor is ActorType.USER else actor_user_id,
         target_user_id=user_id,
         details=details,
         ip_address=ip_address,
@@ -116,7 +121,7 @@ async def record_account_event(
     )
 
 
-async def audit(
+async def audit(  # noqa: PLR0913 - the columns of one audit event
     db: AsyncSession,
     event: AuditEventType,
     user_id: uuid.UUID,
@@ -124,6 +129,7 @@ async def audit(
     details: Mapping[str, AuditValue] | None = None,
     *,
     actor: ActorType = ActorType.USER,
+    actor_user_id: uuid.UUID | None = None,
     ip_address: str | None = None,
 ) -> None:
     """`record_account_event` with an event type of this module."""
@@ -134,6 +140,7 @@ async def audit(
         request,
         details,
         actor=actor,
+        actor_user_id=actor_user_id,
         ip_address=ip_address,
     )
 

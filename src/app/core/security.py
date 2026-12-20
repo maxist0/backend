@@ -40,6 +40,10 @@ class TokenData(BaseModel):
     # Claim `amr` (RFC 8176): how the session's login was authenticated,
     # for example `("pwd",)` or `("pwd", "otp", "mfa")`.
     amr: tuple[str, ...]
+    # Claim `auth_time` (OpenID Connect Core 1.0 section 2) in whole seconds
+    # since the epoch: the session's last proof of authentication, the login
+    # or the latest step-up with a second factor.
+    auth_time: int
 
 
 # Pinned in code, never taken from configuration or from the token header
@@ -56,6 +60,7 @@ _REQUIRED_CLAIMS: Final = [
     "iss",
     "aud",
     "amr",
+    "auth_time",
 ]
 # Bounds of the `amr` claim: a few short method names (RFC 8176 section 2).
 _MAX_AMR_VALUES: Final = 8
@@ -71,6 +76,8 @@ def create_access_token(
     expires_delta: timedelta | None = None,
     *,
     amr: Sequence[str],
+    audience: str,
+    auth_time: int,
 ) -> str:
     """Create a JWT access token.
 
@@ -82,6 +89,10 @@ def create_access_token(
         expires_delta: Lifetime; `ACCESS_TOKEN_EXPIRE_MINUTES` by default.
         amr: The authentication methods of the session's login (claim
             `amr`, RFC 8176), at least one.
+        audience: Claim `aud`: `JWT_AUDIENCE` for the public API,
+            `Settings.admin_audience` for the admin API.
+        auth_time: The session's last proof of authentication, in seconds
+            since the epoch (claim `auth_time`).
 
     Returns:
         The signed token with the `typ` header `at+jwt`.
@@ -93,7 +104,7 @@ def create_access_token(
     now = datetime.now(UTC)
     to_encode = {
         "iss": settings.JWT_ISSUER,
-        "aud": settings.JWT_AUDIENCE,
+        "aud": audience,
         "sub": user_id,
         "sid": session_id,
         "jti": str(uuid.uuid4()),
@@ -101,6 +112,7 @@ def create_access_token(
         "iat": now,
         "nbf": now,
         "amr": list(amr),
+        "auth_time": auth_time,
     }
 
     return jwt.encode(
@@ -121,11 +133,14 @@ def _parse_uuid(value: object) -> str | None:
         return None
 
 
-def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit per rejected claim, each logged
+def decode_token(token: str, *, audience: str) -> TokenData | None:  # noqa: PLR0911 - one exit per rejected claim, each logged
     """Decode and validate a JWT access token.
 
     Args:
         token: The raw bearer token.
+        audience: The `aud` the token must carry: `JWT_AUDIENCE` for the
+            public API, `Settings.admin_audience` for the admin API. A token
+            of the other audience is refused.
 
     Returns:
         The payload, or None for any invalid, expired or malformed token.
@@ -133,14 +148,14 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
     settings = get_settings()
     try:
         # PyJWT checks the signature, `exp`, `nbf`, `iss` and `aud`; `aud`
-        # must equal the configured string (`strict_aud`): this API issues
-        # every token itself.
+        # must equal the given string (`strict_aud`): this API issues every
+        # token itself.
         decoded = jwt.decode_complete(
             token,
             settings.JWT_SECRET_KEY.get_secret_value(),
             algorithms=[JWT_ALGORITHM],
             issuer=settings.JWT_ISSUER,
-            audience=settings.JWT_AUDIENCE,
+            audience=audience,
             options={"require": _REQUIRED_CLAIMS, "strict_aud": True},
         )
     except jwt.ExpiredSignatureError:
@@ -175,6 +190,12 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
         logger.warning("jwt.invalid_token", reason="invalid_amr")
         return None
 
+    auth_time = payload.get("auth_time")
+    # bool is an int subclass; `true` is no time.
+    if not isinstance(auth_time, int) or isinstance(auth_time, bool) or auth_time <= 0:
+        logger.warning("jwt.invalid_token", reason="invalid_auth_time")
+        return None
+
     return TokenData(
         user_id=user_id,
         jti=jti,
@@ -182,6 +203,7 @@ def decode_token(token: str) -> TokenData | None:  # noqa: PLR0911 - one exit pe
         # PyJWT has already checked that `iat` converts with int().
         issued_at=int(payload["iat"]),
         amr=amr,
+        auth_time=auth_time,
     )
 
 

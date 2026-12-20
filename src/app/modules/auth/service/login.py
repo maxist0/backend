@@ -19,9 +19,10 @@ from app.core import get_logger, get_settings, hash_token, utcnow
 from app.modules.auth import crud
 from app.modules.auth.models import LoginChallenge
 from app.modules.auth.service._shared import AuditEventType, audit
+from app.modules.auth.service.sessions import audience_details
 from app.modules.users import User
 from app.modules.users import crud as users_crud
-from app.modules.users.models import LoginMethod
+from app.modules.users.models import LoginMethod, SessionAudience
 from app.modules.users.schemas import MfaCodeMethod
 from app.modules.users.service import (
     check_login_password,
@@ -69,7 +70,7 @@ async def authenticate_user(
     user, stored, method = await check_login_password(db, username, password, request)
     result: User | MfaChallenge
     if await users_crud.has_mfa(db, user.id):
-        result = await _open_challenge(db, user.id, stored, request, method)
+        result = await open_challenge(db, user.id, stored, request, method)
     else:
         await _record_login(db, user, stored, request, method)
         result = user
@@ -114,19 +115,21 @@ async def _record_login(
     await db.commit()
 
 
-async def _open_challenge(
+async def open_challenge(
     db: AsyncSession,
     user_id: uuid.UUID,
     stored: users_crud.StoredPassword,
     request: Request | None,
     method: LoginMethod,
+    audience: SessionAudience = SessionAudience.USER,
 ) -> MfaChallenge:
     """Write a login challenge for an account with MFA; commit.
 
     The failure counter is not reset: only the MFA step does that, so a
     known password buys no further code guesses. A lock or a password
     change committed during the verify refuses the login like
-    `_record_login`.
+    `_record_login`. Only the MFA step of `audience` completes the
+    challenge.
     """
     await ensure_login_unchanged(db, user_id, stored, request, method)
     settings = get_settings()
@@ -140,6 +143,7 @@ async def _open_challenge(
             expires_at=utcnow() + lifetime,
             password_changed_at=stored.changed_at,
             login_method=method,
+            audience=audience,
         ),
     )
     methods = [
@@ -153,7 +157,7 @@ async def _open_challenge(
         AuditEventType.LOGIN_PASSWORD_VERIFIED,
         user_id,
         request,
-        {"login_method": method.value},
+        {"login_method": method.value, **audience_details(audience)},
     )
     await db.commit()
     return MfaChallenge(

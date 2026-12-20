@@ -297,6 +297,24 @@ class Settings(DatabaseSettings):
     # for good, and the cleanup can rely on it. At least the refresh
     # lifetime (validated below).
     SESSION_MAX_LIFETIME_DAYS: int = Field(default=90, ge=1, le=365)
+    # Absolute lifetime of an admin sign-in (the admin's refresh-token
+    # family); rotation never extends it. The OWASP Session Management Cheat
+    # Sheet suggests 4 to 8 hours for a working day; at most 24, the NIST
+    # SP 800-63B bound for AAL2, so a typo cannot make it a normal session.
+    ADMIN_SESSION_MAX_HOURS: int = Field(default=8, ge=1, le=24)
+    # A `sensitive` platform permission needs a second factor shown within
+    # this many minutes (step-up, claim `auth_time`); at most half an hour,
+    # so a typo cannot switch the step-up off.
+    STEP_UP_MAX_AGE_MINUTES: int = Field(default=5, ge=1, le=30)
+    # An admin session that issued no token (sign-in, refresh, step-up) for
+    # this long is ended at its next refresh. OWASP's Session Management
+    # Cheat Sheet suggests 2 to 5 minutes for high-value applications and
+    # NIST SP 800-63B-4 at most 15 for AAL3; the owner chose 10 (2026-12-19).
+    ADMIN_SESSION_IDLE_MINUTES: int = Field(default=10, ge=2, le=60)
+    # Lifetime of an admin access token. Shorter than the idle timeout
+    # (validated below): a client refreshes before the idle window closes,
+    # and an idle admin's token runs out first.
+    ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=5, ge=1, le=15)
 
     # Password hashing (Argon2id). Defaults equal argon2-cffi's defaults
     # (RFC 9106 "second recommended option"), so existing hashes stay valid.
@@ -432,6 +450,14 @@ class Settings(DatabaseSettings):
         return self.ENVIRONMENT in (Environment.DEV, Environment.UNITTEST)
 
     @property
+    def admin_audience(self) -> str:
+        """Claim `aud` of the admin API's access tokens: `<JWT_AUDIENCE>-admin`.
+
+        Derived, so a deployment cannot give both APIs the same audience.
+        """
+        return f"{self.JWT_AUDIENCE}-admin"
+
+    @property
     def admin_enabled(self) -> bool:
         """Whether the admin panel is mounted (opt-in outside dev)."""
         if self.ADMIN_ENABLED is None:
@@ -490,6 +516,17 @@ class Settings(DatabaseSettings):
                     "(scheme://host[:port], no path or trailing slash)."
                 )
         return origins
+
+    @model_validator(mode="after")
+    def _require_admin_token_inside_the_idle_window(self) -> Self:
+        """An admin access token must run out before the admin idle timeout."""
+        if self.ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES >= self.ADMIN_SESSION_IDLE_MINUTES:
+            raise ValueError(
+                "ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES must be less than "
+                "ADMIN_SESSION_IDLE_MINUTES: an active admin refreshes when the "
+                "token runs out, which must happen inside the idle window."
+            )
+        return self
 
     @model_validator(mode="after")
     def _require_family_outlasting_a_session(self) -> Self:

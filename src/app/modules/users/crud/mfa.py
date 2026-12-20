@@ -1,7 +1,7 @@
 """MFA methods and recovery codes of a user."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import timedelta
 
 from sqlalchemy import delete, func, or_, select, update
@@ -30,6 +30,20 @@ async def has_mfa(db: AsyncSession, user_id: uuid.UUID) -> bool:
         .limit(1)
     )
     return result.first() is not None
+
+
+async def users_with_mfa(
+    db: AsyncSession, user_ids: Collection[uuid.UUID]
+) -> set[uuid.UUID]:
+    """The users among `user_ids` with at least one confirmed MFA method."""
+    if not user_ids:
+        return set()
+    result = await db.scalars(
+        select(MfaMethod.user_id)
+        .where(MfaMethod.user_id.in_(user_ids), MfaMethod.confirmed_at.is_not(None))
+        .distinct()
+    )
+    return set(result)
 
 
 async def get_mfa_method(

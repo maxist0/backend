@@ -6,19 +6,24 @@ the auth module use. Other modules use the names in `__all__`; it depends on
 no other module (ADR 0032).
 """
 
-from app.core import AdminContribution, Module, Subscription
+from app.core import AdminContribution, AdminNavItem, Module, Permission, Subscription
 from app.modules.users import models, service, tasks
 from app.modules.users.admin import VIEWS
 from app.modules.users.dependencies import (
+    AdminIdempotent,
+    AdminToken,
+    AdminUser,
     CurrentUser,
     Idempotent,
     OptionalUser,
+    by_admin_user,
     by_user,
     require_platform_permission,
 )
-from app.modules.users.errors import PasswordChangeRequiredError
+from app.modules.users.errors import PasswordChangeRequiredError, StepUpRequiredError
 from app.modules.users.models import User
-from app.modules.users.router import router
+from app.modules.users.router import admin_router, router
+from app.modules.users.router._shared import USER_MANAGE, USER_READ
 
 # Every other module depends on the user entity, so it has no kill switch.
 module = Module(
@@ -39,15 +44,47 @@ module = Module(
         Subscription(service.MFA_ENABLED, tasks.send_mfa_enabled_notice_task),
         Subscription(service.MFA_DISABLED, tasks.send_mfa_disabled_notice_task),
     ),
-    admin=AdminContribution(views=VIEWS),
+    permissions=(
+        Permission(
+            name=USER_READ,
+            scope="platform",
+            description="See accounts, their state and their sessions",
+            default_roles=("admin", "support"),
+        ),
+        Permission(
+            name=USER_MANAGE,
+            scope="platform",
+            description="Lock, deactivate and reset accounts and end their sessions",
+            implies=(USER_READ,),
+            sensitive=True,
+            default_roles=("admin",),
+        ),
+    ),
+    admin=AdminContribution(
+        router=admin_router,
+        nav=(
+            AdminNavItem(
+                label_key="admin.users.users",
+                route="/admin/users",
+                icon="users",
+                permission=USER_READ,
+            ),
+        ),
+        views=VIEWS,
+    ),
 )
 
 __all__ = [
+    "AdminIdempotent",
+    "AdminToken",
+    "AdminUser",
     "CurrentUser",
     "Idempotent",
     "OptionalUser",
     "PasswordChangeRequiredError",
+    "StepUpRequiredError",
     "User",
+    "by_admin_user",
     "by_user",
     "module",
     "require_platform_permission",

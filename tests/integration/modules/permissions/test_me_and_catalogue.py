@@ -1,5 +1,6 @@
 """`GET /me` and `GET /catalogue`: what the admin frontend reads for a role matrix."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -9,9 +10,8 @@ from tests.helpers import (
     PERMISSIONS_ADMIN,
     Db,
     bearer,
-    forge_access_token,
+    forge_admin_access_token,
     insert_platform_role,
-    jwt_secret,
 )
 from tests.integration.modules.permissions.conftest import PersonFactory
 
@@ -22,9 +22,11 @@ type Catalogue = dict[str, Any]
 
 READ = "permissions:platform_role.read"
 ASSIGN = "permissions:platform_role.assign"
+# Declared by the users module (its admin API).
+USER_READ = "users:user.read"
+USER_MANAGE = "users:user.manage"
 
 
-@pytest.mark.usefixtures("open_admin")
 class TestMe:
     def test_a_user_without_a_role_gets_empty_lists(
         self, client: TestClient, person: PersonFactory
@@ -39,9 +41,9 @@ class TestMe:
     @pytest.mark.parametrize(
         ("role", "permissions"),
         [
-            ("superadmin", [ASSIGN, READ]),
-            ("admin", [READ]),
-            ("support", [READ]),
+            ("superadmin", [ASSIGN, READ, USER_MANAGE, USER_READ]),
+            ("admin", [READ, USER_MANAGE, USER_READ]),
+            ("support", [READ, USER_READ]),
         ],
     )
     def test_the_roles_and_the_permissions_they_hold_with_what_they_imply(
@@ -67,7 +69,7 @@ class TestMe:
         r = client.get(ME, headers=bearer(holder.token))
 
         assert r.json()["roles"] == ["superadmin", "admin", "support"]
-        assert r.json()["permissions"] == [ASSIGN, READ]
+        assert r.json()["permissions"] == [ASSIGN, READ, USER_MANAGE, USER_READ]
 
     @pytest.mark.parametrize(
         "shape",
@@ -96,14 +98,16 @@ class TestMe:
 
         assert r.json() == {"roles": [], "permissions": []}
 
-    def test_a_session_without_a_second_factor_still_reads_its_own_roles(
+    def test_a_stale_step_up_still_reads_its_own_roles(
         self, client: TestClient, person: PersonFactory
     ) -> None:
         """The frontend asks before it knows what the session may do."""
         holder = person("holder", "admin")
-        password_only = forge_access_token(holder.id, secret=jwt_secret(), amr=["pwd"])
+        stale = forge_admin_access_token(
+            holder.id, auth_time=datetime.now(UTC) - timedelta(hours=1)
+        )
 
-        r = client.get(ME, headers=bearer(password_only))
+        r = client.get(ME, headers=bearer(stale))
 
         assert r.status_code == 200, r.text
         assert r.json()["roles"] == ["admin"]
@@ -119,7 +123,6 @@ class TestMe:
         assert set(r.json()) == {"roles", "permissions"}
 
 
-@pytest.mark.usefixtures("open_admin")
 class TestCatalogue:
     @pytest.fixture
     def catalogue(self, client: TestClient, person: PersonFactory) -> Catalogue:

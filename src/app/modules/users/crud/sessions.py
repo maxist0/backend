@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from app.core import Pagination, paginate
 from app.modules.users.crud.login_state import lock_user
-from app.modules.users.models import Session
+from app.modules.users.models import Session, SessionAudience
 
 
 async def create_session(db: AsyncSession, session: Session) -> Session:
@@ -25,12 +25,13 @@ class RotatedFamily(NamedTuple):
 
     expires_at: datetime
     amr: list[str]
+    auth_time: datetime
 
 
 def _rotated_family(
-    row: Row[datetime, list[str]] | None,
+    row: Row[datetime, list[str], datetime] | None,
 ) -> RotatedFamily | None:
-    return RotatedFamily(row[0], list(row[1])) if row is not None else None
+    return RotatedFamily(row[0], list(row[1]), row[2]) if row is not None else None
 
 
 class SessionOwner(NamedTuple):
@@ -41,10 +42,13 @@ class SessionOwner(NamedTuple):
     live: bool
 
 
-async def get_session_owner(db: AsyncSession, token_hash: str) -> SessionOwner | None:
+async def get_session_owner(
+    db: AsyncSession, token_hash: str, audience: SessionAudience
+) -> SessionOwner | None:
     """Return the owner and family of a session (any state) without locking.
 
-    `live` uses the gate's predicate; see
+    Only a session of `audience`: a refresh token of the other sign-in is
+    unknown here. `live` uses the gate's predicate; see
     `documentation/authentication.md#refresh-rotation`.
     """
     live = and_(
@@ -53,7 +57,7 @@ async def get_session_owner(db: AsyncSession, token_hash: str) -> SessionOwner |
     )
     result = await db.execute(
         select(Session.user_id, Session.family_id, live).where(
-            Session.token_hash == token_hash
+            Session.token_hash == token_hash, Session.audience == audience
         )
     )
     row = result.first()
@@ -63,15 +67,22 @@ async def get_session_owner(db: AsyncSession, token_hash: str) -> SessionOwner |
 
 
 async def get_session_by_token_hash(
-    db: AsyncSession, token_hash: str
+    db: AsyncSession, token_hash: str, audience: SessionAudience
 ) -> Session | None:
-    """Return the session of a token hash in any state, or None."""
-    result = await db.execute(select(Session).where(Session.token_hash == token_hash))
+    """Return the session of a token hash and `audience` in any state, or None."""
+    result = await db.execute(
+        select(Session).where(
+            Session.token_hash == token_hash, Session.audience == audience
+        )
+    )
     return result.scalars().first()
 
 
 async def rotate_session(
-    db: AsyncSession, token_hash: str, successor_id: uuid.UUID
+    db: AsyncSession,
+    token_hash: str,
+    successor_id: uuid.UUID,
+    audience: SessionAudience,
 ) -> RotatedFamily | None:
     """Consume a refresh token atomically: the single gate for rotation.
 
@@ -82,15 +93,18 @@ async def rotate_session(
         db: The caller's session.
         token_hash: Hash of the presented refresh token.
         successor_id: The id the caller gives the new session.
+        audience: The sign-in of the refresh route; a token of the other
+            one is not consumed.
 
     Returns:
-        The family's end and `amr`, or None if the token is unknown, revoked
-        or expired.
+        The family's end, `amr` and `auth_time`, or None if the token is
+        unknown (of the other audience included), revoked or expired.
     """
     result = await db.execute(
         update(Session)
         .where(
             Session.token_hash == token_hash,
+            Session.audience == audience,
             Session.is_revoked.is_(False),
             Session.expires_at > func.statement_timestamp(),
         )
@@ -104,7 +118,7 @@ async def rotate_session(
             device_id=None,
             device_name=None,
         )
-        .returning(Session.family_expires_at, Session.amr)
+        .returning(Session.family_expires_at, Session.amr, Session.auth_time)
     )
     return _rotated_family(result.first())
 
@@ -114,6 +128,7 @@ async def supersede_successor(
     rotated_id: uuid.UUID,
     successor_id: uuid.UUID,
     interval: timedelta,
+    audience: SessionAudience,
 ) -> RotatedFamily | None:
     """Revoke the live successor of a rotated token: the reuse-interval gate.
 
@@ -125,9 +140,11 @@ async def supersede_successor(
         rotated_id: The rotated session that was presented again.
         successor_id: The id the caller gives the new session.
         interval: How long after its rotation a token is tolerated.
+        audience: The sign-in of the refresh route.
 
     Returns:
-        The family's end and `amr`, or None if the reuse is not tolerated.
+        The family's end, `amr` and `auth_time`, or None if the reuse is not
+        tolerated.
     """
     rotated = aliased(Session)
     points_here = (
@@ -144,6 +161,7 @@ async def supersede_successor(
         update(Session)
         .where(
             points_here,
+            Session.audience == audience,
             Session.is_revoked.is_(False),
             Session.expires_at > func.statement_timestamp(),
         )
@@ -157,7 +175,62 @@ async def supersede_successor(
             device_id=None,
             device_name=None,
         )
-        .returning(Session.family_expires_at, Session.amr)
+        .returning(Session.family_expires_at, Session.amr, Session.auth_time)
+        .execution_options(synchronize_session=False)
+    )
+    return _rotated_family(result.first())
+
+
+async def is_session_idle(
+    db: AsyncSession, token_hash: str, audience: SessionAudience, idle: timedelta
+) -> bool:
+    """Whether the live session of a token issued no token for `idle`.
+
+    The last issuance is the row's `created_at` (the sign-in or the
+    rotation that wrote it) or its `auth_time`, if a step-up renewed that
+    later; database clock. A revoked or expired row is not idle: the
+    rotation gate refuses it anyway.
+    """
+    result = await db.execute(
+        select(Session.id).where(
+            Session.token_hash == token_hash,
+            Session.audience == audience,
+            Session.is_revoked.is_(False),
+            Session.expires_at > func.statement_timestamp(),
+            func.greatest(Session.created_at, Session.auth_time)
+            <= func.statement_timestamp() - idle,
+        )
+    )
+    return result.first() is not None
+
+
+async def renew_auth_time(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    family_id: uuid.UUID,
+    audience: SessionAudience,
+    auth_time: datetime,
+) -> RotatedFamily | None:
+    """Set the `auth_time` of a family's live session (a step-up).
+
+    The caller holds the user lock, so no rotation or revocation runs in
+    between; only the live row changes, and the next rotation copies it.
+
+    Returns:
+        The family's end, `amr` and the new `auth_time`, or None if the
+        family has no live session of `audience`.
+    """
+    result = await db.execute(
+        update(Session)
+        .where(
+            Session.user_id == user_id,
+            Session.family_id == family_id,
+            Session.audience == audience,
+            Session.is_revoked.is_(False),
+            Session.expires_at > func.statement_timestamp(),
+        )
+        .values(auth_time=auth_time)
+        .returning(Session.family_expires_at, Session.amr, Session.auth_time)
         .execution_options(synchronize_session=False)
     )
     return _rotated_family(result.first())
@@ -257,9 +330,12 @@ async def revoke_family(
 
 
 async def list_active_session_families(
-    db: AsyncSession, user_id: uuid.UUID, page: Pagination
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    page: Pagination,
+    audience: SessionAudience | None,
 ) -> tuple[list[Session], str | None]:
-    """One page of the user's live sessions, newest family first.
+    """One page of the user's live sessions of `audience` (None: both), newest first.
 
     A family has at most one live session (rotation revokes the predecessor
     in the same transaction), so this is one row per signed-in device. See
@@ -272,6 +348,8 @@ async def list_active_session_families(
         Session.is_revoked == false(),
         Session.expires_at > func.now(),
     )
+    if audience is not None:
+        statement = statement.where(Session.audience == audience)
     return await paginate(db, statement, key=Session.family_id, page=page)
 
 

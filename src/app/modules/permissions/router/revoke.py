@@ -20,10 +20,11 @@ from app.modules.permissions.schemas import (
     RevokePlatformRoleAssignmentRequest,
 )
 from app.modules.users import (
-    CurrentUser,
-    Idempotent,
+    AdminIdempotent,
+    AdminUser,
     PasswordChangeRequiredError,
-    by_user,
+    StepUpRequiredError,
+    by_admin_user,
     require_platform_permission,
 )
 
@@ -35,14 +36,15 @@ router = APIRouter()
     status_code=status.HTTP_200_OK,
     summary="Revoke a platform role",
     dependencies=[
-        rate_limit("permissions.assign.user", "30/minute", key=by_user),
+        rate_limit("permissions.assign.user", "30/minute", key=by_admin_user),
         require_platform_permission("permissions:platform_role.assign"),
-        Idempotent,
+        AdminIdempotent,
     ],
     responses=problem_responses(
         Unauthorized,
         PasswordChangeRequiredError,
         Forbidden,
+        StepUpRequiredError,
         NotFound,
         422,
         RateLimitedError,
@@ -53,12 +55,13 @@ async def revoke_platform_role(
     body: Annotated[RevokePlatformRoleAssignmentRequest, Body()],
     request: Request,
     db: DbSession,
-    current_user: CurrentUser,
+    current_user: AdminUser,
 ) -> PlatformRoleAssignmentResponse:
     """End an active assignment now, or cancel a scheduled one.
 
     404 `platform_role_assignment_not_found` if it is unknown, revoked or
-    ended; 403 `own_platform_role` for one's own assignment.
+    ended; 403 `own_platform_role` for one's own assignment; 403
+    `step_up_required` without a recent second factor.
     """
     return await service.revoke(
         db,

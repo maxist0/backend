@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.models import LoginChallenge
-from app.modules.users.models import LoginMethod
+from app.modules.users.models import LoginMethod, SessionAudience
 
 
 class ChallengeAttempt(NamedTuple):
@@ -29,20 +29,22 @@ async def create_login_challenge(db: AsyncSession, challenge: LoginChallenge) ->
 
 
 async def take_challenge_attempt(
-    db: AsyncSession, token_hash: str, max_attempts: int
+    db: AsyncSession, token_hash: str, max_attempts: int, audience: SessionAudience
 ) -> ChallengeAttempt | None:
     """Count one attempt on a live challenge atomically: the challenge's gate.
 
-    Live means not consumed, not expired (database clock) and below
-    `max_attempts`; see `documentation/authentication.md#mfa`.
+    Live means of `audience`, not consumed, not expired (database clock)
+    and below `max_attempts`; see `documentation/authentication.md#mfa`.
 
     Returns:
-        The challenge, or None if no live challenge has this token.
+        The challenge, or None if no live challenge of `audience` has this
+        token.
     """
     result = await db.execute(
         update(LoginChallenge)
         .where(
             LoginChallenge.token_hash == token_hash,
+            LoginChallenge.audience == audience,
             LoginChallenge.consumed_at.is_(None),
             LoginChallenge.expires_at > func.statement_timestamp(),
             LoginChallenge.attempts < max_attempts,

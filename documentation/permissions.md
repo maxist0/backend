@@ -2,7 +2,7 @@
 
 How a module declares permissions, how platform roles are assigned and how a route checks one. Form: explanation and reference, with how-to sections for declaring and checking. The decision is [ADR 0022](adr/0022-permissions-platform-roles-and-declared-permissions.md); the table is in [database.md](database.md#schema-platform_role_assignments-core). Roadmap item M1.1.
 
-This page covers the declarations and the platform side. The organization side (memberships, the default roles in an organization, `require_org_permission`) is in [organizations.md](organizations.md) ([ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The admin routes of this page are unreachable until the admin session exists (Roadmap M2.6); the [CLI](#the-cli) is the working way to assign the first role.
+This page covers the declarations and the platform side. The organization side (memberships, the default roles in an organization, `require_org_permission`) is in [organizations.md](organizations.md) ([ADR 0023](adr/0023-organizations-roles-groups-and-resource-access.md)). The admin routes of this page take an admin access token from the admin sign-in ([authentication.md → Admin session](authentication.md#admin-session), [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)); the [CLI](#the-cli) assigns the first role.
 
 ## What there is
 
@@ -22,7 +22,7 @@ A module adds permissions and never roles. The role sets are fixed in the core, 
 | `Permission`, `RequiredPermission`, the role sets (`PlatformRole`, `OrgRole`, `SCOPE_ROLES`, `ALL_PERMISSIONS_ROLE`) | core, `src/app/core/contract/declarations.py`, `roles.py` | the module contract |
 | Validation, closure, the role matrices, `check_route_permissions` | core, `src/app/core/registry.py` | checked once at startup in the API, the worker and the relay |
 | Table `platform_role_assignments`, grant, revoke, the resolution, the check, the metric | core, `src/app/core/permissions/` | `users` and `auth` sit left of `permissions` in the import order, but `users` needs the check and the rule that a holder keeps the second factor |
-| `require_platform_permission(name)` | `app.modules.users`, `dependencies.py`, beside `Idempotent` | it needs `CurrentUser` |
+| `require_platform_permission(name)` | `app.modules.users`, `dependencies.py`, beside `AdminIdempotent` | it needs `AdminUser` and the admin token |
 | Admin API, catalogue, sqladmin view, rules of who may grant what | module `permissions`, `src/app/modules/permissions/` | the part that is only an API |
 | `python -m app.cli superadmin ...` | `src/app/cli/superadmin.py` | the operator's tool until the admin pages |
 
@@ -52,7 +52,7 @@ Permission(
 | `description` | shown where roles are edited; the frontend translates the name and shows this text as the fallback |
 | `implies` | permissions of the same module and scope that holding this one grants as well |
 | `own` | organization scope only. Also declares `<name>.own`, the same action limited to objects the caller owns, and `<name>` implies it. The module defines ownership |
-| `sensitive` | granting a role that holds it needs holding it oneself and a recent second factor. Enforced with Roadmap M1.3 (step-up); today it is catalogue data only. The `.own` variant inherits it |
+| `sensitive` | a route that checks it needs a step-up: a second factor shown within `STEP_UP_MAX_AGE_MINUTES`, else 403 `step_up_required` ([Checking](#checking)). The rule that granting a role holding it needs holding it oneself is not enforced yet; platform roles are granted with `permissions:platform_role.assign`, which is sensitive itself. The `.own` variant inherits it |
 | `default_roles` | default roles of the scope that hold it |
 | `default_roles_own` | default roles that hold only the `.own` variant |
 
@@ -152,13 +152,14 @@ An admin who removes a user's second factors (the admin panel's "Remove MFA", fo
 
 ## Checking
 
-`require_platform_permission(name)` is a route dependency in `app.modules.users`. Deny by default: a route without it is not protected by a permission. List it after the rate limit and before `Idempotent`, so a replay is checked too ([module-features.md](module-features.md#making-a-route-idempotent)):
+`require_platform_permission(name)` is a route dependency in `app.modules.users` for admin routes. Deny by default: a route without it is not protected by a permission. List it after the rate limit and before `AdminIdempotent`, so a replay is checked too ([module-features.md](module-features.md#making-a-route-idempotent)):
 
 ```python
 from app.modules.users import (
-    CurrentUser,
-    Idempotent,
-    by_user,
+    AdminIdempotent,
+    AdminUser,
+    StepUpRequiredError,
+    by_admin_user,
     require_platform_permission,
 )
 
@@ -167,28 +168,30 @@ from app.modules.users import (
     status_code=status.HTTP_201_CREATED,
     summary="Grant a platform role",
     dependencies=[
-        rate_limit("permissions.assign.user", "30/minute", key=by_user),
+        rate_limit("permissions.assign.user", "30/minute", key=by_admin_user),
         require_platform_permission("permissions:platform_role.assign"),
-        Idempotent,
+        AdminIdempotent,
     ],
     responses=problem_responses(
-        Unauthorized, PasswordChangeRequiredError, Forbidden, NotFound, Conflict,
-        400, 422, RateLimitedError,
+        Unauthorized, PasswordChangeRequiredError, Forbidden, StepUpRequiredError,
+        NotFound, Conflict, 400, 422, RateLimitedError,
     ),
 )
+async def grant_platform_role(..., current_user: AdminUser) -> ...:
 ```
 
-Platform permissions belong on a module's admin routes, in the module's `router/` package as `admin_router`, passed as `AdminContribution(router=admin_router)` ([modules.md](modules.md#what-a-module-declares)). `create_app()` mounts it behind `admin_access`.
+Platform permissions belong on a module's admin routes, in the module's `router/` package as `admin_router`, passed as `AdminContribution(router=admin_router)` ([modules.md](modules.md#what-a-module-declares)). `create_app()` mounts it behind `admin_access`, which refuses every token but an admin access token with 401. Admin routes use `AdminUser`, `AdminIdempotent` and `by_admin_user`, never `CurrentUser`, `Idempotent` or `by_user`: those read the public token (`tests/unit/core/test_idempotency.py` checks the marker).
 
 ### What the check does
 
-1. `CurrentUser` answers first: 401 `unauthorized`, or 403 `password_change_required` during a forced password change.
+1. `admin_access` and `AdminUser` answer first: 401 `unauthorized` for a missing token, a token of the public API, an admin token without `mfa` in `amr` or an account that may not act, or 403 `password_change_required` during a forced password change.
 2. The user's platform roles are read from PostgreSQL (`platform_roles`): not revoked, `valid` contains the database clock's now. One indexed query on `(user_id, id)`.
 3. Their permissions are the union of the registry's precomputed closures (`registry.platform_role_permissions`), so no closure is computed per request.
 4. A user without the permission gets 403 `permission_denied`.
-5. A user with it, in a session without `mfa` in `amr`, gets 403 `mfa_required`.
+5. A user with it, in a session without `mfa` in `amr`, gets 403 `mfa_required`. Every admin session has it, so this is a second line behind `AdminUser`.
+6. A `sensitive` permission also needs a step-up: `auth_time` of the token older than `STEP_UP_MAX_AGE_MINUTES` (5) gives 403 `step_up_required`. `POST /admin/auth/step-up` renews it ([authentication.md → Step-up](authentication.md#step-up)).
 
-`permission_denied` is checked before `mfa_required`, so a user without the permission learns nothing about it. A refusal counts in the metric `authz_denied_total{permission}` ([monitoring.md](monitoring.md#api-metrics)) and writes no audit event.
+`permission_denied` is checked before `mfa_required` and `step_up_required`, so a user without the permission learns nothing about either. A refusal counts in the metric `authz_denied_total{permission}` ([monitoring.md](monitoring.md#api-metrics)) and writes no audit event.
 
 A start or an end of a time range takes effect on the next request, to the second, without a job: the range is evaluated on every check.
 
@@ -202,19 +205,19 @@ A route dependency made by `require_platform_permission` carries a `RequiredPerm
 
 ## The admin API
 
-Mounted by `create_app()` under `<API_PREFIX>/admin/permissions`, outside the OpenAPI document, behind `admin_access`. Until the admin session exists (Roadmap M2.6) `admin_access` answers 404 to every request, so none of these routes is reachable today. The checks of this page apply once they are: the normal access token, a permission, and `mfa` in `amr`.
+Mounted by `create_app()` under `<API_PREFIX>/admin/permissions`, outside the OpenAPI document, behind `admin_access`. Every route needs an admin access token ([authentication.md → Admin session](authentication.md#admin-session)); the checks are those of [Checking](#checking).
 
 | Route | Permission | Does |
 |---|---|---|
 | `GET /me` | none beyond the admin session | the caller's active platform roles and every permission they hold, for the admin frontend. A user without a role gets empty lists |
 | `GET /catalogue` | `permissions:platform_role.read` | the platform catalogue, see [Declaring permissions](#declaring-permissions) |
 | `GET /assignments` | `permissions:platform_role.read` | assignments, newest first, cursor pagination. Filters `user_id`, `role`; `include_closed=true` adds revoked and ended ones, which is the history |
-| `POST /assignments` | `permissions:platform_role.assign` | grants a role: `user_id`, `role`, optional `starts_at`, `ends_at`, `reason` (at most 500 characters). 201. Rate limit 30 a minute per user; `Idempotent` |
-| `POST /assignments/{assignment_id}/revoke` | `permissions:platform_role.assign` | ends or cancels an assignment, optional `reason`. 200 with the assignment. Same rate limit; `Idempotent` |
+| `POST /assignments` | `permissions:platform_role.assign` (sensitive: step-up) | grants a role: `user_id`, `role`, optional `starts_at`, `ends_at`, `reason` (at most 500 characters). 201. Rate limit 30 a minute per admin; `AdminIdempotent` |
+| `POST /assignments/{assignment_id}/revoke` | `permissions:platform_role.assign` (sensitive: step-up) | ends or cancels an assignment, optional `reason`. 200 with the assignment. Same rate limit; `AdminIdempotent` |
 
 A response shows `status` (`scheduled`, `active`, `ended`, `revoked`), `starts_at`, `ends_at`, `granted_by`, `grant_reason`, `created_at` and the revoke columns. The refusals are in [Rules for a grant](#rules-for-a-grant).
 
-Until Roadmap M1.3 adds the step-up, `permissions:platform_role.assign` is sensitive in the catalogue only; the grant needs no recent second factor beyond the session's `mfa`.
+`permissions:platform_role.assign` is sensitive, so granting and revoking answer 403 `step_up_required` unless the session showed a second factor within `STEP_UP_MAX_AGE_MINUTES`. The audit events of a grant and a revocation name the admin as the actor.
 
 The module `permissions` has no kill switch (`can_disable=False`): switching it off must not hide who holds which role. It adds a read-only sqladmin view of the table, history columns included, and a sidebar entry that needs `permissions:platform_role.read`. Its public router is empty.
 
@@ -242,9 +245,9 @@ The `--help` output was checked. The commands themselves are untested against a 
 |---|---|
 | M1.2 slices 1 and 2 (built) | organizations, memberships, default roles, invitations, `require_org_permission`, row-level security ([organizations.md](organizations.md)) |
 | M1.2 slice 3 | the report of stored permission names the registry no longer knows, and the helper that renames a permission in stored roles. Platform assignments store role names, a fixed set, so there is nothing to report or rename before custom organization roles store permission names |
-| M1.3 | step-up for `sensitive` permissions, impersonation, API-key scopes |
+| M1.3 | impersonation, API-key scopes (the step-up for `sensitive` permissions is built, 2026-12-19) |
 | M1.4 | account deletion keeps assignment rows |
-| M2.6 | the admin session and host: the routes above become reachable and `admin_access` goes |
+| M2.6 | the admin host and ForwardAuth for the tools (the admin session is built, 2026-12-19, [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)) |
 
 ## Related
 

@@ -33,6 +33,13 @@ class AuditEventType(StrEnum):
     # The previous refresh token was presented again within
     # REFRESH_TOKEN_REUSE_INTERVAL_SECONDS and got a new pair.
     REFRESH_REUSE_TOLERATED = "refresh_reuse_tolerated"
+    # The admin sign-in: an admin session was created, or a right password
+    # was refused because the account holds no platform role or has no
+    # second factor (the reason is in the details, never in the answer).
+    ADMIN_LOGIN_SUCCESS = "admin_login_success"
+    ADMIN_LOGIN_FAILED = "admin_login_failed"
+    # A second factor renewed an admin session's `auth_time`.
+    STEP_UP = "step_up"
 
 
 # The `name` of the module in the package `__init__`.

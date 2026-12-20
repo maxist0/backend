@@ -22,7 +22,6 @@ async def get_platform_catalogue(registry: RegistryDep) -> PermissionCatalogueRe
 
     Each entry names the roles that hold it. Modules switched off by their
     kill switch are left out. 403 `permission_denied` without
-    `permissions:platform_role.read`; 403 `mfa_required` in a session
-    signed in without a second factor.
+    `permissions:platform_role.read`.
     """
     return service.permission_catalogue(registry, "platform")
