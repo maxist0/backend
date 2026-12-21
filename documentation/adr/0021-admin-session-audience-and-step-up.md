@@ -1,12 +1,12 @@
 ---
-status: accepted, amended 2026-12-19 (idle timeout)
+status: accepted, amended 2026-12-19 (idle timeout) and 2026-12-21 (manifest)
 date: 2026-12-19
 decision-makers: project owner
 ---
 
 # Admin plane: a separate admin session with its own audience, cookie and step-up
 
-Roadmap M2.6 (admin session) and M1.3 (step-up primitive); the design of the admin plane is in [roadmap.md → 1.5](../roadmap.md#15-admin-control-plane). The number was reserved for the admin plane; the manifest shape (`GET /api/v1/admin/manifest`) is not decided here and will amend this record.
+Roadmap M2.6 (admin session) and M1.3 (step-up primitive); the design of the admin plane is in [roadmap.md → 1.5](../roadmap.md#15-admin-control-plane). The number was reserved for the admin plane. The manifest (`GET /api/v1/admin/manifest`) is the [amendment of 2026-12-21](#amendment-2026-12-21-manifest).
 
 ## Context and Problem Statement
 
@@ -88,9 +88,40 @@ Owner decision after the first review of the slice: an admin session also ends a
 * The cookie's `Max-Age` stays at the family end, not the idle window: a step-up renews the activity without rewriting the cookie, so a shorter cookie would end an active session. The server-side check is the control; the browser cannot extend it.
 * Considered: a `last_active_at` column (a migration for what `created_at` and `auth_time` already say), and the refresh token's `expires_at` set to the idle window (the step-up would then have to rotate the refresh token, which it never sees in its response).
 
+## Amendment 2026-12-21: manifest
+
+Roadmap M2.6, owner decisions of 2026-12-21. The admin frontend built its sidebar from a static list of every page of every module folder, built or not. It now builds it from `GET /api/v1/admin/manifest`.
+
+* **Shape.** `{modules, nav, tools}`:
+  * `modules`: the names of the registered modules that are switched on, in `MODULES` order. A module without a kill switch is always on.
+  * `nav`: the `AdminContribution.nav` entries of those modules, in `MODULES` order, limited to the platform permissions the caller holds now (`label_key`, `route`, `icon`, `permission`).
+  * `tools`: the external tools (`key`, `label`, `url`, `icon`) if the caller holds `admin:tool.read`, otherwise `[]`.
+* **Rules.** The route needs an admin access token (`AdminUser`): 401 without one, 403 `password_change_required` during a forced password change. A token holder without a platform role gets 200 with `modules` and empty `nav` and `tools`. There is no cache: the permissions are read from PostgreSQL on every request ([ADR 0022](0022-permissions-platform-roles-and-declared-permissions.md)).
+* **Strict listing.** The frontend shows only what `nav` and `tools` name. A page of a module that is not built, or that is switched off, does not appear.
+* **A new module `admin`.** The sixth built-in module, registered last (`core ← users ← auth ← permissions ← organizations ← audit ← admin`), with no kill switch because the panel cannot be used without the manifest. It declares `admin:dashboard.read` (`admin`, `support`) and `admin:tool.read` (`admin`) and two nav entries: `/admin` (`admin.admin.overview`) and `/admin/integrations` (`admin.admin.integrations`). `module_enabled` is exported from the `app.core` facade for it.
+* **Special-case mount.** `create_app()` mounts the routers of the module named `admin` under `<API_PREFIX>/admin`, not `<API_PREFIX>/admin/admin`, so the path is `/api/v1/admin/manifest`. Every other module keeps `<API_PREFIX>/admin/<module>`.
+* **Outside the OpenAPI document**, like every admin route.
+* **Tools are a module declaration, not a setting.** `src/app/modules/admin/admin.py` holds the frozen dataclass `AdminTool(key, label, url, icon="external-link")` and the tuple `TOOLS`. A unit test checks every entry: the key matches `^[a-z][a-z0-9-]{0,31}$` and is unique, the label has 1 to 64 characters, the icon matches `^[a-z0-9-]{1,40}$`, the URL is absolute `http` or `https`.
+* **Tools in the panel.** The frontend lists each tool as a page `/integrations/<key>` and embeds its URL in an iframe (`sandbox="allow-scripts allow-same-origin allow-forms allow-popups"`, `referrerpolicy="no-referrer"`), with a link that opens it in a new tab for tools that refuse framing. Until ForwardAuth and the admin host exist, a tool keeps its own sign-in.
+* **Consequences for hosting and for the tools.**
+  * The hosting layer's CSP needs `frame-src` with the tool origins ([frontend security-and-privacy.md](../../../frontend/documentation/security-and-privacy.md#content-security-policy)). When the CSP lands, the admin paths get their own header middleware with `frame-src {tool origins}`; public pages keep `frame-src 'none'`.
+  * A tool must never run on the admin's own origin: with `allow-scripts` and `allow-same-origin` together, a framed page of that origin could remove its own sandbox. The tool page checks the URL before embedding and refuses the admin's own origin, the API origin, `data:`, `blob:` and `javascript:` URLs and `http` to a host that is not loopback. The backend test allows `http` only for loopback hosts.
+  * A tool that allows framing sets its own CSP `frame-ancestors` to the admin origin only (Grafana: `allow_embedding` drops `X-Frame-Options`, so set `frame-ancestors` as well). Otherwise any site can frame it and clickjack it (OWASP Clickjacking Defense Cheat Sheet).
+  * A tool on another site (not same-site with the admin) needs `SameSite=None` cookies to keep its session in the frame; a sibling host of the same site works with `Lax`.
+  * A tool origin is never added to `CORS_ORIGINS`. The API does not trust `same-site` requests (`src/app/core/csrf.py`), and a `CORS_ORIGINS` entry would trust the tool's scripts with the session cookie routes.
+  * The pages of this API (sqladmin, `/docs`) answer `frame-ancestors 'none'`. As tools they show an empty frame; only the new-tab link works.
+  * The sandbox deliberately omits `allow-downloads`, `allow-modals`, `allow-popups-to-escape-sandbox` and `allow-top-navigation`. Exports and `confirm()` dialogs inside a tool do not work in the frame; the new-tab link does.
+
+### Why tools are not a setting
+
+* Considered: `ADMIN_TOOLS`, a JSON list in `Settings` and the environment. Rejected by the owner: the tools change rarely, with a release and a review, not per deployment; the URLs are not secrets, but a long JSON string in `.env` is hard to read and to review; and a setting needs a validator, a startup guard entry and a configuration row for a list that is code in practice.
+* Good, because a wrong entry fails a unit test in CI, not a deployment.
+* Bad, because a different tool set per environment needs a code change; an app that needs one can make `TOOLS` depend on a setting it declares itself.
+
 ## More Information
 
 * [authentication.md → Admin session](../authentication.md#admin-session) and [→ Step-up](../authentication.md#step-up) describe the flows, the lock order and the answers.
 * [permissions.md → Checking](../permissions.md#checking) describes the order of the refusals.
+* The manifest's code is in `src/app/modules/admin/`; its permissions are in [permissions.md](../permissions.md#the-admin-module).
 * Revision `f443be92b8a4` adds the columns ([database.md](../database.md#migrations)).
 * RFC 9470 (OAuth 2.0 Step Up Authentication Challenge Protocol, September 2023; checked 2026-12-19); the OWASP Session Management Cheat Sheet (absolute timeout of 4 to 8 hours for a working day, NIST SP 800-63B bounds; checked 2026-12-19).

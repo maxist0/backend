@@ -225,6 +225,17 @@ A response shows `status` (`scheduled`, `active`, `ended`, `revoked`), `starts_a
 
 The module `permissions` has no kill switch (`can_disable=False`): switching it off must not hide who holds which role. It adds a read-only sqladmin view of the table, history columns included, and a sidebar entry that needs `permissions:platform_role.read`. Its public router is empty.
 
+## The admin module
+
+The module `admin` declares two platform permissions for the admin panel itself ([ADR 0021 → Amendment 2026-12-21](adr/0021-admin-session-audience-and-step-up.md#amendment-2026-12-21-manifest)):
+
+| Permission | Implies | Sensitive | `admin` | `support` | `superadmin` | Gates |
+|---|---|---|---|---|---|---|
+| `admin:dashboard.read` | | no | yes | yes | yes | the sidebar entry `/admin` (the overview) |
+| `admin:tool.read` | | no | yes | no | yes | the sidebar entry `/admin/integrations` and `tools` in the manifest |
+
+`GET /api/v1/admin/manifest` (mounted directly under `<API_PREFIX>/admin`, outside the OpenAPI document) needs only the admin session; the permissions filter its content, not the route. It returns the modules that are switched on, the sidebar entries (`AdminContribution.nav`) of those modules whose permission the caller holds, and the tools if the caller holds `admin:tool.read`. A user without a platform role gets 200 with the module list and empty `nav` and `tools`. The permissions are read from PostgreSQL on every request. The module has no kill switch (`can_disable=False`).
+
 ## The CLI
 
 The command `superadmin` is the only way to grant and revoke the `superadmin` role: the admin API refuses it ([The admin API](#the-admin-api)). It makes the first platform administrator and is the way back in when the last one is gone. It runs as the application role and builds the registry and `Settings` like `flag` and `setting` ([runtime-config.md → The CLI](runtime-config.md#the-cli)), so it reads `.env.local` with `--env dev`. It needs no Redis: roles are resolved from PostgreSQL on every check, so running processes see the change on their next request.
@@ -251,7 +262,7 @@ The `--help` output was checked. The commands themselves are untested against a 
 | M1.2 slice 3 | the report of stored permission names the registry no longer knows, and the helper that renames a permission in stored roles. Platform assignments store role names, a fixed set, so there is nothing to report or rename before custom organization roles store permission names |
 | M1.3 | impersonation, API-key scopes (the step-up for `sensitive` permissions is built, 2026-12-19) |
 | M1.4 | account deletion keeps assignment rows |
-| M2.6 | the admin host and ForwardAuth for the tools (the admin session is built, 2026-12-19, [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)) |
+| M2.6 | the admin host and ForwardAuth for the tools (the admin session is built, 2026-12-19, and the manifest, 2026-12-21, [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)) |
 
 ## Related
 

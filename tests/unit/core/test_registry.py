@@ -63,6 +63,7 @@ class TestBuiltInModules:
             "permissions",
             "organizations",
             "audit",
+            "admin",
         ]
         assert registry.task_modules["auth.cleanup"] == "auth"
         assert registry.task_modules["auth.send_token_email"] == "auth"

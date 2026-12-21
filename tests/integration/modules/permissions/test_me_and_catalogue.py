@@ -31,7 +31,12 @@ AUDIT_READ = "audit:event.read"
 AUDIT_SUBJECT = "audit:subject.read"
 AUDIT_PII = "audit:pii.read"
 AUDIT_VERIFY = "audit:chain.verify"
+# Declared by the admin module (its manifest).
+DASHBOARD_READ = "admin:dashboard.read"
+TOOL_READ = "admin:tool.read"
 ALL = [
+    DASHBOARD_READ,
+    TOOL_READ,
     AUDIT_VERIFY,
     AUDIT_READ,
     AUDIT_PII,
@@ -60,7 +65,7 @@ class TestMe:
         [
             ("superadmin", ALL),
             ("admin", [p for p in ALL if p != ASSIGN]),
-            ("support", [AUDIT_READ, ORG_READ, READ, USER_READ]),
+            ("support", [DASHBOARD_READ, AUDIT_READ, ORG_READ, READ, USER_READ]),
         ],
     )
     def test_the_roles_and_the_permissions_they_hold_with_what_they_imply(

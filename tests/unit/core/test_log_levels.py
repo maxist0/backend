@@ -118,15 +118,16 @@ class TestTargets:
         """Modules in `MODULES` order, then `core`, then the core areas sorted."""
         targets = log_targets(REGISTRY)
 
-        assert targets[:6] == [
+        assert targets[:7] == [
             "users",
             "auth",
             "permissions",
             "organizations",
             "audit",
+            "admin",
             "core",
         ]
-        assert targets[6:] == sorted(targets[6:])
+        assert targets[7:] == sorted(targets[7:])
         assert "core.outbox" in targets
         for target in targets:
             logger_name(target, REGISTRY)

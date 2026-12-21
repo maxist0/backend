@@ -160,6 +160,8 @@ def _add_root_route(app: FastAPI, settings: Settings) -> None:
 def _include_admin_routers(app: FastAPI, settings: Settings, module: Module) -> None:
     """Mount a module's admin routers under `<API_PREFIX>/admin/<module>`.
 
+    The `admin` module's own routers go directly under `<API_PREFIX>/admin`.
+
     Both stay out of the public OpenAPI document and get no kill switch: an
     admin needs the module's pages to clean up after it. The routes of
     `router` need an admin access token (`admin_access`); `sign_in_router`
@@ -168,6 +170,10 @@ def _include_admin_routers(app: FastAPI, settings: Settings, module: Module) -> 
     if module.admin is None:
         return
     prefix = f"{settings.API_PREFIX}/admin/{module.name}"
+    if module.name == "admin":
+        # The admin module serves the panel itself (`/admin/manifest`), not a
+        # module's pages, so a second `/admin` segment would only repeat it.
+        prefix = f"{settings.API_PREFIX}/admin"
     if module.admin.sign_in_router is not None:
         app.include_router(
             module.admin.sign_in_router, prefix=prefix, include_in_schema=False

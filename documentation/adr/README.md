@@ -28,7 +28,7 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0018](0018-service-and-crud-packages.md) | A module's service and crud may be packages | accepted, amended by 0032 | 2026-12-09 | |
 | [0019](0019-default-module-set-and-layers.md) | A default module set in three layers | accepted | 2026-12-10 | |
 | [0020](0020-module-contract-v2.md) | Module contract v2: a module declares everything the platform aggregates | accepted, amended by 0029 and 0034 | 2026-12-10 | D2 (admin contributions) |
-| [0021](0021-admin-session-audience-and-step-up.md) | Admin plane: a separate admin session with its own audience, cookie and step-up | accepted, amended 2026-12-19 (idle timeout) | 2026-12-19 | |
+| [0021](0021-admin-session-audience-and-step-up.md) | Admin plane: a separate admin session with its own audience, cookie and step-up | accepted, amended 2026-12-19 (idle timeout), 2026-12-21 (manifest) | 2026-12-19 | |
 | [0022](0022-permissions-platform-roles-and-declared-permissions.md) | Permissions in PostgreSQL: fixed role sets, permissions declared by modules, platform roles | accepted, amended 2026-12-12 | 2026-12-12 | D3 |
 | [0023](0023-organizations-roles-groups-and-resource-access.md) | Organizations: memberships, several roles per member, groups, custom roles with limits, resource access | accepted 2026-12-19, amended 2026-12-12, 2026-12-13 and 2026-12-19 | 2026-12-11 | |
 | [0024](0024-transactional-outbox-and-inbox.md) | Transactional outbox with topics, a relay process and an inbox | accepted | 2026-12-10 | |

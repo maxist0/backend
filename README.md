@@ -44,6 +44,7 @@ Versions are the locked ones in `uv.lock`.
 | Organizations | Built-in `organizations` module under `/api/v1/orgs`: organizations, memberships, the four default roles, several roles per member with time ranges, reasons and history, the owner rules (no escalation, no change of one's own roles, a last owner stays), `require_org_permission` and `OrgMember` for a module's routes, and row-level security on the tables inside one organization (`bind_org`). Permissions are resolved from PostgreSQL once per request, with no cache. Invitations to an email address, accepted after signing in (an invitation creates no account), with a daily cleanup of old ones. Custom roles with ticked permissions, a holder limit, a history of every change, an edit preview and a transfer of a role; a startup report of stored permission names no module declares and a rename helper for migrations. Groups of members that roles are assigned to, and an endpoint that explains where a member's permission comes from ([ADR 0023](documentation/adr/0023-organizations-roles-groups-and-resource-access.md), [organizations.md](documentation/organizations.md)) |
 | Observability | structlog JSON logs on stdout with request IDs, Prometheus metrics at `/metrics`, `/health`, `/health/startup` and `/health/ready` ([logging.md](documentation/logging.md), [monitoring.md](documentation/monitoring.md)) |
 | Admin | sqladmin panel at `/admin`: read-only users, sessions and audit trail; every change is an audited action through the auth services; on by default only in `dev` |
+| Admin manifest | Built-in `admin` module: `GET /api/v1/admin/manifest` tells the admin frontend which modules are on, which sidebar entries the caller's platform permissions allow and which external tools (`TOOLS` in `src/app/modules/admin/admin.py`) it may open ([ADR 0021](documentation/adr/0021-admin-session-audience-and-step-up.md#amendment-2026-12-21-manifest)) |
 | Tooling | uv, ruff (strict rule set), ty as the type gate, pytest with Testcontainers, Schemathesis, Hypothesis, pytest-alembic and mutmut, GitHub Actions, multi-stage Dockerfile |
 | Deployment | Docker Swarm stack with Traefik and a monitoring stack in `deployment/` (git-ignored in this repository) |
 
@@ -174,7 +175,8 @@ backend/
 │       ├── auth/              # the sign-in flows under /auth: register, login and its MFA step, refresh, logout, reset, verify
 │       ├── permissions/       # admin API of the platform roles, catalogue, sqladmin view (reachable with roadmap M2.6)
 │       ├── organizations/     # /orgs, /invitations: organizations, memberships, default roles and their assignments, invitations, OrgMember, require_org_permission
-│       └── audit/             # admin search, chain status and verification of the audit trail; sqladmin views
+│       ├── audit/             # admin search, chain status and verification of the audit trail; sqladmin views
+│       └── admin/             # GET /admin/manifest: active modules, permitted sidebar entries, external tools (admin.py: TOOLS)
 ├── tests/
 │   ├── helpers.py             # shared test helpers
 │   ├── unit/                  # no Docker: core/, modules/<name>/
@@ -187,7 +189,7 @@ A module uses only these names, and only those it needs: `__init__.py`, a `route
 
 ## How it fits together
 
-- **Core and modules.** Imports point one way: `core ← users ← auth ← permissions ← organizations ← your modules`. A module imports infrastructure from `app.core` only. `create_app()` mounts every module router under `API_PREFIX`; the worker imports each module's tasks and Alembic each module's models. Details: [general-structure.md](documentation/general-structure.md).
+- **Core and modules.** Imports point one way: `core ← users ← auth ← permissions ← organizations ← audit ← admin ← your modules`. A module imports infrastructure from `app.core` only. `create_app()` mounts every module router under `API_PREFIX`; the worker imports each module's tasks and Alembic each module's models. Details: [general-structure.md](documentation/general-structure.md).
 - **Requests.** One pure-ASGI middleware ([ADR 0005](documentation/adr/0005-single-asgi-request-middleware.md)) sets the request id and the security headers, writes the access log and records the HTTP metrics. A route calls one service function; the service owns the transaction.
 - **Errors.** Services raise `AppError` subclasses. Handlers render them as RFC 9457 problem responses with a `code` and the `request_id` ([api.md](documentation/api.md)).
 - **Background work.** A service writes an outbox message in its own transaction; the outbox relay sends it to taskiq after the commit, and a worker runs the subscribed task. Nothing is lost when the API crashes or the broker is down. Task arguments hold row ids only ([outbox.md](documentation/outbox.md), [redis.md](documentation/redis.md)).

@@ -9,7 +9,7 @@ Form: explanation, with reference tables.
 `src/app/core/` is the infrastructure: settings, database, errors, security, middleware, health, cache, tasks, mail, logging and the admin base. `src/app/modules/` holds the features. Imports point one way:
 
 ```
-core ← users ← auth ← permissions ← organizations ← your modules
+core ← users ← auth ← permissions ← organizations ← audit ← admin ← your modules
 ```
 
 - A module imports infrastructure from `app.core` only, never from its submodules. `tests/unit/core/test_import_direction.py` enforces it.
@@ -20,7 +20,7 @@ A module is a package with a `module = Module(...)` object (`src/app/core/contra
 
 | Root | What it takes from each module |
 |---|---|
-| `create_app()` in `src/app/main.py` | the registry (`app.state.registry`), `router` (mounted under `API_PREFIX`) and `admin.router` (under `<API_PREFIX>/admin/<module>`, refused until the admin session exists) |
+| `create_app()` in `src/app/main.py` | the registry (`app.state.registry`), `router` (mounted under `API_PREFIX`) and `admin.router` (under `<API_PREFIX>/admin/<module>`, behind the admin access token; the module `admin` is mounted directly under `<API_PREFIX>/admin`) |
 | `src/app/worker.py` (worker and scheduler) | the registry, and `tasks` (importing `app.modules` registers every task) |
 | `alembic/env.py` | `models` (importing `app.modules` fills `Base.metadata`) |
 | the admin panel (`create_admin`) | `admin.views` through the registry |

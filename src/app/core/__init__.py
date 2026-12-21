@@ -109,7 +109,7 @@ from app.core.permissions import (
 )
 from app.core.rate_limiting import by_ip, by_ipv6_48, hit, rate_limit
 from app.core.registry import Registry, RegistryDep
-from app.core.runtime import flag_enabled, runtime_setting
+from app.core.runtime import flag_enabled, module_enabled, runtime_setting
 from app.core.security import (
     TokenData,
     create_access_token,
@@ -224,6 +224,7 @@ __all__ = [
     "log_unexpected_error",
     "login_admission_limiter",
     "mail_delivery_error",
+    "module_enabled",
     "paginate",
     "paginate_sorted",
     "password_needs_rehash",
