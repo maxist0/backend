@@ -70,6 +70,7 @@ class AssignmentUser(BaseModel):
     id: uuid.UUID
     username: str
     display_name: str | None
+    email: str = Field(description="The account's email, shown under its name.")
 
 
 class PlatformRoleAssignmentResponse(BaseModel):

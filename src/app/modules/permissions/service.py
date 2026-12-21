@@ -413,7 +413,10 @@ async def _users_of(
 
 def _summary(user: User) -> AssignmentUser:
     return AssignmentUser(
-        id=user.id, username=user.username, display_name=user.display_name
+        id=user.id,
+        username=user.username,
+        display_name=user.display_name,
+        email=user.email,
     )
 
 

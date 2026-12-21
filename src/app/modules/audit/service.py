@@ -278,17 +278,17 @@ async def _items(
 def _ref_item(
     ref: _Ref, labels: Mapping[str, Mapping[str, EntityLabel]]
 ) -> AuditRefItem:
-    label = None
+    found = None
     if ref.kind is not None and ref.id is not None:
         found = labels.get(ref.kind.name, {}).get(ref.id)
-        label = found.label if found is not None else None
     return AuditRefItem(
         role=ref.role,
         key=ref.key,
         kind=ref.kind.name if ref.kind is not None else None,
         id=ref.id,
         pseudonym=ref.pseudonym,
-        label=label,
+        label=found.label if found is not None else None,
+        description=found.description if found is not None else None,
     )
 
 

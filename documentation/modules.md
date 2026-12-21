@@ -723,7 +723,7 @@ module = Module(
 )
 ```
 
-- `resolve(db, ids)` gets the ids of one page as strings and returns a label for each one it finds; a string that is not an id of the kind is left out. It runs one query, through the module's crud. A kind without `resolve` is shown with its id only. A label is never personal data beyond what `read_permission` already shows.
+- `resolve(db, ids)` gets the ids of one page as strings and returns an `EntityLabel(label, description=None)` for each one it finds (`description` is an optional second line that tells entities of the same name apart; `users.user` gives the email); a string that is not an id of the kind is left out. It runs one query, through the module's crud. A kind without `resolve` is shown with its id only. A label is never personal data beyond what `read_permission` already shows.
 - `read_permission` is a declared platform permission. The search resolves a label only for an admin who holds it; the admin frontend shows a link only then.
 - `audit_columns` (`actor`, `target`, `org`) says which `audit_events` columns point at the kind. Only `users.user` (actor, target) and `organizations.organization` (org) use it; each column belongs to one kind.
 - `AuditRef(key, kind, event_module=None)` applies to the declaring module's events. `event_module` names another module's events or `core` for the core's own: `auth` declares `session_id` of its events as `users.session`, `permissions` declares `assignment_id` of `core.platform_role_*` as `permissions.platform_role_assignment`. Each `(event module, key)` has one meaning.

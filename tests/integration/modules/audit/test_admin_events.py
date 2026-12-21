@@ -410,6 +410,7 @@ class TestRefs:
                 "id": event["bob"],
                 "pseudonym": event["bob_pseudonym"],
                 "label": "Bob Builder",
+                "description": "bob@example.com",
             },
             {
                 "role": "target",
@@ -418,6 +419,7 @@ class TestRefs:
                 "id": event["carol"],
                 "pseudonym": event["carol_pseudonym"],
                 "label": "carol",
+                "description": "carol@example.com",
             },
             {
                 "role": "org",
@@ -426,6 +428,7 @@ class TestRefs:
                 "id": event["org"],
                 "pseudonym": None,
                 "label": "Acme",
+                "description": None,
             },
             {
                 "role": "detail",
@@ -434,6 +437,7 @@ class TestRefs:
                 "id": event["session"],
                 "pseudonym": None,
                 "label": None,
+                "description": None,
             },
         ]
 
@@ -448,7 +452,11 @@ class TestRefs:
             None,
             event["bob_pseudonym"],
         )
-        assert (target["id"], target["label"]) == (None, None)
+        assert (target["id"], target["label"], target["description"]) == (
+            None,
+            None,
+            None,
+        )
         # The organization's label needs `organizations:organization.read`,
         # which support holds.
         assert org["label"] == "Acme"

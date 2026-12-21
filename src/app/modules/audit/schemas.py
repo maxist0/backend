@@ -116,6 +116,11 @@ class AuditRefItem(BaseModel):
         description="A name for the entity, when the admin holds the kind's read "
         "permission and the entity still exists."
     )
+    description: str | None = Field(
+        default=None,
+        description="A second line under `label` that tells entities of the same "
+        "name apart (a user's email); null when the kind has none or `label` is null.",
+    )
 
 
 class AuditEventItem(BaseModel):

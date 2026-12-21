@@ -190,9 +190,12 @@ class EntityLabel:
 
     Attributes:
         label: A short name, for example a username or a role's name.
+        description: A second line that tells entities of the same name
+            apart, for example a user's email; None if the kind has none.
     """
 
     label: str
+    description: str | None = None
 
 
 # Labels of the entities whose ids are given; an unknown or malformed id is

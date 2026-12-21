@@ -30,14 +30,19 @@ async def get_user_by_id(db: AsyncSession, user_id: uuid.UUID) -> User | None:
 
 async def get_user_names(
     db: AsyncSession, user_ids: Sequence[uuid.UUID]
-) -> list[tuple[uuid.UUID, str, str | None]]:
-    """Id, username and display name of each existing user among `user_ids`."""
+) -> list[tuple[uuid.UUID, str, str | None, str]]:
+    """Id, username, display name and email of each existing user among `user_ids`."""
     if not user_ids:
         return []
     rows = await db.execute(
-        select(User.id, User.username, User.display_name).where(User.id.in_(user_ids))
+        select(User.id, User.username, User.display_name, User.email).where(
+            User.id.in_(user_ids)
+        )
     )
-    return [(user_id, username, display) for user_id, username, display in rows]
+    return [
+        (user_id, username, display, email)
+        for user_id, username, display, email in rows
+    ]
 
 
 async def get_user_by_username(db: AsyncSession, username: str) -> User | None:

@@ -104,7 +104,12 @@ def _state(db: Db, assignment_id: str) -> dict[str, object]:
 def _summary(
     user_id: str, username: str, display_name: str | None = None
 ) -> dict[str, str | None]:
-    return {"id": user_id, "username": username, "display_name": display_name}
+    return {
+        "id": user_id,
+        "username": username,
+        "display_name": display_name,
+        "email": f"{username}@example.com",
+    }
 
 
 def _set_display_name(db: Db, user_id: str, display_name: str) -> None:

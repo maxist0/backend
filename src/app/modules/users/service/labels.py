@@ -26,7 +26,7 @@ def _uuids(ids: Sequence[str]) -> list[uuid.UUID]:
 async def user_labels(
     db: AsyncSession, ids: Sequence[str]
 ) -> Mapping[str, EntityLabel]:
-    """The display name, else the username, of each existing user in `ids`.
+    """The display name, else the username, and the email of each user in `ids`.
 
     Args:
         db: The request's session.
@@ -37,6 +37,6 @@ async def user_labels(
     """
     rows = await crud.get_user_names(db, _uuids(ids))
     return {
-        str(user_id): EntityLabel(display_name or username)
-        for user_id, username, display_name in rows
+        str(user_id): EntityLabel(display_name or username, description=email)
+        for user_id, username, display_name, email in rows
     }
