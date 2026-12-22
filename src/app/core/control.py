@@ -17,7 +17,7 @@ from typing import cast
 import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import Settings, runtime_environment
 from app.core.errors import log_unexpected_error
 from app.core.log_levels.state import install_log_levels, refresh_log_levels
 from app.core.logging import get_logger
@@ -124,7 +124,8 @@ async def start_control(
 ) -> asyncio.Task[None]:
     """Load the process's shared state and start following its changes.
 
-    Installs the registry for runtime flags and settings, loads their
+    Installs the registry for runtime flags and settings with the
+    settings' defaults from the `RUNTIME_*` variables, loads their
     snapshot (a failure stops the startup, like an unreachable database)
     and starts `run_control_loop` as a background task. The loop's first
     round applies the runtime log levels.
@@ -133,7 +134,9 @@ async def start_control(
         The loop's task; pass it to `stop_control` at shutdown.
     """
     install_runtime(
-        registry, notify=functools.partial(announce, client, RUNTIME_CHANGED)
+        registry,
+        notify=functools.partial(announce, client, RUNTIME_CHANGED),
+        environment=runtime_environment(settings),
     )
     install_log_levels(notify=functools.partial(announce, client, LOG_LEVELS_CHANGED))
     await reload_runtime(session_factory)

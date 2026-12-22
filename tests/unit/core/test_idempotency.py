@@ -350,16 +350,19 @@ class TestMarkedRouteConventions:
                 )
                 assert "`idempotency_key_reused`" in responses["422"]["description"]
 
-    def test_the_header_text_states_the_configured_retention(
+    def test_the_header_text_states_the_declared_retention(
         self, settings_factory: SettingsFactory
     ) -> None:
-        document = create_app(settings_factory(IDEMPOTENCY_RETENTION_HOURS=6)).openapi()
+        """The value is a runtime setting; the text states its bound and default."""
+        document = create_app(settings_factory()).openapi()
 
         operation = document["paths"]["/api/v1/auth/register"]["post"]
         (parameter,) = [
             p for p in operation["parameters"] if p["name"] == "Idempotency-Key"
         ]
-        assert "kept for 6 hours" in parameter["description"]
+        assert (
+            "kept for at least 1 hour, 24 hours by default" in parameter["description"]
+        )
 
     def test_unmarked_operations_do_not_mention_the_header(
         self, settings_factory: SettingsFactory

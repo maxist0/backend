@@ -9,9 +9,12 @@ request, so a role granted or revoked shows at once.
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
+from app import main
+from app.core import AdminContribution, AdminNavItem, Module, Permission
 from app.core.registry import kill_switch_name
 from app.core.runtime import installed_registry
 from app.modules import MODULES
@@ -39,6 +42,8 @@ SUPERADMIN_NAV = [
     "/admin/permissions/platform-roles",
     "/admin/audit",
     "/admin/audit/verification",
+    "/admin/config/modules",
+    "/admin/config/flags",
     "/admin",
     "/admin/integrations",
 ]
@@ -195,35 +200,68 @@ class TestFreshness:
         assert _get(client, boss.token).json()["tools"] == []
 
 
+def _probe_module() -> Module:
+    """A module with an admin page that can be switched off; no built-in one is."""
+    return Module(
+        name="notes",
+        router=APIRouter(prefix="/notes-probe"),
+        permissions=(
+            Permission(
+                name="notes:notes.read",
+                scope="platform",
+                description="Read notes",
+                default_roles=("admin",),
+            ),
+        ),
+        admin=AdminContribution(
+            nav=(
+                AdminNavItem(
+                    label_key="admin.notes",
+                    route="/admin/notes",
+                    icon="file",
+                    permission="notes:notes.read",
+                ),
+            )
+        ),
+    )
+
+
 class TestKillSwitch:
+    @pytest.fixture
+    def _probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(main, "MODULES", (*MODULES, _probe_module()))
+
+    @pytest.fixture
+    def app(self, _probe: None, app: FastAPI) -> FastAPI:
+        """The app with the probe module `notes` registered last."""
+        return app
+
     def test_a_module_that_is_switched_off_leaves_modules_and_nav(
         self, client: TestClient, person: PersonFactory, switch_off: SwitchOff
     ) -> None:
         root = person("root", "superadmin")
-        assert "audit" in _get(client, root.token).json()["modules"]
+        before = _get(client, root.token)
+        assert "notes" in before.json()["modules"]
+        assert "/admin/notes" in _routes(before)
 
-        switch_off("audit")
+        switch_off("notes")
 
         r = _get(client, root.token)
         assert r.status_code == 200, r.text
-        assert r.json()["modules"] == [m for m in ALL_MODULES if m != "audit"]
-        assert _routes(r) == [
-            "/admin/users",
-            "/admin/permissions/platform-roles",
-            "/admin",
-            "/admin/integrations",
-        ]
+        assert r.json()["modules"] == ALL_MODULES
+        assert _routes(r) == SUPERADMIN_NAV
 
     def test_a_module_without_pages_leaves_modules_only(
         self, client: TestClient, person: PersonFactory, switch_off: SwitchOff
     ) -> None:
         root = person("root", "superadmin")
+        before = _routes(_get(client, root.token))
 
         switch_off("organizations")
 
         r = _get(client, root.token)
         assert "organizations" not in r.json()["modules"]
-        assert _routes(r) == SUPERADMIN_NAV
+        assert _routes(r) == before
 
     def test_the_admin_module_has_no_kill_switch(
         self, client: TestClient, person: PersonFactory

@@ -1,23 +1,29 @@
 """Reading flags and settings from the process snapshot, and checking setting values."""
 
 import uuid
+from pathlib import Path
 from typing import cast
 
 import pytest
 from fastapi import APIRouter
+from structlog.testing import capture_logs
 
 from app.core import Flag, Module, RuntimeSetting, flag_enabled, runtime_setting
+from app.core.config import Environment, Settings, runtime_environment
 from app.core.registry import Registry, build_registry, kill_switch_name
 from app.core.runtime import (
     FlagRule,
+    RuntimeEnvironmentError,
     RuntimeNotReadyError,
     RuntimeSnapshot,
     SubjectType,
     install_runtime,
     module_enabled,
     rollout_bucket,
+    setting_env_default,
 )
-from tests.helpers import reset_runtime
+from app.core.runtime.state import env_setting_defaults
+from tests.helpers import SettingsFactory, reset_runtime
 
 USER = uuid.UUID("01900000-0000-7000-8000-000000000001")
 ORG = uuid.UUID("01900000-0000-7000-8000-000000000002")
@@ -247,3 +253,120 @@ class TestSettingCheck:
     ) -> None:
         with pytest.raises(ValueError, match=message):
             self._setting(registry, name).check(value)
+
+
+class TestEnvironmentDefaults:
+    """Code default < `RUNTIME_*` variable < stored value (ADR 0029)."""
+
+    def test_the_variable_name_follows_the_setting_name(self) -> None:
+        setting = _registry().runtime_settings["notes.max_length"]
+
+        assert setting.env_name == "RUNTIME_NOTES_MAX_LENGTH"
+
+    def test_a_variable_replaces_the_code_default(self) -> None:
+        install_runtime(_registry(), environment={"RUNTIME_NOTES_MAX_LENGTH": "42"})
+
+        assert runtime_setting("notes.max_length", int) == 42
+        assert setting_env_default("notes.max_length") == 42
+        assert setting_env_default("notes.ratio") is None
+
+    def test_a_stored_value_wins_over_the_variable(self) -> None:
+        install_runtime(
+            _registry(),
+            RuntimeSnapshot(settings={"notes.max_length": 7}),
+            environment={"RUNTIME_NOTES_MAX_LENGTH": "42"},
+        )
+
+        assert runtime_setting("notes.max_length", int) == 7
+
+    @pytest.mark.parametrize(
+        ("variable", "text", "expected"),
+        [
+            ("RUNTIME_NOTES_RATIO", "2", 2.0),
+            ("RUNTIME_NOTES_PUBLIC", "On", True),
+            ("RUNTIME_NOTES_PUBLIC", "0", False),
+            ("RUNTIME_NOTES_SORT", "oldest", "oldest"),
+        ],
+    )
+    def test_each_type_is_read_from_text(
+        self, variable: str, text: str, expected: object
+    ) -> None:
+        defaults = env_setting_defaults(_registry(), {variable: text})
+
+        (value,) = defaults.values()
+        assert value == expected
+        assert type(value) is type(expected)
+
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("10001", "at most 10000"),
+            ("0", "at least 1"),
+            ("4.5", "takes int"),
+            ("many", "takes int"),
+        ],
+    )
+    def test_an_invalid_value_stops_the_install_without_echoing_it(
+        self, text: str, message: str
+    ) -> None:
+        with pytest.raises(RuntimeEnvironmentError) as caught:
+            install_runtime(_registry(), environment={"RUNTIME_NOTES_MAX_LENGTH": text})
+
+        assert str(caught.value).startswith("RUNTIME_NOTES_MAX_LENGTH: ")
+        assert message in str(caught.value)
+        assert text not in str(caught.value)
+        with pytest.raises(RuntimeNotReadyError):
+            runtime_setting("notes.max_length", int)
+
+    @pytest.mark.parametrize("text", ["nan", "inf", "-inf", "half"])
+    def test_a_float_must_be_a_finite_number(self, text: str) -> None:
+        with pytest.raises(RuntimeEnvironmentError, match="takes float"):
+            env_setting_defaults(_registry(), {"RUNTIME_NOTES_RATIO": text})
+
+    def test_an_unknown_variable_is_only_logged(self) -> None:
+        with capture_logs() as events:
+            defaults = env_setting_defaults(
+                _registry(), {"RUNTIME_NOTES_GONE": "secret-looking value"}
+            )
+
+        assert defaults == {}
+        assert events == [
+            {
+                "event": "runtime.unknown_environment_variable",
+                "variable": "RUNTIME_NOTES_GONE",
+                "log_level": "warning",
+            }
+        ]
+
+
+class TestReadingTheEnvironment:
+    """`runtime_environment` reads the same sources as `Settings`."""
+
+    def test_variables_with_the_prefix_only_without_settings_fields(
+        self, settings_factory: SettingsFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RUNTIME_NOTES_MAX_LENGTH", "42")
+        monkeypatch.setenv("RUNTIME_RELOAD_SECONDS", "10")
+        monkeypatch.setenv("NOTES_MAX_LENGTH", "43")
+
+        found = runtime_environment(settings_factory())
+
+        assert found["RUNTIME_NOTES_MAX_LENGTH"] == "42"
+        assert "RUNTIME_RELOAD_SECONDS" not in found
+        assert "NOTES_MAX_LENGTH" not in found
+
+    def test_dev_also_reads_env_local_below_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        (tmp_path / ".env.local").write_text(
+            "RUNTIME_NOTES_MAX_LENGTH=41\nRUNTIME_NOTES_SORT=oldest\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("RUNTIME_NOTES_SORT", "newest")
+        dev = Settings(ENVIRONMENT=Environment.DEV)
+        test = Settings(ENVIRONMENT=Environment.UNITTEST)
+
+        assert runtime_environment(dev)["RUNTIME_NOTES_MAX_LENGTH"] == "41"
+        assert runtime_environment(dev)["RUNTIME_NOTES_SORT"] == "newest"
+        assert "RUNTIME_NOTES_MAX_LENGTH" not in runtime_environment(test)

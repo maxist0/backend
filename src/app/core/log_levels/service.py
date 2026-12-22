@@ -2,15 +2,17 @@
 
 Each function is one use case. The audit event and the Redis write succeed
 or fail together: a failed commit undoes the Redis write. The CLI calls them
-today, the admin with roadmap M2.6. See
+today, the `config` module's admin API too. See
 documentation/logging.md#runtime-log-levels.
 """
+
+from dataclasses import dataclass
 
 import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.models import CoreAuditEvent
-from app.core.audit.write import Actor, record_audit
+from app.core.audit.write import Actor, AuditReason, record_audit
 from app.core.log_levels.state import (
     LOG_LEVELS_KEY,
     MAX_TTL_SECONDS,
@@ -34,7 +36,7 @@ logger = get_logger(__name__)
 type _Raw = bytes | str | None
 
 
-async def set_log_level(
+async def set_log_level(  # noqa: PLR0913 - the change, who made it, why and from where
     db: AsyncSession,
     client: redis.Redis,
     target: str,
@@ -42,6 +44,8 @@ async def set_log_level(
     *,
     ttl_seconds: int,
     actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
 ) -> str:
     """Set the level of `target` in every process for `ttl_seconds`.
 
@@ -52,6 +56,9 @@ async def set_log_level(
         level: `DEBUG`, `INFO`, `WARNING` or `ERROR`, in any case.
         ttl_seconds: 1 to 3600; the level reverts after it.
         actor: Who changes it.
+        reason: Why, for the audit event.
+        ip_address: The client address of an admin request, for the audit
+            event.
 
     Returns:
         The level as stored, in upper case.
@@ -67,7 +74,12 @@ async def set_log_level(
     now_ms = await redis_now_ms(client)
     raw, old_level = await _previous(client, target, now_ms)
     await _audit(
-        db, target, old=old_level, new=level, ttl_seconds=ttl_seconds, actor=actor
+        db,
+        target,
+        old=old_level,
+        new=level,
+        ttl_seconds=ttl_seconds,
+        change=_Change(actor, reason, ip_address),
     )
     async with client.pipeline(transaction=True) as pipe:
         pipe.hset(
@@ -81,9 +93,17 @@ async def set_log_level(
 
 
 async def clear_log_level(
-    db: AsyncSession, client: redis.Redis, target: str, *, actor: Actor
+    db: AsyncSession,
+    client: redis.Redis,
+    target: str,
+    *,
+    actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
 ) -> bool:
     """Return `target` to the process's `LOG_LEVEL` in every process.
+
+    `reason` and `ip_address` go into the audit event, as in `set_log_level`.
 
     Returns:
         False when `target` had no override (nothing to do, no audit event).
@@ -96,7 +116,14 @@ async def clear_log_level(
     raw, old_level = await _previous(client, target, await redis_now_ms(client))
     if old_level is None:
         return False
-    await _audit(db, target, old=old_level, new=None, ttl_seconds=None, actor=actor)
+    await _audit(
+        db,
+        target,
+        old=old_level,
+        new=None,
+        ttl_seconds=None,
+        change=_Change(actor, reason, ip_address),
+    )
     await client.hdel(LOG_LEVELS_KEY, target)
     await _commit_or_restore(db, client, target, raw)
     await announce_log_levels()
@@ -160,6 +187,15 @@ async def _commit_or_restore(
         raise
 
 
+@dataclass(frozen=True, slots=True)
+class _Change:
+    """Who makes a change, why, and from where."""
+
+    actor: Actor
+    reason: AuditReason | None
+    ip_address: str | None
+
+
 async def _audit(
     db: AsyncSession,
     target: str,
@@ -167,14 +203,16 @@ async def _audit(
     old: str | None,
     new: str | None,
     ttl_seconds: int | None,
-    actor: Actor,
+    change: _Change,
 ) -> None:
     """None for `old` or `new` means no override."""
     await record_audit(
         db,
         CoreAuditEvent.LOG_LEVEL_CHANGED.event_type,
-        actor_type=actor.actor_type,
-        actor_user_id=actor.user_id,
+        actor_type=change.actor.actor_type,
+        actor_user_id=change.actor.user_id,
+        ip_address=change.ip_address,
+        reason=change.reason,
         details={
             "target": target,
             "old_level": old,

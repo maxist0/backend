@@ -122,20 +122,22 @@ class TestAppFollowsChanges:
     ) -> None:
         """The app's lifespan installed the registry and its announcer."""
         factory = app_of(client).state.session_factory
-        flag = kill_switch_name("audit")
+        flag = kill_switch_name("organizations")
 
         async def switch_off() -> bool:
             async with factory() as db:
                 await set_flag(db, flag, enabled=False, actor=SYSTEM_ACTOR)
             return await _until(
-                lambda: not module_enabled("audit"), PROPAGATION_SECONDS
+                lambda: not module_enabled("organizations"), PROPAGATION_SECONDS
             )
 
         async def switch_back() -> bool:
             async with factory() as db:
                 await clear_flag(db, flag, actor=SYSTEM_ACTOR)
-            return await _until(lambda: module_enabled("audit"), PROPAGATION_SECONDS)
+            return await _until(
+                lambda: module_enabled("organizations"), PROPAGATION_SECONDS
+            )
 
-        assert module_enabled("audit") is True
+        assert module_enabled("organizations") is True
         assert call_in_app(client, switch_off) is True
         assert call_in_app(client, switch_back) is True

@@ -12,7 +12,6 @@ creates a custom role through the API as the owner; `group` writes a group
 and its members as the database owner.
 """
 
-import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,16 +22,13 @@ from fastapi.testclient import TestClient
 
 from app.core import Module, Permission
 from app.core.config import get_settings
-from app.core.runtime import reload_runtime
 from app.modules import MODULES
 from tests.helpers import (
     ORGS,
     CapturedEmails,
     Db,
-    app_of,
     backdate_starts,
     bearer,
-    call_in_app,
     forge_access_token,
     insert_group,
     insert_group_member,
@@ -41,6 +37,7 @@ from tests.helpers import (
     jwt_secret,
     org_role_id,
     register_ok,
+    set_runtime_setting,
     user_id_of,
 )
 
@@ -258,14 +255,7 @@ def set_setting(client: TestClient, db: Db) -> SettingFunction:
     """
 
     def make(name: str, value: object) -> None:
-        db.execute(
-            "INSERT INTO runtime_settings (name, value) VALUES (:n, CAST(:v AS jsonb))",
-            n=name,
-            v=json.dumps(value),
-        )
-        call_in_app(
-            client, lambda: reload_runtime(app_of(client).state.session_factory)
-        )
+        set_runtime_setting(client, db, name, value)
 
     return make
 

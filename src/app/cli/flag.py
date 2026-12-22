@@ -11,8 +11,8 @@ import uuid
 
 from sqlalchemy import func, select
 
-from app.cli._runtime import run, runtime_session
-from app.core.audit import SYSTEM_ACTOR
+from app.cli._runtime import add_reason_arguments, reason_of, run, runtime_session
+from app.core.audit import SYSTEM_ACTOR, AuditReason
 from app.core.runtime import (
     FlagOverride,
     FlagValue,
@@ -43,12 +43,14 @@ def add_commands(group: argparse.ArgumentParser) -> None:
         help="0 to 100: that share of signed-in users gets the flag on, the "
         "rest off; anonymous callers get VALUE. Not for kill switches",
     )
+    add_reason_arguments(switch)
     switch.set_defaults(run=_set)
 
     clear = commands.add_parser(
         "clear", help="return a flag to its declared default; overrides stay"
     )
     clear.add_argument("name")
+    add_reason_arguments(clear)
     clear.set_defaults(run=_clear)
 
     override = commands.add_parser(
@@ -59,6 +61,7 @@ def add_commands(group: argparse.ArgumentParser) -> None:
     subject.add_argument("--user", type=uuid.UUID, metavar="USER_ID")
     subject.add_argument("--org", type=uuid.UUID, metavar="ORG_ID")
     override.add_argument("value", choices=[*sorted(_SWITCH), "clear"])
+    add_reason_arguments(override)
     override.set_defaults(run=_override)
 
 
@@ -67,11 +70,18 @@ def _list(_args: argparse.Namespace) -> int:
 
 
 def _set(args: argparse.Namespace) -> int:
-    return run(flag_set(args.name, enabled=_SWITCH[args.value], rollout=args.rollout))
+    return run(
+        flag_set(
+            args.name,
+            enabled=_SWITCH[args.value],
+            rollout=args.rollout,
+            reason=reason_of(args),
+        )
+    )
 
 
 def _clear(args: argparse.Namespace) -> int:
-    return run(flag_clear(args.name))
+    return run(flag_clear(args.name, reason=reason_of(args)))
 
 
 def _override(args: argparse.Namespace) -> int:
@@ -80,7 +90,7 @@ def _override(args: argparse.Namespace) -> int:
     else:
         subject = (SubjectType.ORG, args.org)
     value: bool | None = _SWITCH.get(args.value)
-    return run(flag_override(args.name, subject, enabled=value))
+    return run(flag_override(args.name, subject, enabled=value, reason=reason_of(args)))
 
 
 async def flag_list() -> int:
@@ -117,7 +127,13 @@ async def flag_list() -> int:
     return 0
 
 
-async def flag_set(name: str, *, enabled: bool, rollout: int | None) -> int:
+async def flag_set(
+    name: str,
+    *,
+    enabled: bool,
+    rollout: int | None,
+    reason: AuditReason | None = None,
+) -> int:
     """Switch `name` for everyone, optionally with a percentage rollout."""
     async with runtime_session() as (db, _registry):
         await set_flag(
@@ -126,22 +142,27 @@ async def flag_set(name: str, *, enabled: bool, rollout: int | None) -> int:
             enabled=enabled,
             rollout_percent=rollout,
             actor=SYSTEM_ACTOR,
+            reason=reason,
         )
     share = "" if rollout is None else f" (rollout {rollout}%)"
     _line(f"OK {name} {_on_off(enabled)}{share}")
     return 0
 
 
-async def flag_clear(name: str) -> int:
+async def flag_clear(name: str, *, reason: AuditReason | None = None) -> int:
     """Return `name` to its declared default."""
     async with runtime_session() as (db, _registry):
-        changed = await clear_flag(db, name, actor=SYSTEM_ACTOR)
+        changed = await clear_flag(db, name, actor=SYSTEM_ACTOR, reason=reason)
     _line(f"OK {name} back to its default" if changed else f"{name} was not switched")
     return 0
 
 
 async def flag_override(
-    name: str, subject: tuple[SubjectType, uuid.UUID], *, enabled: bool | None
+    name: str,
+    subject: tuple[SubjectType, uuid.UUID],
+    *,
+    enabled: bool | None,
+    reason: AuditReason | None = None,
 ) -> int:
     """Set (`enabled` True or False) or clear (None) one override of `name`."""
     subject_type, subject_id = subject
@@ -149,7 +170,7 @@ async def flag_override(
     async with runtime_session() as (db, _registry):
         if enabled is None:
             changed = await clear_flag_override(
-                db, name, subject_type, subject_id, actor=SYSTEM_ACTOR
+                db, name, subject_type, subject_id, actor=SYSTEM_ACTOR, reason=reason
             )
             _line(
                 f"OK {name} override for {target} cleared"
@@ -158,7 +179,13 @@ async def flag_override(
             )
             return 0
         await set_flag_override(
-            db, name, subject_type, subject_id, enabled=enabled, actor=SYSTEM_ACTOR
+            db,
+            name,
+            subject_type,
+            subject_id,
+            enabled=enabled,
+            actor=SYSTEM_ACTOR,
+            reason=reason,
         )
     _line(f"OK {name} {_on_off(enabled)} for {target}")
     return 0

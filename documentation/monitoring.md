@@ -122,7 +122,7 @@ sum(increase(idempotency_requests_total{outcome="outcome_unknown"}[1h]))
 
 # The idempotency cleanup hit its cap in two hourly runs within 3 h: keys
 # arrive faster than 100,000 an hour, so expired rows (and the personal data
-# in stored responses) outlive IDEMPOTENCY_RETENTION_HOURS
+# in stored responses) outlive core.idempotency_retention_hours
 increase(idempotency_cleanup_capped_total[3h]) >= 2
 
 # Any reuse of a rotated refresh token

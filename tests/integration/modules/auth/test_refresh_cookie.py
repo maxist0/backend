@@ -14,7 +14,7 @@ from httpx2 import Response
 
 from app.core import Settings, get_settings
 from app.core.config import Environment
-from tests.helpers import Db, app_of, login, register_ok
+from tests.helpers import Db, app_of, declared_default, login, register_ok
 
 REFRESH = "/api/v1/auth/refresh"
 LOGOUT = "/api/v1/auth/logout"
@@ -70,7 +70,9 @@ class TestOverPlainHttp:
         assert attributes["samesite"] == "strict"
         assert "httponly" in attributes
         assert "secure" not in attributes, "plain http in dev and unittest"
-        lifetime = get_settings().REFRESH_TOKEN_EXPIRE_DAYS * 86_400
+        days = declared_default("auth.refresh_token_expire_days")
+        assert type(days) is int
+        lifetime = days * 86_400
         assert lifetime - 5 <= int(attributes["max-age"]) <= lifetime
 
     def test_max_age_ends_with_the_session_family(

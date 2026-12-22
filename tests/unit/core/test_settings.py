@@ -339,69 +339,34 @@ class TestCorsOrigins:
         assert (r.status_code == 200) is allowed
 
 
-class TestProxyAndLockoutSettings:
+class TestProxySettings:
     def test_forwarded_allow_ips_defaults_to_localhost(
         self, settings_factory: SettingsFactory
     ) -> None:
         assert settings_factory().FORWARDED_ALLOW_IPS == "127.0.0.1"
 
-    def test_lockout_defaults(self, settings_factory: SettingsFactory) -> None:
-        settings = settings_factory()
-
-        assert (settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS) == (5, 900)
-
-    @pytest.mark.parametrize(
-        "override",
-        [
-            {"LOGIN_MAX_ATTEMPTS": 0},
-            {"LOGIN_MAX_ATTEMPTS": 101},
-            {"LOGIN_LOCKOUT_SECONDS": 0},
-            {"LOGIN_LOCKOUT_SECONDS": 86_401},
-        ],
-        ids=lambda o: "-".join(f"{k}={v}" for k, v in o.items()),
-    )
-    def test_values_outside_the_bounds_are_rejected(
-        self, settings_factory: SettingsFactory, override: dict[str, int]
-    ) -> None:
-        with pytest.raises(ValidationError):
-            settings_factory(**override)
-
-    def test_the_bounds_themselves_are_accepted(
-        self, settings_factory: SettingsFactory
-    ) -> None:
-        """Control: the rejections above are caused by the bound only."""
-        low = settings_factory(LOGIN_MAX_ATTEMPTS=1, LOGIN_LOCKOUT_SECONDS=1)
-        high = settings_factory(LOGIN_MAX_ATTEMPTS=100, LOGIN_LOCKOUT_SECONDS=86_400)
-
-        assert (low.LOGIN_MAX_ATTEMPTS, high.LOGIN_LOCKOUT_SECONDS) == (1, 86_400)
-
     def test_removed_settings_are_gone(self) -> None:
         for name in ("DEBUG", "ROUTE_CACHE_ENABLED", "OTLP_LOGS_ENABLED"):
             assert name not in Settings.model_fields
 
-
-class TestCleanupRetention:
-    def test_default_is_thirty_days(self, settings_factory: SettingsFactory) -> None:
-        assert settings_factory().AUTH_CLEANUP_RETENTION_DAYS == 30
-
-    @pytest.mark.parametrize("days", [0, 366, -1])
-    def test_values_outside_the_bounds_are_rejected(
-        self, settings_factory: SettingsFactory, days: int
-    ) -> None:
-        with pytest.raises(ValidationError):
-            settings_factory(AUTH_CLEANUP_RETENTION_DAYS=days)
-
-    @pytest.mark.parametrize("days", [1, 365])
-    def test_the_bounds_themselves_are_accepted(
-        self, settings_factory: SettingsFactory, days: int
-    ) -> None:
-        """Control: the rejections above are caused by the bound only."""
-        assert (
-            days
-            == settings_factory(
-                AUTH_CLEANUP_RETENTION_DAYS=days
-            ).AUTH_CLEANUP_RETENTION_DAYS
-        )
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "LOGIN_MAX_ATTEMPTS",
+            "LOGIN_LOCKOUT_SECONDS",
+            "LOGIN_CHALLENGE_MAX_ATTEMPTS",
+            "LOGIN_CHALLENGE_TTL_SECONDS",
+            "ACCESS_TOKEN_EXPIRE_MINUTES",
+            "REFRESH_TOKEN_EXPIRE_DAYS",
+            "SESSION_MAX_LIFETIME_DAYS",
+            "AUTH_CLEANUP_RETENTION_DAYS",
+            "IDEMPOTENCY_RETENTION_HOURS",
+            "OUTBOX_RETENTION_HOURS",
+        ],
+    )
+    def test_runtime_settings_are_no_environment_settings(self, name: str) -> None:
+        """They moved to runtime settings (`RUNTIME_*`, ADR 0029)."""
+        assert name not in Settings.model_fields
 
 
 class TestAdminSessionSettings:
@@ -470,43 +435,3 @@ class TestAdminSessionSettings:
         assert settings_factory(JWT_AUDIENCE="shop-api").admin_audience == (
             "shop-api-admin"
         )
-
-
-class TestSessionMaxLifetime:
-    def test_default_is_ninety_days(self, settings_factory: SettingsFactory) -> None:
-        assert settings_factory().SESSION_MAX_LIFETIME_DAYS == 90
-
-    @pytest.mark.parametrize("days", [0, 366, -1])
-    def test_values_outside_the_bounds_are_rejected(
-        self, settings_factory: SettingsFactory, days: int
-    ) -> None:
-        with pytest.raises(ValidationError):
-            settings_factory(
-                SESSION_MAX_LIFETIME_DAYS=days, REFRESH_TOKEN_EXPIRE_DAYS=1
-            )
-
-    @pytest.mark.parametrize("days", [1, 365])
-    def test_the_bounds_themselves_are_accepted(
-        self, settings_factory: SettingsFactory, days: int
-    ) -> None:
-        """Control: the rejections above are caused by the bound only."""
-        settings = settings_factory(
-            SESSION_MAX_LIFETIME_DAYS=days, REFRESH_TOKEN_EXPIRE_DAYS=1
-        )
-
-        assert days == settings.SESSION_MAX_LIFETIME_DAYS
-
-    def test_a_family_shorter_than_one_session_is_rejected(
-        self, settings_factory: SettingsFactory
-    ) -> None:
-        with pytest.raises(ValidationError, match="SESSION_MAX_LIFETIME_DAYS"):
-            settings_factory(SESSION_MAX_LIFETIME_DAYS=29, REFRESH_TOKEN_EXPIRE_DAYS=30)
-
-    def test_a_family_as_long_as_one_session_is_accepted(
-        self, settings_factory: SettingsFactory
-    ) -> None:
-        settings = settings_factory(
-            SESSION_MAX_LIFETIME_DAYS=30, REFRESH_TOKEN_EXPIRE_DAYS=30
-        )
-
-        assert settings.SESSION_MAX_LIFETIME_DAYS == settings.REFRESH_TOKEN_EXPIRE_DAYS

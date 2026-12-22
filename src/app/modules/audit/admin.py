@@ -65,7 +65,7 @@ class AuditSubjectAdmin(ModelView, model=AuditSubject):
 
 
 class AuditEventPiiAdmin(ModelView, model=AuditEventPii):
-    """Client address and user agent per event (kept 90 days); read-only."""
+    """Client address, user agent, reason text per event (kept 90 days); read-only."""
 
     name = "Audit Client Data"
     name_plural = "Audit Client Data"
@@ -79,6 +79,7 @@ class AuditEventPiiAdmin(ModelView, model=AuditEventPii):
         AuditEventPii.event_id,
         AuditEventPii.ip_address,
         AuditEventPii.user_agent,
+        AuditEventPii.reason,
     ]
     column_searchable_list: ClassVar = [
         AuditEventPii.event_id,

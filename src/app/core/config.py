@@ -14,6 +14,7 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Annotated, Self
 
+from dotenv import dotenv_values
 from fastapi import Depends
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
@@ -259,14 +260,13 @@ class Settings(DatabaseSettings):
     # checks every OUTBOX_POLL_SECONDS in case a notification was missed.
     OUTBOX_POLL_SECONDS: float = Field(default=5.0, ge=0.1, le=60)
     OUTBOX_BATCH_SIZE: int = Field(default=100, ge=1, le=1_000)
-    # Published outbox rows and inbox rows older than this are deleted daily.
-    OUTBOX_RETENTION_HOURS: int = Field(default=168, ge=24, le=8_760)
     # The relay's Prometheus endpoint; a container sets 0.0.0.0.
     RELAY_METRICS_HOST: str = "127.0.0.1"
     RELAY_METRICS_PORT: int = Field(default=9001, ge=1, le=65_535)
 
     # Runtime flags and settings. Every process reloads them on an announced
-    # change and at least this often, in case an announcement was lost.
+    # change and at least this often, in case an announcement was lost. It is
+    # no runtime setting despite its prefix: runtime_environment() skips it.
     RUNTIME_RELOAD_SECONDS: float = Field(default=30.0, ge=1, le=300)
 
     # Audit trail. The relay's sealer chains new events this often.
@@ -284,19 +284,16 @@ class Settings(DatabaseSettings):
     # deployment or service is refused even if it shares the key.
     JWT_ISSUER: str = Field(default=_DEFAULT_JWT_ISSUER, pattern=_JWT_IDENTIFIER)
     JWT_AUDIENCE: str = Field(default=_DEFAULT_JWT_AUDIENCE, pattern=_JWT_IDENTIFIER)
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # The lifetimes of a user's tokens and sessions, the login lockout and
+    # the cleanup windows are runtime settings of `auth`, `users` and the
+    # core, set per process with `RUNTIME_*` variables
+    # (documentation/runtime-config.md#declared-settings).
     # Seconds in which the most recently rotated refresh token of a family
     # may be presented once more and gets a fresh pair instead of the
     # family's revocation (a refresh response lost in transit). 0 switches
     # it off. A stolen previous token is usable for this long, so a minute
     # at most (RFC 9700 section 4.14.2).
     REFRESH_TOKEN_REUSE_INTERVAL_SECONDS: int = Field(default=15, ge=0, le=60)
-    # Absolute lifetime of a login's refresh-token family: rotation never
-    # extends a session past it, so a stolen family cannot be kept alive
-    # for good, and the cleanup can rely on it. At least the refresh
-    # lifetime (validated below).
-    SESSION_MAX_LIFETIME_DAYS: int = Field(default=90, ge=1, le=365)
     # Absolute lifetime of an admin sign-in (the admin's refresh-token
     # family); rotation never extends it. The OWASP Session Management Cheat
     # Sheet suggests 4 to 8 hours for a working day; at most 24, the NIST
@@ -327,39 +324,16 @@ class Settings(DatabaseSettings):
     # ARGON2_MEMORY_KIB of RAM); further requests wait for a free slot.
     PASSWORD_HASH_CONCURRENCY: int = Field(default=4, ge=1)
 
-    # Login lockout: this many failed password logins lock the account for
-    # LOGIN_LOCKOUT_SECONDS. NIST SP 800-63B-4 (3.2.2) allows at most 100
-    # consecutive failures; a lock longer than a day hands anyone who knows a
-    # username a long denial of service.
-    LOGIN_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=100)
-    LOGIN_LOCKOUT_SECONDS: int = Field(default=900, ge=1, le=86_400)
-
     # MFA. The TOTP secrets are stored encrypted with AES-256-GCM
     # under this key (base64 of 32 bytes, `openssl rand -base64 32`).
     TOTP_ENCRYPTION_KEY: SecretStr = SecretStr(_DEFAULT_TOTP_ENCRYPTION_KEY)
     # Issuer shown in the authenticator app; APP_NAME when unset.
     TOTP_ISSUER: str | None = Field(default=None, min_length=1, max_length=64)
-    # A login whose password matched waits this long for its MFA code,
-    # with at most this many codes, before the client must sign in again.
-    LOGIN_CHALLENGE_TTL_SECONDS: int = Field(default=300, ge=30, le=900)
-    LOGIN_CHALLENGE_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=10)
 
     # Rate limits of the routes (policies are in code next to the routes).
     # Off only for diagnosis: the limits are the main control against
     # credential guessing and mail flooding.
     RATE_LIMIT_ENABLED: bool = True
-
-    # Days that ended refresh sessions and closed email tokens are kept
-    # before the nightly cleanup task deletes them. They hold IP addresses,
-    # user agents and old or requested email addresses, so they are not
-    # kept for good; at least a day, so a recent incident can be inspected.
-    AUTH_CLEANUP_RETENTION_DAYS: int = Field(default=30, ge=1, le=365)
-
-    # Hours an `Idempotency-Key` and the stored response are kept; the hourly
-    # cleanup deletes them within the next hour. Stored responses can hold
-    # personal data (a registration's user), so the window stays short; a
-    # week at most.
-    IDEMPOTENCY_RETENTION_HOURS: int = Field(default=24, ge=1, le=168)
 
     # Logging (stdout only)
     LOG_LEVEL: str = "INFO"
@@ -529,17 +503,6 @@ class Settings(DatabaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _require_family_outlasting_a_session(self) -> Self:
-        """`SESSION_MAX_LIFETIME_DAYS` may not cut `REFRESH_TOKEN_EXPIRE_DAYS` short."""
-        if self.SESSION_MAX_LIFETIME_DAYS < self.REFRESH_TOKEN_EXPIRE_DAYS:
-            raise ValueError(
-                "SESSION_MAX_LIFETIME_DAYS must be at least "
-                "REFRESH_TOKEN_EXPIRE_DAYS: a login's session family cannot "
-                "end before its first session."
-            )
-        return self
-
-    @model_validator(mode="after")
     def _refuse_insecure_defaults(self) -> Self:
         """Startup guard: no public defaults outside dev and unittest.
 
@@ -610,6 +573,10 @@ class Settings(DatabaseSettings):
         return self
 
 
+# An environment variable `RUNTIME_<NAME>` replaces the code default of a
+# runtime setting (`RuntimeSetting.env_name`, runtime_environment()).
+RUNTIME_ENV_PREFIX = "RUNTIME_"
+
 # Read by get_settings() and database_settings() for ENVIRONMENT=dev only
 # (relative to the working directory, i.e. backend/ when started via run.py
 # or uv run).
@@ -677,6 +644,40 @@ def get_settings() -> Settings:
     environment = environment_from_os()
     settings_class = _DevSettings if environment is Environment.DEV else Settings
     return settings_class(ENVIRONMENT=environment)
+
+
+def runtime_environment(settings: Settings) -> dict[str, str]:
+    """The `RUNTIME_*` variables, from the same sources as `settings`.
+
+    Highest first: the process environment, `.env.local` (`ENVIRONMENT=dev`
+    only), the Docker secrets in `SECRETS_DIR`. Names are upper-case. The
+    `Settings` fields with the prefix (`RUNTIME_RELOAD_SECONDS`) are left out.
+    See documentation/runtime-config.md#precedence.
+
+    Args:
+        settings: The process settings; their `ENVIRONMENT` selects the sources.
+
+    Returns:
+        Variable name to its raw text.
+    """
+    found: dict[str, str] = {}
+    if SECRETS_DIR.is_dir():
+        for path in SECRETS_DIR.iterdir():
+            name = path.name.upper()
+            if name.startswith(RUNTIME_ENV_PREFIX) and path.is_file():
+                found[name] = path.read_text(encoding="utf-8").strip()
+    if settings.ENVIRONMENT is Environment.DEV and LOCAL_ENV_FILE.is_file():
+        for name, value in dotenv_values(LOCAL_ENV_FILE).items():
+            if value is not None and name.upper().startswith(RUNTIME_ENV_PREFIX):
+                found[name.upper()] = value
+    for name, value in os.environ.items():
+        if name.upper().startswith(RUNTIME_ENV_PREFIX):
+            found[name.upper()] = value
+    return {
+        name: value
+        for name, value in found.items()
+        if name not in Settings.model_fields
+    }
 
 
 # Tests override `get_settings` via `app.dependency_overrides` or

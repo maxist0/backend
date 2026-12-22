@@ -178,8 +178,8 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 | `is_revoked` | boolean | no | |
 | `revoke_reason` | varchar(64) | yes | for example `rotated`, `superseded` (replaced by a tolerated reuse of its predecessor), `logout_all`, `password_reset`. Presenting a `rotated` or `superseded` token again is reuse |
 | `replaced_by_id` | uuid | yes | the session that replaced this one (a rotation, or a tolerated reuse within `REFRESH_TOKEN_REUSE_INTERVAL_SECONDS`). No foreign key and no index: it is only followed by primary key, and the row that points is never deleted after the row it points at ([ADR 0015](adr/0015-refresh-token-reuse-interval.md)) |
-| `expires_at` | timestamptz | no | `REFRESH_TOKEN_EXPIRE_DAYS` after creation, at most `family_expires_at` |
-| `family_expires_at` | timestamptz | no | absolute end of the family: `SESSION_MAX_LIFETIME_DAYS` after the login, copied on rotation; index `ix_sessions_family_expires_at` |
+| `expires_at` | timestamptz | no | `auth.refresh_token_expire_days` after creation, at most `family_expires_at` |
+| `family_expires_at` | timestamptz | no | absolute end of the family: `auth.session_max_lifetime_days` after the login, copied on rotation; index `ix_sessions_family_expires_at` |
 | `amr` | varchar(16)[] | no | the `amr` claim of the login (RFC 8176): `{pwd}`, `{pwd,otp,mfa}` or `{pwd,mfa}`; server default `{pwd}`; copied on every rotation ([authentication.md](authentication.md#second-factor)) |
 | `audience` | varchar(16) | no | `user` (public sign-in) or `admin` (admin sign-in); value enum `SessionAudience`, CHECK `ck_sessions_sessionaudience`; server default `user`. The refresh, logout and list queries of one sign-in filter on their audience, so a token of the other is never accepted |
 | `auth_time` | timestamptz | no | last proof of authentication of the family: the login, or the latest step-up with a second factor; copied on every rotation, like `amr`. Server default `now()` only for writers that do not know the column (the previous release during a rolling update); the application always sets it. Rows from before revision `f443be92b8a4` got their family's first `created_at` |
@@ -191,7 +191,7 @@ One row per refresh token. A rotated token stays as a row so reuse can be detect
 
 The partial index `ix_sessions_user_id_family_id_active` on `(user_id, family_id) WHERE is_revoked = false` serves `GET /users/me/sessions`, which pages a user's live sessions along `family_id` ([authentication.md](authentication.md#managing-sessions)). It holds only unrevoked rows, so the rotated rows that pile up per user stay out of it. The query filters with `is_revoked = false`, not `IS false`: PostgreSQL proves only the former to imply the index predicate (checked with `EXPLAIN` on PostgreSQL 18). `audience` is deliberately not in the index: a user has a few live sessions, so filtering it from the heap rows the scan reads anyway costs nothing measurable, and an admin list over both audiences keeps the index order (`EXPLAIN (ANALYZE, BUFFERS)` on 1.2 million rows, 60,000 live, PostgreSQL 18, 2026-12-19: 5 buffers with the filter, 4 with `audience` as second key column, which made the list over both audiences sort).
 
-The nightly `users.cleanup` task deletes a session `AUTH_CLEANUP_RETENTION_DAYS` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
+The nightly `users.cleanup` task deletes a session `users.cleanup_retention_days` after its family's end, or after its revocation if that came later ([authentication.md](authentication.md#cleanup)).
 
 ### `email_tokens` (module `auth`)
 
@@ -250,8 +250,8 @@ A sign-in whose password matched, waiting for its MFA code. Only the SHA-256 has
 | `id` | uuid | no | primary key |
 | `user_id` | uuid | no | foreign key `ON DELETE CASCADE`; index `ix_login_challenges_user_id` |
 | `token_hash` | varchar(64) | no | unique (`uq_login_challenges_token_hash`) |
-| `expires_at` | timestamptz | no | `LOGIN_CHALLENGE_TTL_SECONDS` after the password step; index `ix_login_challenges_expires_at` |
-| `attempts` | integer | no | server default `0`; codes tried, at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` |
+| `expires_at` | timestamptz | no | `auth.login_challenge_ttl_seconds` after the password step; index `ix_login_challenges_expires_at` |
+| `attempts` | integer | no | server default `0`; codes tried, at most `auth.login_challenge_max_attempts` |
 | `consumed_at` | timestamptz | yes | set by the sign-in that used it |
 | `password_changed_at` | timestamptz | yes | `users.password_changed_at` at the password step; a change since ends the challenge |
 | `login_method` | varchar(16) | yes | `username` or `email` (value enum, CHECK `ck_login_challenges_loginmethod`): how the password step named the account, for the MFA step's audit event; `NULL` on challenges opened before revision `9d8a2544c68c` |
@@ -284,7 +284,7 @@ The tables of the audit trail ([ADR 0025](adr/0025-tamper-evident-audit-trail.md
 
 `audit_subjects`: `pseudonym` (uuid, primary key, random), `user_id` (uuid, unique `uq_audit_subjects_user_id`), `created_at`. Deleted with the account (`audit_forget_subject`).
 
-`audit_event_pii`: `event_id` (uuid, primary key, foreign key to `audit_events` `ON DELETE CASCADE`), `ip_address` (varchar(45)), `user_agent` (varchar(512)). Outside the hash; deleted after `AUDIT_PII_RETENTION_DAYS` (90).
+`audit_event_pii`: `event_id` (uuid, primary key, foreign key to `audit_events` `ON DELETE CASCADE`), `ip_address` (varchar(45)), `user_agent` (varchar(512)), `reason` (varchar(500), the free text of an `AuditReason`, [audit.md → Reasons](audit.md#reasons)). Outside the hash; deleted after `AUDIT_PII_RETENTION_DAYS` (90).
 
 `audit_checkpoints`: `chain` (date, primary key), `last_seq` (bigint, 0 for a day without events), `head_hash` (varchar(64)), `closed_at` (timestamptz, server default `now()`). Kept after the day's events are pruned.
 
@@ -305,7 +305,7 @@ The core's own table behind `Idempotency-Key` ([ADR 0014](adr/0014-idempotency-k
 | `response_body` | bytea | yes | the body as sent, at most 64 KiB; CHECK `ck_idempotency_keys_response_complete`: the three response columns are all NULL or all set |
 | `created_at` | timestamptz | no | server default `now()`; index `ix_idempotency_keys_created_at` for the cleanup |
 
-**Personal data.** A stored body can hold what the route returned, for example the `UserResponse` (username, email, display name) of a registration or a profile change, and the `scope` holds a user id. The rows are kept for `IDEMPOTENCY_RETENTION_HOURS` (24) and deleted within the following hour by the core task `maintenance.idempotency_cleanup` (hourly at minute 23, batches of 1000, `FOR UPDATE SKIP LOCKED`, at most 100 batches per run; a run that stops at that cap logs `idempotency.cleanup_done` with `capped=true` at warning level and counts `idempotency_cleanup_capped_total`, see [monitoring.md](monitoring.md#example-queries)). Deleting an account later must also delete `scope = 'user:<id>'`; the anonymous row of its registration cannot be linked to the account and disappears with the retention.
+**Personal data.** A stored body can hold what the route returned, for example the `UserResponse` (username, email, display name) of a registration or a profile change, and the `scope` holds a user id. The rows are kept for `core.idempotency_retention_hours` (24) and deleted within the following hour by the core task `maintenance.idempotency_cleanup` (hourly at minute 23, batches of 1000, `FOR UPDATE SKIP LOCKED`, at most 100 batches per run; a run that stops at that cap logs `idempotency.cleanup_done` with `capped=true` at warning level and counts `idempotency_cleanup_capped_total`, see [monitoring.md](monitoring.md#example-queries)). Deleting an account later must also delete `scope = 'user:<id>'`; the anonymous row of its registration cannot be linked to the account and disappears with the retention.
 
 ## Schema: `outbox` and `inbox` (core)
 
@@ -329,7 +329,7 @@ The tables of the transactional outbox ([ADR 0024](adr/0024-transactional-outbox
 | `message_id` | uuid | no | the outbox message id |
 | `processed_at` | timestamptz | no | server default `now()`; index `ix_inbox_processed_at` for the cleanup |
 
-The daily task `maintenance.outbox_cleanup` deletes published outbox rows and inbox rows older than `OUTBOX_RETENTION_HOURS` (7 days), in batches of 1000. Neither table holds personal data.
+The daily task `maintenance.outbox_cleanup` deletes published outbox rows and inbox rows older than `core.outbox_retention_hours` (7 days), in batches of 1000. Neither table holds personal data.
 
 ## Schema: runtime flags and settings (core)
 
@@ -498,6 +498,7 @@ A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`)
 | `a279fa6b3df4` | add `org_groups` and `org_group_members` with their policies and the revoke of `DELETE` and `TRUNCATE` from `app_rw`; the principal type `group` on `org_role_assignments` (CHECK added `NOT VALID`, validated under SHARE UPDATE EXCLUSIVE); the downgrade drops the group tables, deletes the role assignments to groups and restores the old CHECK |
 | `9d8a2544c68c` | add `login_challenges.login_method` (nullable, no table rewrite) with its CHECK added `NOT VALID` and validated in its own transaction; `lock_timeout` 5 s |
 | `f443be92b8a4` | add `audience` to `sessions` and `login_challenges` (constant default `user`, no table rewrite) and `sessions.auth_time` (nullable, then the default `now()`, all under one short ACCESS EXCLUSIVE lock in lock order, `lock_timeout` 5 s); in autocommit: the CHECKs validated, `auth_time` backfilled in batches of 2,000 with the family's first `created_at`, then NOT NULL through a validated CHECK (no table scan under the lock). Re-runnable after a partial run. The downgrade deletes admin login challenges, revokes live admin sessions (`admin_sessions_removed`) and drops the columns |
+| `993d23dba3cf` | add `audit_event_pii.reason` (nullable, no default: a catalogue change under a short ACCESS EXCLUSIVE lock, `lock_timeout` 5 s); `app_rw` keeps its table-level `INSERT`; `audit_purge_pii` and `audit_forget_subject` delete whole rows, so the text goes with them unchanged; the downgrade drops the column and its texts |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

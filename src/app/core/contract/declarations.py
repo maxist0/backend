@@ -4,6 +4,7 @@ Naming rules and who reads each declaration:
 documentation/modules.md#what-a-module-declares.
 """
 
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -12,8 +13,12 @@ from typing import Any, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 from taskiq import AsyncTaskiqDecoratedTask
 
+from app.core.config import RUNTIME_ENV_PREFIX
+
 PermissionScope = Literal["platform", "organization"]
 RuntimeValue = bool | int | float | str
+_TRUE_TEXTS = frozenset({"true", "on", "yes", "1"})
+_FALSE_TEXTS = frozenset({"false", "off", "no", "0"})
 UserDataExport = Callable[[AsyncSession, uuid.UUID], Awaitable[dict[str, object]]]
 UserDataErase = Callable[[AsyncSession, uuid.UUID], Awaitable[None]]
 # Any: tasks differ in their parameters and return types.
@@ -95,7 +100,9 @@ class Flag:
 class RuntimeSetting:
     """A value an admin changes at runtime, named `<module>.<setting>`.
 
-    The type of `default` is the type of the setting.
+    The type of `default` is the type of the setting. The environment
+    variable `env_name` replaces the default in a process, and a value an
+    admin stores replaces both (documentation/runtime-config.md#precedence).
 
     Attributes:
         name: For example `support.auto_close_days`.
@@ -114,6 +121,42 @@ class RuntimeSetting:
     minimum: int | float | None = None
     maximum: int | float | None = None
     choices: tuple[RuntimeValue, ...] = ()
+
+    @property
+    def env_name(self) -> str:
+        """Its environment variable: `RUNTIME_` and the name upper-case, `.` as `_`."""
+        return RUNTIME_ENV_PREFIX + self.name.upper().replace(".", "_")
+
+    def parse(self, text: str) -> RuntimeValue:
+        """Read `text` (a command-line or environment value) as this setting's type.
+
+        A bool takes `true`/`false`, `on`/`off`, `yes`/`no` or `1`/`0`. The
+        result is not checked against the bounds; call `check` for that.
+
+        Raises:
+            ValueError: `text` is no value of the type. The message does not
+                repeat `text`.
+        """
+        kind = type(self.default)
+        error = ValueError(f"{self.name} takes {kind.__name__}")
+        if kind is bool:
+            folded = text.strip().lower()
+            if folded in _TRUE_TEXTS:
+                return True
+            if folded in _FALSE_TEXTS:
+                return False
+            raise error
+        try:
+            if kind is int:
+                return int(text)
+            if kind is float:
+                number = float(text)
+                if not math.isfinite(number):
+                    raise error
+                return number
+        except ValueError:
+            raise error from None
+        return text
 
     def check(self, value: object) -> RuntimeValue:
         """Return `value` as this setting's type if the setting allows it.

@@ -26,13 +26,15 @@ Fixed adjustments: uvicorn's own handlers are removed and its access log is repl
 
 ## Runtime log levels
 
-An operator can change the level of one module, or of the core, in every API, worker and relay process for up to one hour, without a restart. The level reverts on its own. Code in `src/app/core/log_levels/`; roadmap M0.5.
+An operator can change the level of one module, or of the core, in every API, worker and relay process for up to one hour, without a restart. The level reverts on its own. Code in `src/app/core/log_levels/`; roadmap M0.5. There are two ways to do it: the CLI below, and the admin page "Module & Laufzeit" of the module `config` (`PUT /api/v1/admin/config/log-levels/{target}`, `POST .../reset`; [runtime-config.md → The admin API](runtime-config.md#the-admin-api)), which needs `config:runtime.manage`, a recent second factor and a reason.
 
 ```bash
 uv run python -m app.cli --env dev log-level set audit DEBUG --ttl 10m
 uv run python -m app.cli --env dev log-level list
 uv run python -m app.cli --env dev log-level list --active
 uv run python -m app.cli --env dev log-level clear audit
+uv run python -m app.cli --env dev log-level set core.outbox DEBUG \
+  --reason-category debugging --reason "relay backlog"
 ```
 
 `list` prints every target you can choose, with its effective level and where that comes from. The order is the modules of `MODULES`, then `core`, then the core areas. `--active` prints only the overrides:
@@ -60,13 +62,13 @@ A core area without its own override inherits the override of `core`, because it
 
 How it works:
 
-1. `set_log_level` checks the change, records the audit event `core.log_level_changed` (with `target`, `old_level`, `new_level`, `ttl_seconds`; actor `system` from the CLI) and writes the field `<target>` = `<LEVEL>:<expiry>` to the Redis hash `app:log_levels` on the cache instance. The expiry is in Unix milliseconds on the Redis server's clock (`TIME`), so hosts whose clocks differ still agree on it. The write also sets the hash's own TTL to 1 hour; every live field ends before that, so the key TTL only removes leftovers. It then commits, and announces `log_levels` on the [control channel](runtime-config.md#the-control-channel). If the commit fails, it puts the previous Redis state back, so a level is never live without its audit event. `clear_log_level` deletes the field the same way. A clear with no override has nothing to do and records nothing.
+1. `set_log_level` checks the change, records the audit event `core.log_level_changed` (with `target`, `old_level`, `new_level`, `ttl_seconds` and, when given, `reason_category`; actor `system` from the CLI, the admin from the admin API; the reason text and the admin's address go into the client data, [audit.md → Reasons](audit.md#reasons)) and writes the field `<target>` = `<LEVEL>:<expiry>` to the Redis hash `app:log_levels` on the cache instance. The expiry is in Unix milliseconds on the Redis server's clock (`TIME`), so hosts whose clocks differ still agree on it. The write also sets the hash's own TTL to 1 hour; every live field ends before that, so the key TTL only removes leftovers. It then commits, and announces `log_levels` on the [control channel](runtime-config.md#the-control-channel). If the commit fails, it puts the previous Redis state back, so a level is never live without its audit event. `clear_log_level` deletes the field the same way. A clear with no override has nothing to do and records nothing.
 2. Every process reads the hash on the announcement, after each (re)subscribe (a process that starts during an override picks it up) and every `RUNTIME_RELOAD_SECONDS`. It sets the levels on its stdlib loggers and resets loggers without an override to `NOTSET`, so they inherit `LOG_LEVEL`.
 3. Each process reverts each override with its own timer when the TTL ends. This needs neither Redis nor an announcement. An expired field may stay in the hash until the key's TTL ends; readers skip it.
 
 | Situation | Outcome |
 |---|---|
-| Redis is down when the change is made | nothing changes; the CLI prints "Redis is unreachable" and exits with 1 |
+| Redis is down when the change is made | nothing changes; the CLI prints "Redis is unreachable" and exits with 1, the admin API answers 503 `log_levels_unavailable` (its modules page still shows the kill switches, with `log_levels_available: false`) |
 | Redis is down for a running process | its current levels stay and still revert on time; `logging.overrides_unavailable` (WARNING) |
 | Redis refuses a command (for example a key of another type) | nothing changes; the CLI prints "Redis refused a command" and exits with 1 |
 | A field that `set_log_level` did not write (unknown target, malformed value, expiry more than 1 h away) | ignored; `logging.invalid_override_ignored` or `logging.override_without_bound_ignored` (ERROR) |

@@ -14,7 +14,6 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import iter_route_contexts
 from starlette.routing import BaseRoute
 
-from app.core.config import Settings
 from app.core.errors import problem_responses
 from app.core.idempotency.errors import (
     IdempotencyKeyInUseError,
@@ -24,6 +23,7 @@ from app.core.idempotency.errors import (
     IdempotentReplayError,
 )
 from app.core.idempotency.guard import GUARDS, IDEMPOTENCY_KEY_HEADER
+from app.core.registry import CORE_RUNTIME_SETTINGS, IDEMPOTENCY_RETENTION_HOURS
 
 _CODE = re.compile(r"`([a-z0-9_]+)`")
 
@@ -35,7 +35,18 @@ def marks_idempotent(dependant: Dependant) -> bool:
     return any(marks_idempotent(sub) for sub in dependant.dependencies)
 
 
-def _header_parameter(retention_hours: int) -> dict[str, Any]:
+def _retention_text() -> str:
+    """The retention as the declaration states it; the value itself is runtime."""
+    (setting,) = (
+        s for s in CORE_RUNTIME_SETTINGS if s.name == IDEMPOTENCY_RETENTION_HOURS
+    )
+    return (
+        f"Keys are kept for at least {setting.minimum} hour, {setting.default} hours "
+        "by default"
+    )
+
+
+def _header_parameter() -> dict[str, Any]:
     # Any: an OpenAPI parameter object is arbitrary JSON.
     return {
         "name": IDEMPOTENCY_KEY_HEADER,
@@ -47,8 +58,8 @@ def _header_parameter(retention_hours: int) -> dict[str, Any]:
             "characters of letters, digits and `+ / = _ . : ~ -`, bare or as a "
             "quoted string. A retry with the same key and the same request gets "
             "the stored response with `Idempotent-Replayed: true` instead of "
-            f"running again. Keys are kept for {retention_hours} hours; use a new "
-            "key whenever the request changes."
+            f"running again. {_retention_text()}; use a new key whenever the "
+            "request changes."
         ),
     }
 
@@ -83,15 +94,13 @@ def merge_error_responses(operation: dict[str, Any]) -> None:
 
 
 def document_idempotent_routes(
-    schema: dict[str, Any], routes: Sequence[BaseRoute], *, retention_hours: int
+    schema: dict[str, Any], routes: Sequence[BaseRoute]
 ) -> None:
     """Add the header and the idempotency errors to every marked operation.
 
     Args:
         schema: The generated OpenAPI document, changed in place.
         routes: The app's routes.
-        retention_hours: `IDEMPOTENCY_RETENTION_HOURS`, stated in the
-            header's description.
     """
     paths: dict[str, Any] = schema.get("paths", {})
     for context in iter_route_contexts(routes):
@@ -103,9 +112,7 @@ def document_idempotent_routes(
             operation = paths.get(path, {}).get(method.lower())
             if operation is None:
                 continue
-            operation.setdefault("parameters", []).append(
-                _header_parameter(retention_hours)
-            )
+            operation.setdefault("parameters", []).append(_header_parameter())
             merge_error_responses(operation)
 
 
@@ -113,14 +120,10 @@ async def _replay(_request: Request, exc: IdempotentReplayError) -> Response:
     return exc.response
 
 
-def register_idempotency(app: FastAPI, settings: Settings) -> None:
+def register_idempotency(app: FastAPI) -> None:
     """Install the replay handler and the OpenAPI step on `app`.
 
     Called by `create_app` after `register_error_handlers`.
-
-    Args:
-        app: The application.
-        settings: Its settings; the OpenAPI text states the retention.
     """
     app.exception_handler(IdempotentReplayError)(_replay)
     generate_openapi = app.openapi
@@ -129,11 +132,7 @@ def register_idempotency(app: FastAPI, settings: Settings) -> None:
         first = app.openapi_schema is None
         schema = generate_openapi()
         if first:
-            document_idempotent_routes(
-                schema,
-                app.routes,
-                retention_hours=settings.IDEMPOTENCY_RETENTION_HOURS,
-            )
+            document_idempotent_routes(schema, app.routes)
         return schema
 
     # Assigning `app.openapi` is FastAPI's documented extension point.

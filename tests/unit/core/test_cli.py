@@ -134,3 +134,34 @@ def test_a_value_of_another_type_names_the_setting(
 ) -> None:
     with pytest.raises(RuntimeConfigError, match=f"{declaration.name} takes"):
         parse_value(declaration, text)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["log-level", "set", "audit", "DEBUG", "--reason", "why"],
+        ["flag", "clear", "notes.pinning", "--reason", "why"],
+        ["setting", "reset", "notes.max_length", "--reason", "why"],
+        ["flag", "set", "notes.pinning", "on", "--reason-category", "curiosity"],
+    ],
+    ids=["text-without-category", "flag", "setting", "unknown-category"],
+)
+def test_a_reason_needs_a_known_category(
+    args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A usage error before any connection, so no database is needed."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--env", "unittest", *args])
+
+    assert stopped.value.code == 2
+    assert "--reason" in capsys.readouterr().err
+
+
+def test_the_superadmin_reason_needs_no_category() -> None:
+    """`superadmin` has its own `--reason`, stored in the role's history."""
+    args = cli._parser().parse_args(  # noqa: SLF001 - the parser alone, without running
+        ["superadmin", "set", "a@example.com", "--reason", "why"]
+    )
+
+    assert args.reason == "why"
+    assert not hasattr(args, "reason_category")

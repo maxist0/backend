@@ -15,10 +15,14 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.core import get_logger, get_settings, hash_token, utcnow
+from app.core import get_logger, hash_token, runtime_setting, utcnow
 from app.modules.auth import crud
 from app.modules.auth.models import LoginChallenge
-from app.modules.auth.service._shared import AuditEventType, audit
+from app.modules.auth.service._shared import (
+    LOGIN_CHALLENGE_TTL_SECONDS,
+    AuditEventType,
+    audit,
+)
 from app.modules.auth.service.sessions import audience_details
 from app.modules.users import User
 from app.modules.users import crud as users_crud
@@ -132,9 +136,9 @@ async def open_challenge(
     challenge.
     """
     await ensure_login_unchanged(db, user_id, stored, request, method)
-    settings = get_settings()
+    ttl_seconds = runtime_setting(LOGIN_CHALLENGE_TTL_SECONDS, int)
     raw_token = secrets.token_urlsafe(32)
-    lifetime = timedelta(seconds=settings.LOGIN_CHALLENGE_TTL_SECONDS)
+    lifetime = timedelta(seconds=ttl_seconds)
     await crud.create_login_challenge(
         db,
         LoginChallenge(
@@ -162,6 +166,6 @@ async def open_challenge(
     await db.commit()
     return MfaChallenge(
         token=raw_token,
-        expires_in=settings.LOGIN_CHALLENGE_TTL_SECONDS,
+        expires_in=ttl_seconds,
         methods=tuple(methods),
     )

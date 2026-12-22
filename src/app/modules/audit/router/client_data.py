@@ -1,4 +1,4 @@
-"""Admin route `GET /events/{event_id}/client-data`: IP address and user agent."""
+"""Admin route `GET /events/{event_id}/client-data`: IP, user agent, reason text."""
 
 import uuid
 
@@ -30,7 +30,11 @@ router = APIRouter()
 async def get_audit_client_data(
     event_id: uuid.UUID, request: Request, db: DbSession, admin: AdminUser
 ) -> ClientDataResponse:
-    """Show the client IP address and user agent stored with an event.
+    """Show the client IP address, user agent and reason text stored with an event.
+
+    The reason text is the free text an admin gave for a change (its
+    category is in the event's `details` as `reason_category`); it may name
+    people, so it is kept with the client data.
 
     Personal data: needs `audit:pii.read`, a sensitive permission, so 403
     `step_up_required` unless the session showed a second factor recently.

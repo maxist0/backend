@@ -2,7 +2,7 @@
 
 The plan for the backend, its deployment and the admin control plane. It replaces the README roadmap (phases 0 to 7) and `admin_control_plane.md` as of 2026-12-10; [section 11](#11-where-the-old-roadmap-went) maps every old item to its new place. [Known issues](../README.md#known-issues) and [Open decisions](../README.md#open-decisions) stay in the README. Acceptance criteria are in italics.
 
-**Status (2026-12-21):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moved to M1.2 slice 3 (built 2026-12-19), step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 (`organizations`) is done on 2026-12-19 in four slices: organizations, memberships, default roles, role assignments, row-level security; invitations; custom roles with holder limits, the edit preview, the transfer and the stored-name report; groups with the explain endpoint. ADR 0023 is accepted. From M1.3 the session list and ending one session are built (2026-12-13), and the step-up for `sensitive` platform permissions (2026-12-19). From M2.6 the admin session is built on 2026-12-19 ([ADR 0021](adr/0021-admin-session-audience-and-step-up.md)): its own audience, cookie and 8-hour end, the admin sign-in with a required second factor, and `admin_access` checks the admin token instead of answering 404. The admin manifest is built on 2026-12-21 in the new module `admin` (`GET /api/v1/admin/manifest`, the first M2.6 item; the embedded tools are a module declaration, the system status, logs, ForwardAuth and impersonation are open). I3 now has a locally verified backend Dockerfile with pinned bases, BuildKit dependency caches and a non-root runtime; the Swarm stack and production deployment are not implemented.
+**Status (2026-12-21):** M0 is done except the items it hands on to later ones. M1.0 (MFA) is done. M1.1 (platform roles and declared permissions) is done on 2026-12-12 except what it hands on: the stored-name report moved to M1.2 slice 3 (built 2026-12-19), step-up for `sensitive` permissions to M1.3, and the admin routes are unreachable until M2.6. The permission cache is dropped (decision of 2026-12-12, see M1.2). M1.2 (`organizations`) is done on 2026-12-19 in four slices: organizations, memberships, default roles, role assignments, row-level security; invitations; custom roles with holder limits, the edit preview, the transfer and the stored-name report; groups with the explain endpoint. ADR 0023 is accepted. From M1.3 the session list and ending one session are built (2026-12-13), and the step-up for `sensitive` platform permissions (2026-12-19). From M2.6 the admin session is built on 2026-12-19 ([ADR 0021](adr/0021-admin-session-audience-and-step-up.md)): its own audience, cookie and 8-hour end, the admin sign-in with a required second factor, and `admin_access` checks the admin token instead of answering 404. The admin manifest is built on 2026-12-21 in the new module `admin` (`GET /api/v1/admin/manifest`, the first M2.6 item; the embedded tools are a module declaration, the system status, logs, ForwardAuth and impersonation are open). The new module `config` is built on 2026-12-21: the admin API for runtime log levels, kill switches, flags and settings, each change with step-up and a reason ([runtime-config.md → The admin API](runtime-config.md#the-admin-api)); the cache flush is not built, because nothing uses the cache yet. I3 now has a locally verified backend Dockerfile with pinned bases, BuildKit dependency caches and a non-root runtime; the Swarm stack and production deployment are not implemented.
 
 ## Contents
 
@@ -52,7 +52,7 @@ A module imports only modules to its left. `config`, `audit` and `jobs` import n
 | `notification` | email, in-app bell, Web Push, digests, opt-out matrix, editable templates | M2.4 |
 | `storage` | Garage (S3), presigned URLs, file metadata, virus scan, thumbnails | M3.1 |
 | `legal` | versioned terms, privacy policy, imprint, cookie consent, acceptance tracking | M2.5 |
-| `config` | runtime settings, feature flags, kill switches, public frontend config | M2.2 |
+| `config` | runtime settings, feature flags, kill switches, runtime log levels, public frontend config | admin API built 2026-12-21 (M2.2, M2.6); public `GET /config` and `RUNTIME_*` environment defaults 2026-12-22 |
 | `audit` | search and verification of the append-only audit trail | sqladmin views built with M0.4, API in M2.3 |
 | `jobs` | job history, dead-letter queue, cron overview, manual triggers | M2.1 |
 | `admin` | the control plane: manifest, system status, logs, embedded tools, impersonation | M2.6 |
@@ -122,8 +122,10 @@ Internet ──────────────► Traefik entrypoint "webse
 |---|---|
 | Dashboard: system status, containers, replicas, host load, KPIs | `admin` |
 | Logs: live tail and search from Loki | `admin` |
-| Runtime log levels per module, with an expiry | `admin` (primitive in the core, M0.5) |
-| Modules: kill switch, targeted cache flush | `admin` (flags from M0.6, prefixes from the contracts) |
+| Runtime log levels per module, with an expiry | `config` (primitive in the core, M0.5; owner decision 2026-12-21) |
+| Modules: kill switch | `config` (flags from M0.6; owner decision 2026-12-21) |
+| Flags and runtime settings | `config` (M0.6, M2.2) |
+| Targeted cache flush | `admin` (prefixes from the contracts); not built, no module uses the cache yet |
 | Embedded tools: Grafana, Prometheus, sqladmin, GlitchTip, status page, links to other internal platforms | `admin` |
 | Impersonation | `admin` with `auth` |
 | Queues, jobs, dead letters, cron, manual triggers | `jobs` |
@@ -329,7 +331,7 @@ Done on 2026-12-11 ([logging.md](logging.md#runtime-log-levels)).
   - Every API, worker and relay process applies the override and reverts it when the TTL ends.
   - A process that starts during an override reads it on startup.
   - `taskiq` never goes below INFO.
-- [x] `python -m app.cli log-level list|set|clear`. The admin page follows in M2.6.
+- [x] `python -m app.cli log-level list|set|clear`. The admin page is built in module `config` (2026-12-21, M2.6).
 - [x] Every change is an audit event. DEBUG output follows the same rules as INFO: no personal data, no secrets.
 - [x] Owner decisions of the implementation (2026-12-11), beyond the draft:
   - targets are `<module>`, `core` and `core.<area>` only; third-party loggers (`sqlalchemy`, `httpx`, `taskiq`) are refused, because they log parameters and payloads at DEBUG;
@@ -340,7 +342,7 @@ Done on 2026-12-11 ([logging.md](logging.md#runtime-log-levels)).
 
 ### M0.6 Runtime settings, feature flags and kill switches
 
-Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](runtime-config.md)), except the frontend's read of public flags, which comes with M2.2.
+Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches.md), [runtime-config.md](runtime-config.md)), except the frontend's read of public flags, which came with M2.2 (2026-12-22).
 
 - [x] Core tables:
   - `runtime_flags`: global value and percentage rollout;
@@ -356,8 +358,8 @@ Done on 2026-12-11 ([ADR 0029](adr/0029-runtime-flags-settings-and-kill-switches
   - When it is off, the module's routes answer 503 `module_disabled`.
   - Its tasks finish without work.
   - The core adds the check; modules write nothing for it.
-- [x] `python -m app.cli flag ...` and `setting ...`. Every change is an audit event. The admin pages follow in M2.2.
-- [ ] Flags marked `public` are readable by the frontend (M2.2).
+- [x] `python -m app.cli flag ...` and `setting ...`. Every change is an audit event. The admin API is built in module `config` (2026-12-21, M2.2).
+- [x] Flags and settings marked `public` are readable by the frontend: `GET /api/v1/config` (M2.2, 2026-12-22).
 - [x] Owner decisions of the implementation (2026-12-11), beyond the draft:
   - a row exists only while a value differs from the default; clearing or resetting deletes it;
   - the rollout bucket is `sha256("<flag>:<user id>") % 100`, different per flag;
@@ -523,8 +525,10 @@ Built in slices, each reviewed before the next (owner decision of 2026-12-12, [A
 
 ### M2.2 `config`
 
-- [ ] Admin API and pages for runtime settings and flags, with history and audit.
-- [ ] `GET /api/v1/config`: public flags, the active legal document versions, ALTCHA settings, the API version; cacheable for a short time.
+- [x] Admin API for runtime settings, flags with their overrides, kill switches and runtime log levels, built on 2026-12-21 in the new module `config` ([runtime-config.md → The admin API](runtime-config.md#the-admin-api), [ADR 0029 → Amendment](adr/0029-runtime-flags-settings-and-kill-switches.md#amendment-2026-12-21-the-admin-api-in-module-config-reasons)). Permissions `config:runtime.read` (`admin`, `support`) and `config:runtime.manage` (`admin`, sensitive: step-up). Owner decisions of 2026-12-21: every change needs a step-up and a reason (category in the hashed `details`, free text in `audit_event_pii.reason`, purged with the client data; [audit.md → Reasons](audit.md#reasons)). The history is the audit trail (`core.flag_changed`, ...). The admin pages follow in the frontend.
+- [x] `GET /api/v1/config` (2026-12-22): the API version, the public flags (global value) and the public settings, among them `config.frontend_analytics_enabled` and `config.frontend_log_level` ([runtime-config.md → The public configuration](runtime-config.md#the-public-configuration)). Not cached: the central `Cache-Control: no-store` stays, because headers are not set per route; a short cache time needs an owner decision.
+- [ ] The active legal document versions and the ALTCHA settings in `GET /config`: added as public settings by their modules when those are built.
+- [x] Owner decisions of 2026-12-22 ([ADR 0029 → Amendment 2026-12-22](adr/0029-runtime-flags-settings-and-kill-switches.md#amendment-2026-12-22-environment-defaults-settings-moved-from-the-environment-public-configuration)): precedence code default < `RUNTIME_*` variable < admin panel; the login lockout, the user token and session lifetimes, the MFA challenge and the cleanup windows moved from `Settings` to runtime settings; reason categories `incident_resolved` and `support`; `audit` without kill switch.
 - *A flag change appears in `/config` within the cache time.*
 
 ### M2.3 `audit`
@@ -569,9 +573,10 @@ Backend done on 2026-12-20 ([audit.md → The admin API](audit.md#the-admin-api)
 - [ ] `forward-auth` endpoint for the tools; the admin host (Track I).
 - [ ] System status: PostgreSQL (role, connections, size, slow queries), both Redis instances (memory, keys, broker backlog and pending messages), Swarm services and replicas through the read-only socket proxy, host and container load from Prometheus with a 2-second timeout that degrades to "unavailable", Traefik error rate, certificate expiry. Cached 5 seconds. Display only: scaling stays in the infrastructure scripts, because write access to the Docker API is root access to the host.
 - [ ] Logs: live tail and search through the API against Loki with fixed filters (service, module, level, request id, time); audited.
-- [ ] Runtime log levels (M0.5), kill switches (M0.6), cache flush limited to the prefixes a module declared, never the broker keys.
+- [x] Runtime log levels (M0.5) and kill switches (M0.6): built on 2026-12-21 in module `config`, not `admin` (owner decision), see M2.2.
+- [ ] Cache flush limited to the prefixes a module declared, never the broker keys. Open with no user yet: no module uses `@cached` or declares `AdminContribution.cache_prefixes`.
 - [ ] Embedded tools: Grafana, Prometheus, sqladmin, GlitchTip, the status page, configurable links to other internal platforms. The mechanism is built (2026-12-21): `TOOLS` in `src/app/modules/admin/admin.py` (code, not a setting) feeds `manifest.tools`, and the frontend embeds each tool in an iframe. Open: the entries themselves and ForwardAuth (the item below).
-- [ ] Impersonation: a reason is required, 30 minutes at most, read-only by default, never another platform account, a banner in the frontend, audit events for start, every write and end.
+- [ ] Impersonation: a reason is required (`AuditReason` from the core, built 2026-12-21), 30 minutes at most, read-only by default, never another platform account, a banner in the frontend, audit events for start, every write and end.
 - [ ] sqladmin: ForwardAuth instead of its own login; `prod_writable` allowlist; every write audited. This settles the README Phase 1 item about the admin password hash; `token_hash` is hidden in the sessions view.
 - *Every admin page is reachable only on the admin entrypoint; on the public host every admin path answers 404, `/assets/admin/**` included.*
 

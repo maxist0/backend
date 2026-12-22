@@ -1907,6 +1907,39 @@
         "title": "ProblemDetail",
         "type": "object"
       },
+      "PublicConfigResponse": {
+        "description": "What the frontend needs before anyone signs in; the same for every caller.",
+        "properties": {
+          "api_version": {
+            "description": "The deployed API's version, as in the OpenAPI document.",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "flags": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "Every feature flag a module marks public, by name, with its global value: per-user and per-organization overrides and percentage rollouts are not applied.",
+            "title": "Flags",
+            "type": "object"
+          },
+          "settings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RuntimeValue"
+            },
+            "description": "Every runtime setting a module marks public, by name, with its current value.",
+            "title": "Settings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "api_version",
+          "flags",
+          "settings"
+        ],
+        "title": "PublicConfigResponse",
+        "type": "object"
+      },
       "ReadinessResponse": {
         "description": "Answer of `GET /health/ready` and `/health/startup`: status and each check.",
         "properties": {
@@ -2424,6 +2457,22 @@
         "title": "RootResponse",
         "type": "object"
       },
+      "RuntimeValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
       "SessionResponse": {
         "description": "A signed-in session of the user: one login on one device.",
         "properties": {
@@ -2934,7 +2983,7 @@
         "operationId": "email_verify_api_v1_auth_email_verify_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -3010,7 +3059,7 @@
         "operationId": "email_verify_resend_api_v1_auth_email_verify_resend_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -3311,7 +3360,7 @@
     },
     "/api/v1/auth/logout-all": {
       "post": {
-        "description": "Revoke every session of the signed-in user and clear the refresh cookie.\n\nAccess tokens already issued stay valid until they expire\n(`ACCESS_TOKEN_EXPIRE_MINUTES`). Allowed while a password change is\npending.",
+        "description": "Revoke every session of the signed-in user and clear the refresh cookie.\n\nAccess tokens already issued stay valid until they expire (15 minutes\nby default). Allowed while a password change is pending.",
         "operationId": "logout_all_api_v1_auth_logout_all_post",
         "responses": {
           "204": {
@@ -3355,7 +3404,7 @@
         "operationId": "password_forgot_api_v1_auth_password_forgot_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -3431,7 +3480,7 @@
         "operationId": "password_reset_api_v1_auth_password_reset_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -3559,7 +3608,7 @@
         "operationId": "register_api_v1_auth_register_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -3633,6 +3682,38 @@
         "summary": "Register an account",
         "tags": [
           "authentication"
+        ]
+      }
+    },
+    "/api/v1/config": {
+      "get": {
+        "description": "Return the API version and the public feature flags and settings.\n\nNo sign-in needed; the answer is the same for every caller. A flag has\nits global value here: overrides for a user or an organization and\npercentage rollouts apply only where the backend checks the flag for a\nsigned-in caller. A change made in the admin panel shows within a\nsecond.",
+        "operationId": "get_public_config_api_v1_config_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests: `rate_limited`"
+          }
+        },
+        "summary": "Get the public configuration",
+        "tags": [
+          "config"
         ]
       }
     },
@@ -3744,7 +3825,7 @@
         "operationId": "accept_invitation_by_token_api_v1_invitations_accept_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -3944,7 +4025,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -4072,7 +4153,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -4283,7 +4364,7 @@
         "operationId": "create_organization_api_v1_orgs_post",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -4498,7 +4579,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -4756,7 +4837,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -4904,7 +4985,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -5033,7 +5114,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -5321,7 +5402,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -5479,7 +5560,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -5730,7 +5811,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -5878,7 +5959,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -6128,7 +6209,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -6348,7 +6429,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -6859,7 +6940,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -7007,7 +7088,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -7236,7 +7317,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -7384,7 +7465,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -7513,7 +7594,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -7955,7 +8036,7 @@
             }
           },
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -8118,7 +8199,7 @@
         "operationId": "update_me_api_v1_users_me_patch",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -8226,7 +8307,7 @@
         "operationId": "change_my_email_api_v1_users_me_email_put",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -8743,7 +8824,7 @@
         "operationId": "change_my_password_api_v1_users_me_password_put",
         "parameters": [
           {
-            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for 24 hours; use a new key whenever the request changes.",
+            "description": "Optional. A unique value per intended operation (a UUID), 16 to 255 characters of letters, digits and `+ / = _ . : ~ -`, bare or as a quoted string. A retry with the same key and the same request gets the stored response with `Idempotent-Replayed: true` instead of running again. Keys are kept for at least 1 hour, 24 hours by default; use a new key whenever the request changes.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,

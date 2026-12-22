@@ -83,7 +83,7 @@ async def send_token_email_task(
 
 ## Cleanup
 
-The daily task `maintenance.outbox_cleanup` (04:41 UTC) deletes published outbox rows and inbox rows older than `OUTBOX_RETENTION_HOURS` (default 7 days), in batches. Unpublished rows are never deleted. An inbox row must outlive every redelivery of its message; a week is far more than the relay's and taskiq's retries need.
+The daily task `maintenance.outbox_cleanup` (04:41 UTC) deletes published outbox rows and inbox rows older than `core.outbox_retention_hours` (default 7 days), in batches. Unpublished rows are never deleted. An inbox row must outlive every redelivery of its message; a week is far more than the relay's and taskiq's retries need.
 
 ## Tests
 

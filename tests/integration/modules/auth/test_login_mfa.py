@@ -6,7 +6,6 @@ code after the setup and the login moves the clock with time_machine.
 """
 
 import uuid
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pyotp
@@ -15,7 +14,6 @@ import time_machine
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import get_settings
 from app.modules.auth.tasks import cleanup_task
 from app.modules.users import crud as users_crud
 from tests.helpers import (
@@ -39,6 +37,7 @@ from tests.helpers import (
     refresh_with,
     register_verified,
     run_task,
+    set_runtime_setting,
     wrong_totp_code,
 )
 
@@ -52,15 +51,9 @@ def alice(client: TestClient, captured_emails: CapturedEmails) -> None:
 
 
 @pytest.fixture
-def two_codes_per_challenge() -> Iterator[None]:
-    """`LOGIN_CHALLENGE_MAX_ATTEMPTS=2`; the service reads it per request."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("LOGIN_CHALLENGE_MAX_ATTEMPTS", "2")
-        get_settings.cache_clear()
-        try:
-            yield
-        finally:
-            get_settings.cache_clear()
+def two_codes_per_challenge(client: TestClient, db: Db) -> None:
+    """`auth.login_challenge_max_attempts` is 2; the service reads it per request."""
+    set_runtime_setting(client, db, "auth.login_challenge_max_attempts", 2)
 
 
 @pytest.mark.usefixtures("alice")

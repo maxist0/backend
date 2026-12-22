@@ -58,6 +58,7 @@ from tests.helpers import (
     register_ok,
     run_parallel,
     run_task,
+    set_runtime_setting,
 )
 
 BASE = "/api/v1/probe-idempotency"
@@ -863,6 +864,17 @@ class TestCleanup:
         (event,) = log_events(caplog, "idempotency.cleanup_done")
         assert event["deleted"] == 1
         assert event["capped"] is False
+
+    def test_the_retention_is_a_runtime_setting(
+        self, client: TestClient, db: Db
+    ) -> None:
+        two_hours = new_idempotency_key()
+        self._insert(db, two_hours, timedelta(hours=2, minutes=1))
+        set_runtime_setting(client, db, "core.idempotency_retention_hours", 2)
+
+        run_task(client, idempotency_cleanup_task)
+
+        assert idempotency_rows(db) == []
 
     def test_a_run_stops_at_the_cap_and_reports_it(
         self,

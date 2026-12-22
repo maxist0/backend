@@ -4,12 +4,17 @@ Failures are raised as the module's `AppError` subclasses (`auth.errors`).
 """
 
 from app.modules.auth.service._shared import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
     AMR_PASSWORD,
     AMR_RECOVERY_CODE,
     AMR_TOTP,
     EMAIL_CHANGE_COMPLETED,
     EMAIL_TOKEN_ISSUED,
+    LOGIN_CHALLENGE_MAX_ATTEMPTS,
+    LOGIN_CHALLENGE_TTL_SECONDS,
     RECOVERY_CODE_USED,
+    REFRESH_TOKEN_EXPIRE_DAYS,
+    SESSION_MAX_LIFETIME_DAYS,
     TOPICS,
     AuditEventType,
     audit,
@@ -60,6 +65,7 @@ from app.modules.auth.service.sessions import (
 )
 
 __all__ = [
+    "ACCESS_TOKEN_EXPIRE_MINUTES",
     "AMR_PASSWORD",
     "AMR_RECOVERY_CODE",
     "AMR_TOTP",
@@ -67,9 +73,13 @@ __all__ = [
     "CLEANUP_MAX_BATCHES",
     "EMAIL_CHANGE_COMPLETED",
     "EMAIL_TOKEN_ISSUED",
+    "LOGIN_CHALLENGE_MAX_ATTEMPTS",
+    "LOGIN_CHALLENGE_TTL_SECONDS",
     "RECOVERY_CODE_USED",
+    "REFRESH_TOKEN_EXPIRE_DAYS",
     "REFRESH_TOKEN_REUSE",
     "REFRESH_TOKEN_REUSE_TOLERATED",
+    "SESSION_MAX_LIFETIME_DAYS",
     "TOPICS",
     "AccessToken",
     "AuditEventType",

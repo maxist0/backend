@@ -18,11 +18,11 @@ from app.core import (
     AuditValue,
     equalize_password_timing,
     get_logger,
-    get_settings,
     hash_password,
     login_admission_limiter,
     password_needs_rehash,
     publish,
+    runtime_setting,
     utcnow,
     verify_password,
     wait_like_password_verify,
@@ -35,7 +35,13 @@ from app.modules.users.errors import (
 )
 from app.modules.users.models import LoginMethod, User, lock_is_active
 from app.modules.users.schemas import parse_login_name
-from app.modules.users.service._shared import ACCOUNT_LOCKED, AuditEventType, audit
+from app.modules.users.service._shared import (
+    ACCOUNT_LOCKED,
+    LOGIN_LOCKOUT_SECONDS,
+    LOGIN_MAX_ATTEMPTS,
+    AuditEventType,
+    audit,
+)
 
 logger = get_logger(__name__)
 
@@ -272,16 +278,21 @@ async def _check_password(
     stored = await _verified_password(db, user_id, password)
     if stored is not None:
         return stored
-    settings = get_settings()
-    failure = (
-        await crud.register_failed_login(
-            db, user_id, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
-        )
-        or _NOT_COUNTED
-    )
+    failure = await _count_failure(db, user_id)
     # Before the admission slot is released, so queued guesses see the lock.
     await db.commit()
     return failure
+
+
+async def _count_failure(db: AsyncSession, user_id: uuid.UUID) -> crud.FailedLogin:
+    """Count a wrong password or code; lock the account at the threshold."""
+    failure = await crud.register_failed_login(
+        db,
+        user_id,
+        runtime_setting(LOGIN_MAX_ATTEMPTS, int),
+        runtime_setting(LOGIN_LOCKOUT_SECONDS, int),
+    )
+    return failure or _NOT_COUNTED
 
 
 async def _verified_password(
@@ -345,8 +356,8 @@ async def record_failure(  # noqa: PLR0913 - the facts of one audited failure
     details: dict[str, AuditValue] = {"context": context, "attempts": failure.attempts}
     if login_method is not None:
         details["login_method"] = login_method.value
-    # Exactly one request reaches the threshold; it records the lock.
-    if failure.is_locked and failure.attempts == get_settings().LOGIN_MAX_ATTEMPTS:
+    # Only the failure that set the lock records it.
+    if failure.lock_set:
         LOCKOUTS.inc()
         await audit(
             db,
@@ -387,13 +398,7 @@ async def count_wrong_mfa_code(
     Same counter, lock and lock notice as a password; `login_method` for the
     MFA step of a login. See `documentation/authentication.md#mfa`.
     """
-    settings = get_settings()
-    failure = (
-        await crud.register_failed_login(
-            db, user_id, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
-        )
-        or _NOT_COUNTED
-    )
+    failure = await _count_failure(db, user_id)
     logger.warning(
         "auth.mfa_code_failed",
         user_id=str(user_id),
@@ -592,13 +597,7 @@ async def _refuse_wrong_confirmation(
     db: AsyncSession, user_id: uuid.UUID, request: Request | None
 ) -> NoReturn:
     """Count, audit and refuse a wrong current password; record a new lock."""
-    settings = get_settings()
-    failure = (
-        await crud.register_failed_login(
-            db, user_id, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS
-        )
-        or _NOT_COUNTED
-    )
+    failure = await _count_failure(db, user_id)
     logger.warning(
         "auth.password_confirmation_failed",
         user_id=str(user_id),

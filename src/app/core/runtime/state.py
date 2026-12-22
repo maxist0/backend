@@ -2,7 +2,9 @@
 
 Each process loads the snapshot from PostgreSQL at startup and again on every
 change and every `RUNTIME_RELOAD_SECONDS`; a read never touches the database
-or Redis. See documentation/runtime-config.md.
+or Redis. A setting's default comes from the code or, if set, from its
+`RUNTIME_*` environment variable, read once at install. See
+documentation/runtime-config.md.
 """
 
 import hashlib
@@ -15,6 +17,7 @@ from prometheus_client import Counter, Gauge
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import ConfigurationError
 from app.core.contract import RuntimeValue
 from app.core.errors import log_unexpected_error
 from app.core.logging import get_logger
@@ -54,6 +57,13 @@ class RuntimeSnapshot:
     )
 
 
+class RuntimeEnvironmentError(ConfigurationError):
+    """A `RUNTIME_*` variable holds a value its setting does not allow.
+
+    The message names the variable and the rule, never the value.
+    """
+
+
 class RuntimeNotReadyError(RuntimeError):
     """A flag or setting was read before `install_runtime` ran in this process."""
 
@@ -65,6 +75,10 @@ type Notify = Callable[[], Awaitable[None]]
 class _Runtime:
     registry: Registry | None = None
     snapshot: RuntimeSnapshot = field(default_factory=RuntimeSnapshot)
+    # Setting defaults from the environment, by setting name.
+    env_defaults: Mapping[str, RuntimeValue] = field(
+        default_factory=dict[str, RuntimeValue]
+    )
     # Tells every process that a value changed (`app.core.control.announce`).
     notify: Notify | None = None
 
@@ -89,6 +103,7 @@ def install_runtime(
     snapshot: RuntimeSnapshot | None = None,
     *,
     notify: Notify | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> None:
     """Make `registry` and `snapshot` (default: no changes) this process's state.
 
@@ -100,13 +115,47 @@ def install_runtime(
         snapshot: Values to start with instead of the defaults.
         notify: Called after each committed change; without it the other
             processes see the change with their next periodic reload.
+        environment: The `RUNTIME_*` variables (`runtime_environment`); each
+            replaces the code default of its setting.
+
+    Raises:
+        RuntimeEnvironmentError: A variable holds a value its setting does
+            not allow; nothing is installed.
 
     From then on `app.core.task` skips the tasks of a switched-off module.
     """
+    env_defaults = env_setting_defaults(registry, environment or {})
     _runtime.registry = registry
     _runtime.snapshot = snapshot or RuntimeSnapshot()
+    _runtime.env_defaults = MappingProxyType(env_defaults)
     _runtime.notify = notify
     set_task_gate(task_enabled)
+
+
+def env_setting_defaults(
+    registry: Registry, environment: Mapping[str, str]
+) -> dict[str, RuntimeValue]:
+    """Read each `RUNTIME_*` variable as the default of its setting.
+
+    A variable that names no declared setting is logged as a warning and
+    ignored: a removed module or a typo must not stop a deployment.
+
+    Raises:
+        RuntimeEnvironmentError: A value its setting does not allow.
+    """
+    by_env_name = {s.env_name: s for s in registry.runtime_settings.values()}
+    defaults: dict[str, RuntimeValue] = {}
+    for variable in sorted(environment):
+        declaration = by_env_name.get(variable)
+        if declaration is None:
+            logger.warning("runtime.unknown_environment_variable", variable=variable)
+            continue
+        try:
+            value = declaration.check(declaration.parse(environment[variable]))
+        except ValueError as exc:
+            raise RuntimeEnvironmentError(f"{variable}: {exc}") from None
+        defaults[declaration.name] = value
+    return defaults
 
 
 async def announce_change() -> None:
@@ -198,6 +247,16 @@ async def refresh_runtime(session_factory: async_sessionmaker[AsyncSession]) -> 
         log_unexpected_error(logger, "runtime.reload_failed", exc)
 
 
+def setting_env_default(name: str) -> RuntimeValue | None:
+    """The environment's default of a setting, None when the variable is unset.
+
+    Raises:
+        RuntimeNotReadyError: `install_runtime` has not run in this process.
+    """
+    installed_registry()
+    return _runtime.env_defaults.get(name)
+
+
 def rollout_bucket(flag: str, user_id: uuid.UUID) -> int:
     """The user's bucket 0 to 99 for `flag`; differs per flag for the same user."""
     digest = hashlib.sha256(f"{flag}:{user_id}".encode()).digest()
@@ -271,6 +330,9 @@ def task_enabled(task_name: str) -> bool:
 def runtime_setting[T: (bool, int, float, str)](name: str, kind: type[T]) -> T:
     """The current value of a runtime setting.
 
+    The value an admin stored, else the environment's default, else the
+    code's (documentation/runtime-config.md#precedence).
+
     Args:
         name: A setting some module declares, for example
             `support.auto_close_days`.
@@ -290,7 +352,9 @@ def runtime_setting[T: (bool, int, float, str)](name: str, kind: type[T]) -> T:
             f"runtime setting {name!r} is {type(declaration.default).__name__}, "
             f"not {kind.__name__}"
         )
-    value = _runtime.snapshot.settings.get(name, declaration.default)
+    value = _runtime.snapshot.settings.get(
+        name, _runtime.env_defaults.get(name, declaration.default)
+    )
     if not isinstance(value, kind):  # pragma: no cover - read_snapshot checked it
         raise TypeError(f"runtime setting {name!r} holds a value of another type")
     return value

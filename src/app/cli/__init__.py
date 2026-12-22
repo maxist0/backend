@@ -54,6 +54,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "ENVIRONMENT is not set: pass --env (for local development: --env dev) "
             "or export ENVIRONMENT"
         )
+    # Only the commands of `add_reason_arguments` have the category;
+    # `superadmin` has a `--reason` of its own.
+    if (
+        hasattr(args, "reason_category")
+        and args.reason
+        and args.reason_category is None
+    ):
+        parser.error("--reason needs --reason-category")
     run: Callable[[argparse.Namespace], int] = args.run
     try:
         environment_from_os()

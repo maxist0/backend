@@ -3,19 +3,20 @@
 Each function is one use case: it locks the current row, writes, records a
 `core.*` audit event, commits and then announces the change to every process.
 The declarations come from the registry `install_runtime` set. The CLI calls
-them today, the admin API with roadmap M2.2. See
+them, and the `config` module's admin API. See
 documentation/runtime-config.md#changing-values.
 """
 
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.models import AuditValue, CoreAuditEvent
-from app.core.audit.write import Actor, record_audit
+from app.core.audit.write import Actor, AuditReason, record_audit
 from app.core.contract import Flag, RuntimeSetting, RuntimeValue
 from app.core.runtime.models import FlagOverride, FlagValue, SettingValue, SubjectType
 from app.core.runtime.state import announce_change, installed_registry
@@ -25,6 +26,15 @@ class RuntimeConfigError(ValueError):
     """A change the declarations do not allow; the message names the reason."""
 
 
+@dataclass(frozen=True, slots=True)
+class _Change:
+    """Who makes a change, why, and from where."""
+
+    actor: Actor
+    reason: AuditReason | None
+    ip_address: str | None
+
+
 async def set_flag(
     db: AsyncSession,
     name: str,
@@ -32,6 +42,8 @@ async def set_flag(
     enabled: bool,
     rollout_percent: int | None = None,
     actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
 ) -> None:
     """Switch a flag for everyone, optionally with a percentage rollout.
 
@@ -42,6 +54,9 @@ async def set_flag(
         rollout_percent: 0 to 100; that share of signed-in users gets the
             flag on, the rest off. Not allowed on a kill switch.
         actor: Who changes it.
+        reason: Why, for the audit event.
+        ip_address: The client address of an admin request, for the audit
+            event.
 
     Raises:
         RuntimeConfigError: An undeclared flag, a percentage outside 0 to 100,
@@ -68,13 +83,24 @@ async def set_flag(
             },
         )
     )
-    await _audit_flag(db, name, old, (enabled, rollout_percent), actor)
+    await _audit_flag(
+        db, name, old, (enabled, rollout_percent), _Change(actor, reason, ip_address)
+    )
     await db.commit()
     await announce_change()
 
 
-async def clear_flag(db: AsyncSession, name: str, *, actor: Actor) -> bool:
+async def clear_flag(
+    db: AsyncSession,
+    name: str,
+    *,
+    actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
+) -> bool:
     """Return a flag to its declared default; overrides stay.
+
+    `reason` and `ip_address` go into the audit event, as in `set_flag`.
 
     Returns:
         False when the flag was not switched (nothing to do, no audit event).
@@ -93,13 +119,19 @@ async def clear_flag(db: AsyncSession, name: str, *, actor: Actor) -> bool:
     if old is None:
         await db.rollback()
         return False
-    await _audit_flag(db, name, (old.enabled, old.rollout_percent), None, actor)
+    await _audit_flag(
+        db,
+        name,
+        (old.enabled, old.rollout_percent),
+        None,
+        _Change(actor, reason, ip_address),
+    )
     await db.commit()
     await announce_change()
     return True
 
 
-async def set_flag_override(
+async def set_flag_override(  # noqa: PLR0913 - the change, who made it, why and from where
     db: AsyncSession,
     name: str,
     subject_type: SubjectType,
@@ -107,8 +139,12 @@ async def set_flag_override(
     *,
     enabled: bool,
     actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
 ) -> None:
     """Set a flag's value for one user or one organization.
+
+    `reason` and `ip_address` go into the audit event, as in `set_flag`.
 
     Raises:
         RuntimeConfigError: An undeclared flag or a kill switch.
@@ -133,7 +169,13 @@ async def set_flag_override(
             set_={"enabled": insert.excluded.enabled},
         )
     )
-    await _audit_override(db, name, subject_type, subject_id, (old, enabled), actor)
+    await _audit_override(
+        db,
+        name,
+        (subject_type, subject_id),
+        (old, enabled),
+        _Change(actor, reason, ip_address),
+    )
     await db.commit()
     await announce_change()
 
@@ -145,8 +187,12 @@ async def clear_flag_override(
     subject_id: uuid.UUID,
     *,
     actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
 ) -> bool:
     """Remove a flag's override for one user or one organization.
+
+    `reason` and `ip_address` go into the audit event, as in `set_flag`.
 
     Returns:
         False when there was no override (no audit event).
@@ -167,16 +213,30 @@ async def clear_flag_override(
     if old is None:
         await db.rollback()
         return False
-    await _audit_override(db, name, subject_type, subject_id, (old, None), actor)
+    await _audit_override(
+        db,
+        name,
+        (subject_type, subject_id),
+        (old, None),
+        _Change(actor, reason, ip_address),
+    )
     await db.commit()
     await announce_change()
     return True
 
 
 async def set_setting(
-    db: AsyncSession, name: str, value: object, *, actor: Actor
+    db: AsyncSession,
+    name: str,
+    value: object,
+    *,
+    actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
 ) -> RuntimeValue:
     """Change a runtime setting.
+
+    `reason` and `ip_address` go into the audit event, as in `set_flag`.
 
     Returns:
         The stored value, converted to the declared type.
@@ -200,14 +260,23 @@ async def set_setting(
             set_={"value": insert.excluded.value, "updated_at": func.now()},
         )
     )
-    await _audit_setting(db, name, old, checked, actor)
+    await _audit_setting(db, name, old, checked, _Change(actor, reason, ip_address))
     await db.commit()
     await announce_change()
     return checked
 
 
-async def reset_setting(db: AsyncSession, name: str, *, actor: Actor) -> bool:
+async def reset_setting(
+    db: AsyncSession,
+    name: str,
+    *,
+    actor: Actor,
+    reason: AuditReason | None = None,
+    ip_address: str | None = None,
+) -> bool:
     """Return a runtime setting to its declared default.
+
+    `reason` and `ip_address` go into the audit event, as in `set_flag`.
 
     Returns:
         False when the setting was not changed (no audit event).
@@ -224,7 +293,7 @@ async def reset_setting(db: AsyncSession, name: str, *, actor: Actor) -> bool:
     if old is None:
         await db.rollback()
         return False
-    await _audit_setting(db, name, old, None, actor)
+    await _audit_setting(db, name, old, None, _Change(actor, reason, ip_address))
     await db.commit()
     await announce_change()
     return True
@@ -267,13 +336,13 @@ async def _audit_flag(
     name: str,
     old: tuple[bool, int | None] | None,
     new: tuple[bool, int | None] | None,
-    actor: Actor,
+    change: _Change,
 ) -> None:
     """None for `old` or `new` means the declared default."""
     await _record(
         db,
         CoreAuditEvent.FLAG_CHANGED,
-        actor,
+        change,
         {
             "flag": name,
             "old_enabled": None if old is None else old[0],
@@ -287,23 +356,23 @@ async def _audit_flag(
 async def _audit_override(
     db: AsyncSession,
     name: str,
-    subject_type: SubjectType,
-    subject_id: uuid.UUID,
-    change: tuple[bool | None, bool | None],
-    actor: Actor,
+    subject: tuple[SubjectType, uuid.UUID],
+    values: tuple[bool | None, bool | None],
+    change: _Change,
 ) -> None:
     """The subject is the event's target: a user as pseudonym, an org by id."""
+    subject_type, subject_id = subject
     user = subject_id if subject_type is SubjectType.USER else None
     org = subject_id if subject_type is SubjectType.ORG else None
     await _record(
         db,
         CoreAuditEvent.FLAG_OVERRIDE_CHANGED,
-        actor,
+        change,
         {
             "flag": name,
             "subject_type": subject_type.value,
-            "old": change[0],
-            "new": change[1],
+            "old": values[0],
+            "new": values[1],
         },
         target_user_id=user,
         org_id=org,
@@ -315,13 +384,13 @@ async def _audit_setting(
     name: str,
     old: RuntimeValue | None,
     new: RuntimeValue | None,
-    actor: Actor,
+    change: _Change,
 ) -> None:
     """None means the declared default; a float is stored as its text."""
     await _record(
         db,
         CoreAuditEvent.SETTING_CHANGED,
-        actor,
+        change,
         {"setting": name, "old": _audit_value(old), "new": _audit_value(new)},
     )
 
@@ -333,7 +402,7 @@ def _audit_value(value: RuntimeValue | None) -> AuditValue:
 async def _record(
     db: AsyncSession,
     event: CoreAuditEvent,
-    actor: Actor,
+    change: _Change,
     details: Mapping[str, AuditValue],
     *,
     target_user_id: uuid.UUID | None = None,
@@ -342,9 +411,11 @@ async def _record(
     await record_audit(
         db,
         event.event_type,
-        actor_type=actor.actor_type,
-        actor_user_id=actor.user_id,
+        actor_type=change.actor.actor_type,
+        actor_user_id=change.actor.user_id,
         target_user_id=target_user_id,
         org_id=org_id,
         details=details,
+        ip_address=change.ip_address,
+        reason=change.reason,
     )

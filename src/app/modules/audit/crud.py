@@ -74,6 +74,7 @@ class ClientData(NamedTuple):
 
     ip_address: str | None
     user_agent: str | None
+    reason: str | None
     # None when the event names no user, or the user was forgotten.
     target_user_id: uuid.UUID | None
 
@@ -246,12 +247,13 @@ async def get_event_with_integrity(
 
 
 async def get_client_data(db: AsyncSession, event_id: uuid.UUID) -> ClientData | None:
-    """The client address and user agent of an event and its target user, or None."""
+    """The client data and reason text of an event and its target user, or None."""
     row = (
         await db.execute(
             select(
                 AuditEventPii.ip_address,
                 AuditEventPii.user_agent,
+                AuditEventPii.reason,
                 AuditSubject.user_id,
             )
             .join(AuditEvent, AuditEvent.id == AuditEventPii.event_id)
@@ -267,7 +269,7 @@ async def get_client_data(db: AsyncSession, event_id: uuid.UUID) -> ClientData |
     ).one_or_none()
     if row is None:
         return None
-    return ClientData(row.ip_address, row.user_agent, row.user_id)
+    return ClientData(row.ip_address, row.user_agent, row.reason, row.user_id)
 
 
 async def users_of_pseudonyms(

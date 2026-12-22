@@ -8,7 +8,13 @@ to the users module, which this module depends on (ADR 0032); see
 trail (`audit_events`).
 """
 
-from app.core import AdminContribution, AuditRef, Module, Subscription
+from app.core import (
+    AdminContribution,
+    AuditRef,
+    Module,
+    RuntimeSetting,
+    Subscription,
+)
 from app.modules.auth import models, service, tasks
 from app.modules.auth.router import admin_router, admin_sign_in_router, router
 
@@ -25,6 +31,51 @@ module = Module(
     audit_refs=(
         AuditRef(key="session_id", kind="users.session"),
         AuditRef(key="family_id", kind="users.session_family"),
+    ),
+    runtime_settings=(
+        RuntimeSetting(
+            name=service.ACCESS_TOKEN_EXPIRE_MINUTES,
+            description="Minutes an access token of a user session is valid. A "
+            "signed-out or blocked user keeps access until it runs out, so keep "
+            "it short; the client refreshes it. Never longer than the session.",
+            default=15,
+            minimum=5,
+            maximum=60,
+        ),
+        RuntimeSetting(
+            name=service.REFRESH_TOKEN_EXPIRE_DAYS,
+            description="Days a user stays signed in without using the app; each "
+            "refresh starts them again. Capped by the maximum session lifetime.",
+            default=30,
+            minimum=1,
+            maximum=90,
+        ),
+        RuntimeSetting(
+            name=service.SESSION_MAX_LIFETIME_DAYS,
+            description="Days after which a sign-in ends however active it is; "
+            "the user signs in again. Applies to sign-ins from then on. Below "
+            "the refresh-token lifetime it cuts that short.",
+            default=90,
+            minimum=1,
+            maximum=365,
+        ),
+        RuntimeSetting(
+            name=service.LOGIN_CHALLENGE_TTL_SECONDS,
+            description="Seconds a sign-in waits for the MFA code after the "
+            "password matched, before the user must enter the password again.",
+            default=300,
+            minimum=30,
+            maximum=900,
+        ),
+        RuntimeSetting(
+            name=service.LOGIN_CHALLENGE_MAX_ATTEMPTS,
+            description="MFA codes one sign-in may try before the user must enter "
+            "the password again. Wrong codes also count towards the account "
+            "lock (users.login_max_attempts).",
+            default=5,
+            minimum=1,
+            maximum=10,
+        ),
     ),
     topics=service.TOPICS,
     subscriptions=(

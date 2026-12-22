@@ -8,6 +8,7 @@ mails, the SQL helper, admin requests, Redis dumps and parallel runners.
 
 import asyncio
 import html
+import json
 import os
 import re
 import sys
@@ -45,9 +46,12 @@ from app.core.config import (
     Settings,
     get_settings,
 )
+from app.core.contract import RuntimeValue
 from app.core.log_levels import LOG_LEVELS_KEY, decode_override
 from app.core.outbox import relay_pending
-from app.core.runtime import RuntimeSnapshot
+from app.core.registry import CORE_RUNTIME_SETTINGS
+from app.core.runtime import RuntimeSnapshot, reload_runtime
+from app.modules import MODULES
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -94,10 +98,29 @@ PII_EMAIL = "zebra.mail91@example.com"
 # bytes), for settings outside dev and unittest.
 STRONG_TOTP_ENCRYPTION_KEY = "dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHQ="
 
-# The lockout defaults the suite runs with (Settings defaults; no test
-# environment overrides them).
-MAXIMUM_LOGIN_ATTEMPTS: int = Settings.model_fields["LOGIN_MAX_ATTEMPTS"].default
-LOGIN_LOCKOUT_SECONDS: int = Settings.model_fields["LOGIN_LOCKOUT_SECONDS"].default
+
+def declared_default(name: str) -> RuntimeValue:
+    """The code default of a runtime setting of the core or a built-in module."""
+    declared = [
+        *CORE_RUNTIME_SETTINGS,
+        *(setting for module in MODULES for setting in module.runtime_settings),
+    ]
+    for setting in declared:
+        if setting.name == name:
+            return setting.default
+    raise LookupError(name)
+
+
+def _int_default(name: str) -> int:
+    value = declared_default(name)
+    assert type(value) is int
+    return value
+
+
+# The lockout defaults the suite runs with (code defaults; no test sets a
+# `RUNTIME_*` variable for them).
+MAXIMUM_LOGIN_ATTEMPTS = _int_default("users.login_max_attempts")
+LOGIN_LOCKOUT_SECONDS = _int_default("users.login_lockout_seconds")
 
 # psycopg's async mode cannot run on Windows' default ProactorEventLoop (the app
 # refuses to start on it, see app.core.database.ensure_supported_event_loop).
@@ -235,9 +258,25 @@ def reset_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     for attribute, value in (
         ("registry", None),
         ("snapshot", RuntimeSnapshot()),
+        ("env_defaults", {}),
         ("notify", None),
     ):
         monkeypatch.setattr(f"app.core.runtime.state._runtime.{attribute}", value)
+
+
+def set_runtime_setting(client: TestClient, db: Db, name: str, value: object) -> None:
+    """Store a runtime setting for the running app, as an admin would.
+
+    The app reloads its snapshot before this returns. The next test starts
+    from the truncated table, so nothing leaks.
+    """
+    db.execute(
+        "INSERT INTO runtime_settings (name, value) VALUES (:n, CAST(:v AS jsonb)) "
+        "ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value",
+        n=name,
+        v=json.dumps(value),
+    )
+    call_in_app(client, lambda: reload_runtime(app_of(client).state.session_factory))
 
 
 def run_async[T](coro: Awaitable[T]) -> T:

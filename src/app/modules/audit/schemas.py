@@ -169,15 +169,20 @@ class AuditEventDetail(AuditEventItem):
         description="Whether the row's hash, computed again, matches `row_hash`."
     )
     has_client_data: bool = Field(
-        description="An IP address or user agent is stored (deleted after 90 days)."
+        description="An IP address, user agent or reason text is stored "
+        "(deleted after 90 days)."
     )
 
 
 class ClientDataResponse(BaseModel):
-    """The client address and user agent of an event."""
+    """The client address, user agent and reason text of an event."""
 
     ip_address: str | None
     user_agent: str | None
+    reason: str | None = Field(
+        description="The free text of the reason an admin gave for the change; "
+        "its category is `details.reason_category`."
+    )
 
 
 class HistogramBucket(BaseModel):

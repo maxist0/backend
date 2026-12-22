@@ -17,6 +17,7 @@ from app.core.runtime.service import (
 )
 from app.core.runtime.state import (
     FlagRule,
+    RuntimeEnvironmentError,
     RuntimeNotReadyError,
     RuntimeSnapshot,
     announce_change,
@@ -29,6 +30,7 @@ from app.core.runtime.state import (
     reload_runtime,
     rollout_bucket,
     runtime_setting,
+    setting_env_default,
     task_enabled,
 )
 
@@ -38,6 +40,7 @@ __all__ = [
     "FlagValue",
     "ModuleDisabledError",
     "RuntimeConfigError",
+    "RuntimeEnvironmentError",
     "RuntimeNotReadyError",
     "RuntimeSnapshot",
     "SettingValue",
@@ -59,5 +62,6 @@ __all__ = [
     "set_flag",
     "set_flag_override",
     "set_setting",
+    "setting_env_default",
     "task_enabled",
 ]

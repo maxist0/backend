@@ -236,6 +236,17 @@ The module `admin` declares two platform permissions for the admin panel itself 
 
 `GET /api/v1/admin/manifest` (mounted directly under `<API_PREFIX>/admin`, outside the OpenAPI document) needs only the admin session; the permissions filter its content, not the route. It returns the modules that are switched on, the sidebar entries (`AdminContribution.nav`) of those modules whose permission the caller holds, and the tools if the caller holds `admin:tool.read`. A user without a platform role gets 200 with the module list and empty `nav` and `tools`. The permissions are read from PostgreSQL on every request. The module has no kill switch (`can_disable=False`).
 
+## The config module
+
+The module `config` declares two platform permissions for the runtime controls: log levels, kill switches, flags and settings ([runtime-config.md → The admin API](runtime-config.md#the-admin-api)):
+
+| Permission | Implies | Sensitive | `admin` | `support` | `superadmin` | Gates |
+|---|---|---|---|---|---|---|
+| `config:runtime.read` | | no | yes | yes | yes | the pages `/admin/config/modules` and `/admin/config/flags` and every `GET` of `/admin/config` |
+| `config:runtime.manage` | `config:runtime.read` | yes (step-up) | yes | no | yes | every change; each needs a reason |
+
+The module has no kill switch (`can_disable=False`): switching it off would take away the switches themselves.
+
 ## The CLI
 
 The command `superadmin` is the only way to grant and revoke the `superadmin` role: the admin API refuses it ([The admin API](#the-admin-api)). It makes the first platform administrator and is the way back in when the last one is gone. It runs as the application role and builds the registry and `Settings` like `flag` and `setting` ([runtime-config.md → The CLI](runtime-config.md#the-cli)), so it reads `.env.local` with `--env dev`. It needs no Redis: roles are resolved from PostgreSQL on every check, so running processes see the change on their next request.

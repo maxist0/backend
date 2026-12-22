@@ -66,6 +66,23 @@ def test_set_stores_audits_and_announces(
     assert _received(control_messages) == [LOG_LEVELS_CHANGED.encode()]
 
 
+def test_set_and_clear_record_the_reason(db: Db) -> None:
+    reason = ["--reason-category", "debugging", "--reason", "ticket 12"]
+
+    assert cli.main(["log-level", "set", "audit", "DEBUG", *reason]) == 0
+    assert cli.main(["log-level", "clear", "audit", *reason]) == 0
+
+    rows = db.rows(
+        "SELECT e.details, p.reason FROM audit_events e "
+        "JOIN audit_event_pii p ON p.event_id = e.id "
+        "WHERE e.event_type = 'core.log_level_changed' ORDER BY e.id"
+    )
+    assert [(r["details"]["reason_category"], r["reason"]) for r in rows] == [
+        ("debugging", "ticket 12"),
+        ("debugging", "ticket 12"),
+    ]
+
+
 def test_the_default_ttl_is_fifteen_minutes_and_list_active_shows_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

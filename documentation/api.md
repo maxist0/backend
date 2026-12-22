@@ -98,6 +98,12 @@ Every route under `/users/me` is in the module `users`, every route under `/auth
 
 The flows behind these routes are described in [authentication.md](authentication.md).
 
+**Configuration** (module `config`)
+
+| Method | Path | Status | Auth | Purpose |
+|---|---|---|---|---|
+| GET | `/config` | 200 | none | The API version and the public flags and settings for the frontend; the same answer for every caller; 120 per minute per address ([runtime-config.md](runtime-config.md#the-public-configuration)) |
+
 **Admin API** (outside the OpenAPI document, [ADR 0021](adr/0021-admin-session-audience-and-step-up.md)). Every module's admin routes are under `/admin/<module>`; "Admin bearer" means an admin access token (audience `<JWT_AUDIENCE>-admin`), which `admin_access` checks before the route (401 otherwise, also for a public token). The admin sign-in answers with the shapes of the public one (`MfaChallengeResponse`, `LoginResponse`, `TokenResponse`).
 
 | Method | Path | Status | Auth | Purpose |
@@ -118,6 +124,7 @@ The flows behind these routes are described in [authentication.md](authenticatio
 | GET, POST | `/admin/permissions/...` | | Admin bearer | Platform roles, one assignment by id ([permissions.md](permissions.md#the-admin-api)) |
 | GET | `/admin/organizations`, `/admin/organizations/{org_id}` | 200 | Admin bearer, `organizations:organization.read` | Every organization with a name search (`q`), `sort`, `CountedPage`; one by id ([organizations.md](organizations.md#the-admin-lookup)) |
 | GET, POST | `/admin/audit/...` | | Admin bearer, `audit:event.read` | The audit search (with `sealed`), one event, its client data (`audit:pii.read`, step-up; each read is audited), the event types, the chain status and days, a verification on demand (`audit:chain.verify`) ([audit.md](audit.md#the-admin-api)) |
+| GET, PUT, POST | `/admin/config/...` | | Admin bearer, `config:runtime.read`; changes `config:runtime.manage` (step-up) | Modules with kill switches and log levels, flags with overrides, runtime settings with their source; every change takes a reason ([runtime-config.md](runtime-config.md#the-admin-api)) |
 
 A route that checks a `sensitive` permission answers 403 `step_up_required` without a second factor of the last `STEP_UP_MAX_AGE_MINUTES`; after `POST /admin/auth/step-up` the client repeats it with the new token and the same `Idempotency-Key`.
 
@@ -132,7 +139,7 @@ A route that checks a `sensitive` permission answers 403 `step_up_required` with
 | `POST /auth/login` | client address (IPv6 per /64) | 20 per minute |
 | `POST /auth/login` | IPv6 /48 network (IPv4 clients are not counted) | 100 per minute |
 | `POST /auth/login` | client address and username (any casing) | 10 per 15 minutes |
-| `POST /auth/login/mfa` | client address | 20 per minute; each challenge also takes at most `LOGIN_CHALLENGE_MAX_ATTEMPTS` codes |
+| `POST /auth/login/mfa` | client address | 20 per minute; each challenge also takes at most `auth.login_challenge_max_attempts` codes |
 | `POST /auth/register` | client address | 5 per hour |
 | `POST /auth/password/forgot` | client address (IPv6 per /64) | 5 per 15 minutes |
 | `POST /auth/password/forgot` | IPv6 /48 network (IPv4 clients are not counted) | 25 per 15 minutes |
@@ -164,7 +171,7 @@ A route that checks a `sensitive` permission answers 403 `step_up_required` with
 - The login and forgot-password limits count the submitted username or address whether or not an account has it, before any lookup, so a 429 tells nothing about accounts. The same holds for the new address of an email change.
 - A 429 on refresh leaves the refresh cookie valid; refresh again after `Retry-After`. A refresh token that was already rotated is never refused with 429: it always reaches the reuse check, which revokes its family.
 - The client address is the one uvicorn takes from the trusted proxy (`FORWARDED_ALLOW_IPS`; `*` and catch-all networks are refused outside `dev`/`unittest`). IPv6 clients are counted per /64 network, and on login and forgot-password also per /48.
-- The limits run in front of the account lock (`LOGIN_MAX_ATTEMPTS`), which is unchanged ([authentication.md](authentication.md#two-kinds-of-lock)).
+- The limits run in front of the account lock (`users.login_max_attempts`), which is unchanged ([authentication.md](authentication.md#two-kinds-of-lock)).
 - `Retry-After` and `X-Request-ID` are exposed to the allowed CORS origins (`Access-Control-Expose-Headers`).
 - A replay of a stored response (see below) counts against the route's limits like any request; it does not reach the limits a service counts itself (per email or recipient). A 429 is never stored: after `Retry-After` the same request with the same key runs normally.
 
@@ -186,7 +193,7 @@ A route marked "key" in the tables above accepts the header `Idempotency-Key` ([
 - Every marked route has a rate limit, counted before the key is written; a 429 leaves no key.
 - A request that fails before it wrote anything (a validation error, a 409 `user_exists`, a 401) leaves no key: a retry runs again. A refusal after a write is stored and replayed, for example a wrong current password, whose failure counter was written.
 - A replayed problem keeps the `request_id` of the original request in its body; the `X-Request-ID` header is the retry's own.
-- A key is kept for `IDEMPOTENCY_RETENTION_HOURS` (24) and deleted within the following hour (the OpenAPI text of the header states the configured value). After that the same key starts a new request.
+- A key is kept for `core.idempotency_retention_hours` (24) and deleted within the following hour (the OpenAPI text of the header states the configured value). After that the same key starts a new request.
 - `POST /auth/password/forgot` commits at the same point for every address, so a parallel request with the same key gets the same answer (409 `idempotency_key_in_use`) whether the address is registered or not.
 - `Idempotent-Replayed` is exposed to the allowed CORS origins.
 - A replay of `PUT /users/me/password` needs a valid access token: the change ends the old one, so the client refreshes and then retries with the same key.

@@ -73,7 +73,7 @@ ACCESS_TOKEN_TYPE: Final = "at+jwt"  # noqa: S105 - the `typ` header value, not 
 def create_access_token(
     user_id: str,
     session_id: str,
-    expires_delta: timedelta | None = None,
+    expires_delta: timedelta,
     *,
     amr: Sequence[str],
     audience: str,
@@ -86,7 +86,8 @@ def create_access_token(
         session_id: The refresh-token family id (claim `sid`). It stays
             stable across refresh rotation and identifies the caller's
             session.
-        expires_delta: Lifetime; `ACCESS_TOKEN_EXPIRE_MINUTES` by default.
+        expires_delta: Lifetime; the caller decides (the `auth` module's
+            runtime setting `auth.access_token_expire_minutes`).
         amr: The authentication methods of the session's login (claim
             `amr`, RFC 8176), at least one.
         audience: Claim `aud`: `JWT_AUDIENCE` for the public API,
@@ -98,8 +99,6 @@ def create_access_token(
         The signed token with the `typ` header `at+jwt`.
     """
     settings = get_settings()
-    if expires_delta is None:
-        expires_delta = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
     now = datetime.now(UTC)
     to_encode = {

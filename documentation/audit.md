@@ -34,6 +34,7 @@ await db.commit()
 - `details` is a flat mapping of strings, numbers, booleans and `None`: ids, counts, reasons. Never a name, an email address, an IP, free text or a secret. Everything in `details` is hashed and kept 365 days.
 - Users are stored as pseudonyms: `actor_user_id` and `target_user_id` become a random UUID from `audit_subjects`, never the user id.
 - The client IP and the user agent go into `audit_event_pii`, outside the hash, and are deleted after `AUDIT_PII_RETENTION_DAYS`.
+- A change a person makes on purpose can carry a `reason=AuditReason(category, text)`: see [Reasons](#reasons).
 - `request_id` comes from the request's log context; the database sets `occurred_at`.
 
 A request only inserts. It takes no lock, so writers never wait for each other. The one exception is the first event of a user: two of them in parallel insert the same `audit_subjects` row, and the second waits for the first transaction.
@@ -50,14 +51,25 @@ A request only inserts. It takes no lock, so writers never wait for each other. 
 
 The `auth` helper `audit(db, event, user_id, request, details, actor=...)` sets the account as the target and, for `ActorType.USER`, also as the actor.
 
+### Reasons
+
+An admin change of a log level, a kill switch, a flag or a setting carries a reason (owner decision of 2026-12-21; impersonation in roadmap M2.6 will reuse it). `AuditReason` (from `app.core`) has two parts, stored in two places:
+
+| Part | Values | Stored in | Kept |
+|---|---|---|---|
+| `category` | `ReasonCategory`: `incident`, `incident_resolved` (the incident is over, a temporary change is taken back), `debugging`, `maintenance`, `rollout`, `support` (a ticket or a customer's request), `other` | `details["reason_category"]`, inside the hash | as long as the event |
+| `text` | free text, trimmed, cut to 500 characters (`AUDIT_REASON_MAX_LENGTH`); the admin API requires 3 to 500 | `audit_event_pii.reason`, outside the hash | like the client data: `AUDIT_PII_RETENTION_DAYS`, and deleted with the account of the admin who wrote it |
+
+The text may name people ("reported by Carla Nordmann"), so it never goes into `details`. `record_audit(..., reason=...)` writes the `audit_event_pii` row when there is an address, a user agent or a text; a category without a text writes none. It refuses `details` that already hold `reason_category`. The key `reason` in `details` is something else: the `users` admin actions record `"reason": "admin"` as the cause of a session revocation. The admin reads the text with the client data (`GET /admin/audit/events/{event_id}/client-data`, [Reading client data](#reading-client-data)). The core functions of the runtime log levels, flags and settings take `reason` and `ip_address` and pass them on; the CLI has `--reason-category` and `--reason` ([runtime-config.md → The CLI](runtime-config.md#the-cli)).
+
 ## Core events
 
 The core writes some events itself. Their types are the `CoreAuditEvent` values, stored as `core.<value>`; a module cannot declare the prefix `core`.
 
 | Event | Written by | Details |
 |---|---|---|
-| `core.flag_changed`, `core.flag_override_changed`, `core.setting_changed` | the runtime functions and the `flag` and `setting` commands ([runtime-config.md](runtime-config.md#changing-values)) | name, old and new value |
-| `core.log_level_changed` | `set_log_level` ([logging.md](logging.md#runtime-log-levels)) | target, old and new level |
+| `core.flag_changed`, `core.flag_override_changed`, `core.setting_changed` | the runtime functions: the `flag` and `setting` commands and the admin API of `config` ([runtime-config.md](runtime-config.md#changing-values)) | name, old and new value; `reason_category` when a reason was given |
+| `core.log_level_changed` | `set_log_level`, `clear_log_level` ([logging.md](logging.md#runtime-log-levels)) | target, old and new level, TTL; `reason_category` when a reason was given |
 | `core.platform_role_granted` | `grant_platform_role` ([permissions.md](permissions.md#audit-events)) | `assignment_id`, `role`, `starts_at`, `ends_at` |
 | `core.platform_role_revoked` | `revoke_platform_role` | `assignment_id`, `role` |
 | `core.chain_sealed` | the sealer for each day it closes (actor `system`) | `chain`, `last_seq`, `head_hash`, `events`; see [Seal events](#seal-events) |
@@ -149,7 +161,7 @@ The event lands in the next open chain, so a closed day's head becomes part of t
 | What | How long | How |
 |---|---|---|
 | Events | `AUDIT_RETENTION_DAYS`, default and minimum 365 | daily task `maintenance.audit_retention` (04:23 UTC) calls `audit_prune(days)`; it deletes closed days only, with their client data |
-| Client IP and user agent | `AUDIT_PII_RETENTION_DAYS`, default 90 (owner decision 2026-12-10) | the same task calls `audit_purge_pii(days)` |
+| Client IP, user agent and reason text | `AUDIT_PII_RETENTION_DAYS`, default 90 (owner decision 2026-12-10) | the same task calls `audit_purge_pii(days)`; it deletes whole `audit_event_pii` rows |
 | Checkpoints | for good | one row per day |
 | Pseudonym → user | until the account is deleted | `forget_audit_subject(db, user_id)` |
 
@@ -174,7 +186,7 @@ The module `audit` serves the search and the chain status under `/api/v1/admin/a
 | GET | `/events` | `audit:event.read` | `{items, next_cursor, total, total_capped}`; filters below; `limit` 1 to 200 (default 50), `sort` `occurred_at:desc` (default) or `occurred_at:asc`, `cursor` |
 | GET | `/events/histogram` | `audit:event.read` | `{bucket, buckets: [{start, count, failures, by_module}]}` for the same filters; `occurred_from`, `occurred_to` required; `bucket` `1m`, `5m`, `15m`, `1h`, `6h`, `1d`, at most 500 buckets (422 at `bucket`); empty buckets are left out |
 | GET | `/events/{event_id}` | `audit:event.read` | the item plus `chain`, `seq`, `prev_hash`, `row_hash`, `sealed_at`, `integrity` (`unsealed`, `ok`, `mismatch`: `audit_row_hash` computed again) and `has_client_data`; 404 `audit_event_not_found` |
-| GET | `/events/{event_id}/client-data` | `audit:event.read` and `audit:pii.read` (sensitive: step-up) | `{ip_address, user_agent}`; 404 `audit_client_data_not_found` when none is stored or it aged out; each answer is recorded as `audit.client_data_read` ([Reading client data](#reading-client-data)) |
+| GET | `/events/{event_id}/client-data` | `audit:event.read` and `audit:pii.read` (sensitive: step-up) | `{ip_address, user_agent, reason}` (`reason`: the text of an [`AuditReason`](#reasons)); 404 `audit_client_data_not_found` when none is stored or it aged out; each answer is recorded as `audit.client_data_read` ([Reading client data](#reading-client-data)) |
 | GET | `/event-types` | `audit:event.read` | every registered type by module, the core first, each with `failure` |
 | GET | `/chain` | `audit:event.read` | `open` (the newest chain without a checkpoint, its `last_seq`, the unsealed count and the age of the oldest), `last_verification` (the newest `core.chain_verified`), `retention_days` |
 | GET | `/chain/days` | `audit:event.read` | `from`, `to` (default the last 365 days, at most 366): each day oldest first with `last_seq` and `closed_at` of its checkpoint and `status` `open` (today), `ok`, `broken` (with `problems`) or `unchecked` |
@@ -197,14 +209,14 @@ A user's label needs the id first, because a name reveals the person behind the 
 |---|---|---|---|
 | `audit:event.read` | `admin`, `support` | no | the search, the histogram, one event, the event types, the chain status and days |
 | `audit:subject.read` | `admin` | no | user ids and names of actors and targets; the `actor` and `target` filters |
-| `audit:pii.read` | `admin` | yes (step-up) | the client IP and user agent of an event; every read is recorded as `audit.client_data_read` |
+| `audit:pii.read` | `admin` | yes (step-up) | the client IP, user agent and reason text of an event; every read is recorded as `audit.client_data_read` |
 | `audit:chain.verify` | `admin` | no | `POST /verifications`; implies `audit:event.read` |
 
 **Limits.** Reads: 600 a minute per admin (`audit.read.user`); verifications: 6 a minute per admin (`audit.verify.user`). An admin's verification is logged as `audit.chain_verified`.
 
 ### Reading client data
 
-The client IP and user agent are personal data, so reading them is itself audited. Every answer of `GET /events/{event_id}/client-data` with data records the event `audit.client_data_read` of the module `audit`, in the request's transaction, and commits before it answers: the data leaves only with its record.
+The client IP, the user agent and the reason text are personal data, so reading them is itself audited. Every answer of `GET /events/{event_id}/client-data` with data records the event `audit.client_data_read` of the module `audit`, in the request's transaction, and commits before it answers: the data leaves only with its record.
 
 | Column | Value |
 |---|---|

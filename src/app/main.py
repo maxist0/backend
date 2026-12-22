@@ -229,7 +229,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         create_admin(app, settings, session_factory, list(registry.admin_views))
 
     register_error_handlers(app)
-    register_idempotency(app, settings)
+    register_idempotency(app)
 
     # The last middleware added runs first. CORS is outside the request
     # middleware so the 500 that the request middleware renders still gets

@@ -66,7 +66,7 @@ Background work is a taskiq task ([ADR 0009](adr/0009-taskiq-redis-stream-broker
 | Task name | Schedule (UTC) | Purpose |
 |---|---|---|
 | `maintenance.taskiq_heartbeat` | every 5 minutes | logs `taskiq.heartbeat`, so worker and scheduler liveness is visible |
-| `users.cleanup` | daily 03:00 | deletes ended sessions and closed email tokens after `AUTH_CLEANUP_RETENTION_DAYS`, and MFA setups not confirmed within a day |
+| `users.cleanup` | daily 03:00 | deletes ended sessions and closed email tokens after `users.cleanup_retention_days`, and MFA setups not confirmed within a day |
 | `auth.cleanup` | daily 03:00 | deletes login challenges that expired or were used |
 | `organizations.cleanup_invitations` | daily 03:30 | deletes invitations that ended or expired more than 30 days ago ([organizations.md](organizations.md#cleanup)) |
 

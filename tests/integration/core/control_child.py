@@ -2,7 +2,7 @@
 
 It starts like the API, worker and relay do (`start_control`) with the test
 containers' environment, and prints one JSON line at startup and on every
-change of the level of `app.modules.audit` or the `audit` kill switch. The
+change of the level of `app.modules.audit` or the `organizations` kill switch. The
 test ends it.
 """
 
@@ -38,7 +38,7 @@ async def main() -> None:
         while True:
             state: dict[str, object] = {
                 "level": logging.getLevelName(audit.level),
-                "audit_enabled": module_enabled("audit"),
+                "organizations_enabled": module_enabled("organizations"),
             }
             if state != last:
                 sys.stdout.write(json.dumps(state) + "\n")

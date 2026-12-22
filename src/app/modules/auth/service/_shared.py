@@ -17,6 +17,15 @@ from app.modules.users.service import record_account_event
 logger = get_logger(__name__)
 
 
+# Runtime settings of the module (`Module.runtime_settings`), read at the
+# point of decision with `runtime_setting`.
+LOGIN_CHALLENGE_MAX_ATTEMPTS = "auth.login_challenge_max_attempts"
+LOGIN_CHALLENGE_TTL_SECONDS = "auth.login_challenge_ttl_seconds"
+ACCESS_TOKEN_EXPIRE_MINUTES = "auth.access_token_expire_minutes"  # noqa: S105 - a setting name, not a secret
+REFRESH_TOKEN_EXPIRE_DAYS = "auth.refresh_token_expire_days"  # noqa: S105 - a setting name, not a secret
+SESSION_MAX_LIFETIME_DAYS = "auth.session_max_lifetime_days"
+
+
 class AuditEventType(StrEnum):
     """The audit event types of the module, stored as `auth.<value>`."""
 

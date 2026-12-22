@@ -75,9 +75,8 @@ async def logout_all(
 ) -> None:
     """Revoke every session of the signed-in user and clear the refresh cookie.
 
-    Access tokens already issued stay valid until they expire
-    (`ACCESS_TOKEN_EXPIRE_MINUTES`). Allowed while a password change is
-    pending.
+    Access tokens already issued stay valid until they expire (15 minutes
+    by default). Allowed while a password change is pending.
     """
     await service.logout_all_sessions(db, current_user.id, request)
     delete_refresh_cookie(response, settings)

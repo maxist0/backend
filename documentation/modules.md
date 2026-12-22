@@ -676,7 +676,7 @@ From now on `create_app()` mounts the router under `API_PREFIX`, the worker impo
 | `notifications` | `<module>.<type>` | notification opt-outs (M2.4) |
 | `user_data` | `UserDataHooks(export, erase)` | data export and account deletion (M1.4) |
 | `admin` | `AdminContribution(router, sign_in_router, nav, views, jobs, cache_prefixes)`; `nav` and `jobs` name declared permissions; `router` is the module's `admin_router`, see below; `sign_in_router` is only for `auth` | the admin control plane (M2.6) |
-| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) or whose state must stay visible (`permissions`), or without which the admin panel cannot be used (`admin`) | the kill switch ([runtime-config.md](runtime-config.md#kill-switches)) |
+| `can_disable` | `False` only for modules everything else needs (`users`, `auth`) or whose state must stay visible (`permissions`), or without which the admin panel cannot be used (`admin`, `config`), or whose routes are all admin routes over core state (`audit`) | the kill switch ([runtime-config.md](runtime-config.md#kill-switches)) |
 
 Flags and runtime settings are read where the decision is made, with no `await`:
 

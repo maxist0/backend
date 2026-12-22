@@ -659,7 +659,32 @@ class TestClientData:
 
         assert detail["has_client_data"] is True
         assert r.status_code == 200, r.text
-        assert r.json() == {"ip_address": "203.0.113.7", "user_agent": "probe-agent"}
+        assert r.json() == {
+            "ip_address": "203.0.113.7",
+            "user_agent": "probe-agent",
+            "reason": None,
+        }
+
+    def test_it_holds_the_reason_text_of_a_change(
+        self, client: TestClient, db: Db, admin: Staff
+    ) -> None:
+        """The text of an `AuditReason` is client data; its category is in `details`."""
+        event_id = insert_event(db, "probe.happened", occurred_at=T0)
+        db.execute(
+            "INSERT INTO audit_event_pii (event_id, reason) "
+            "VALUES (CAST(:i AS uuid), 'ticket from Carla Nordmann')",
+            i=event_id,
+        )
+
+        detail = _get(client, admin, f"{EVENTS}/{event_id}").json()
+        r = _get(client, admin, f"{EVENTS}/{event_id}/client-data")
+
+        assert detail["has_client_data"] is True
+        assert r.json() == {
+            "ip_address": None,
+            "user_agent": None,
+            "reason": "ticket from Carla Nordmann",
+        }
 
     def test_a_stale_step_up_is_a_403(
         self, client: TestClient, admin: Staff, event_id: str

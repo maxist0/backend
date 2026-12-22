@@ -168,7 +168,7 @@ A module that owns organization data does this:
 
 For a permission with `own=True`, `require_org_permission("photos:photo.delete")` passes only a member who holds the full permission. A member who holds only the `.own` variant is checked in the service: `"photos:photo.delete.own" in member.access.permissions` and the object's owner is the caller. The module defines ownership ([permissions.md](permissions.md#declaring-permissions)).
 
-An app module imports `OrgMember` and `require_org_permission` from `app.modules.organizations`. Import order: `core ← users ← auth ← permissions ← organizations ← audit ← admin ← app modules`.
+An app module imports `OrgMember` and `require_org_permission` from `app.modules.organizations`. Import order: `core ← users ← auth ← permissions ← organizations ← audit ← config ← admin ← app modules`.
 
 ## Rules
 

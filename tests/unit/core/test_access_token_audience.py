@@ -5,6 +5,7 @@ way round; `auth_time` is required, a positive whole number of seconds.
 """
 
 import uuid
+from datetime import timedelta
 
 import pytest
 
@@ -16,6 +17,7 @@ def _issue(audience: str, auth_time: int = 1_700_000_000) -> str:
     return create_access_token(
         str(uuid.uuid7()),
         str(uuid.uuid7()),
+        timedelta(minutes=15),
         amr=("pwd", "otp", "mfa"),
         audience=audience,
         auth_time=auth_time,

@@ -1,5 +1,6 @@
 """CLI sessions as the application role, with the registry of `MODULES` installed."""
 
+import argparse
 import asyncio
 import functools
 import sys
@@ -10,8 +11,9 @@ from typing import Any
 import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import AuditReason, ReasonCategory
 from app.core.cache import close_redis, open_redis
-from app.core.config import get_settings
+from app.core.config import get_settings, runtime_environment
 from app.core.control import LOG_LEVELS_CHANGED, RUNTIME_CHANGED, announce
 from app.core.database import build_engine, close_db, create_session_factory
 from app.core.log_levels import LogLevelError, install_log_levels
@@ -19,6 +21,36 @@ from app.core.logging import setup_logging
 from app.core.registry import Registry, build_registry
 from app.core.runtime import RuntimeConfigError, install_runtime
 from app.modules import MODULES
+
+
+def add_reason_arguments(command: argparse.ArgumentParser) -> None:
+    """Add `--reason-category` and `--reason` to a command that changes state.
+
+    Both go into the change's audit event (documentation/audit.md#reasons).
+    `main` refuses `--reason` without `--reason-category`.
+    """
+    command.add_argument(
+        "--reason-category",
+        type=ReasonCategory,
+        choices=list(ReasonCategory),
+        metavar="CATEGORY",
+        help="why, kept in the audit event: "
+        + ", ".join(category.value for category in ReasonCategory),
+    )
+    command.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="why, as free text (needs --reason-category); deleted with the "
+        "audit client data after AUDIT_PII_RETENTION_DAYS",
+    )
+
+
+def reason_of(args: argparse.Namespace) -> AuditReason | None:
+    """The `AuditReason` of a command's `--reason-category` and `--reason`."""
+    category: ReasonCategory | None = getattr(args, "reason_category", None)
+    if category is None:
+        return None
+    return AuditReason(category, getattr(args, "reason", None))
 
 
 def run(command: Coroutine[Any, Any, int]) -> int:
@@ -98,7 +130,11 @@ async def _session(
         except redis.RedisError:
             if require_redis:
                 raise
-        install_runtime(registry, notify=_announcer(client, RUNTIME_CHANGED))
+        install_runtime(
+            registry,
+            notify=_announcer(client, RUNTIME_CHANGED),
+            environment=runtime_environment(settings),
+        )
         install_log_levels(notify=_announcer(client, LOG_LEVELS_CHANGED))
         async with create_session_factory(engine)() as db:
             yield db, registry, client

@@ -7,9 +7,10 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from taskiq import TaskiqDepends
 
-from app.core.config import get_settings
 from app.core.idempotency.models import IdempotencyKey
 from app.core.logging import get_logger
+from app.core.registry import IDEMPOTENCY_RETENTION_HOURS
+from app.core.runtime.state import runtime_setting
 from app.core.tasks import TaskDbSession, task
 
 logger = get_logger(__name__)
@@ -65,7 +66,7 @@ async def delete_expired_keys(
     schedule=[{"cron": "23 * * * *"}],
 )
 async def idempotency_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
-    """Delete idempotency keys past `IDEMPOTENCY_RETENTION_HOURS`, hourly.
+    """Delete idempotency keys past `core.idempotency_retention_hours`, hourly.
 
     At most `CLEANUP_MAX_BATCHES` batches of `CLEANUP_BATCH_SIZE` rows per
     run; a capped run logs at warning level and counts
@@ -77,7 +78,7 @@ async def idempotency_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
     """
     deleted, capped = await delete_expired_keys(
         db,
-        timedelta(hours=get_settings().IDEMPOTENCY_RETENTION_HOURS),
+        timedelta(hours=runtime_setting(IDEMPOTENCY_RETENTION_HOURS, int)),
         batch_size=CLEANUP_BATCH_SIZE,
         max_batches=CLEANUP_MAX_BATCHES,
     )

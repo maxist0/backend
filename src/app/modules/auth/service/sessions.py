@@ -24,10 +24,18 @@ from app.core import (
     hash_token,
     hit,
     platform_roles,
+    runtime_setting,
     utcnow,
 )
 from app.modules.auth.errors import InvalidRefreshTokenError, SessionNotFoundError
-from app.modules.auth.service._shared import AMR_PASSWORD, AuditEventType, audit
+from app.modules.auth.service._shared import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    AMR_PASSWORD,
+    REFRESH_TOKEN_EXPIRE_DAYS,
+    SESSION_MAX_LIFETIME_DAYS,
+    AuditEventType,
+    audit,
+)
 from app.modules.users import User
 from app.modules.users import crud as users_crud
 from app.modules.users.errors import InvalidCredentialsError
@@ -84,14 +92,15 @@ def issue_access_token(
 
     The audience is the family's: `JWT_AUDIENCE` for a public session,
     `Settings.admin_audience` for an admin session, whose tokens live
-    `ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES` instead of `ACCESS_TOKEN_EXPIRE_MINUTES`.
+    `ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES` instead of the runtime setting
+    `auth.access_token_expire_minutes`.
     """
     settings = get_settings()
     admin = family.audience is SessionAudience.ADMIN
     minutes = (
         settings.ADMIN_ACCESS_TOKEN_EXPIRE_MINUTES
         if admin
-        else settings.ACCESS_TOKEN_EXPIRE_MINUTES
+        else runtime_setting(ACCESS_TOKEN_EXPIRE_MINUTES, int)
     )
     lifetime = max(
         timedelta(0), min(timedelta(minutes=minutes), family.expires_at - now)
@@ -152,7 +161,7 @@ async def create_session_tokens(
             family's.
         audience: The sign-in of a new login: an admin family ends
             `ADMIN_SESSION_MAX_HOURS` after it, a public one
-            `SESSION_MAX_LIFETIME_DAYS`. A rotation keeps the family's.
+            `auth.session_max_lifetime_days`. A rotation keeps the family's.
 
     Returns:
         The access token, the raw refresh token and the lifetimes of both.
@@ -170,7 +179,7 @@ async def create_session_tokens(
         lifetime = (
             timedelta(hours=settings.ADMIN_SESSION_MAX_HOURS)
             if audience is SessionAudience.ADMIN
-            else timedelta(days=settings.SESSION_MAX_LIFETIME_DAYS)
+            else timedelta(days=runtime_setting(SESSION_MAX_LIFETIME_DAYS, int))
         )
         family = SessionFamily(
             id=uuid.uuid7(),
@@ -183,9 +192,9 @@ async def create_session_tokens(
 
     # The raw token goes to the client only; the session stores its hash.
     raw_refresh = secrets.token_urlsafe(32)
-    refresh_expires_at = min(
-        now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), family.expires_at
-    )
+    # Never past the family's end: the session lifetime may be set shorter.
+    refresh_days = runtime_setting(REFRESH_TOKEN_EXPIRE_DAYS, int)
+    refresh_expires_at = min(now + timedelta(days=refresh_days), family.expires_at)
     session = Session(
         id=session_id or uuid.uuid7(),
         user_id=user.id,

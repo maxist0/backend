@@ -1,6 +1,7 @@
 """The `amr` claim of access tokens (RFC 8176): required, a short list of names."""
 
 import uuid
+from datetime import timedelta
 
 import pytest
 
@@ -16,6 +17,7 @@ def test_the_claim_round_trips() -> None:
     token = create_access_token(
         str(uuid.uuid7()),
         str(uuid.uuid7()),
+        timedelta(minutes=15),
         amr=("pwd", "otp", "mfa"),
         audience=get_settings().JWT_AUDIENCE,
         auth_time=1_700_000_000,

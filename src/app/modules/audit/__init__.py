@@ -19,9 +19,13 @@ from app.modules.audit import service
 from app.modules.audit.admin import VIEWS
 from app.modules.audit.router import admin_router, router
 
+# No kill switch: its routes are admin routes, which stay reachable while a
+# module is switched off, and the trail itself is core (`record_audit`), so
+# switching the module off would change nothing.
 module = Module(
     name="audit",
     router=router,
+    can_disable=False,
     permissions=(
         Permission(
             name=service.EVENT_READ,

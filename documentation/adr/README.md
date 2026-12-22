@@ -32,8 +32,8 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0022](0022-permissions-platform-roles-and-declared-permissions.md) | Permissions in PostgreSQL: fixed role sets, permissions declared by modules, platform roles | accepted, amended 2026-12-12 | 2026-12-12 | D3 |
 | [0023](0023-organizations-roles-groups-and-resource-access.md) | Organizations: memberships, several roles per member, groups, custom roles with limits, resource access | accepted 2026-12-19, amended 2026-12-12, 2026-12-13 and 2026-12-19 | 2026-12-11 | |
 | [0024](0024-transactional-outbox-and-inbox.md) | Transactional outbox with topics, a relay process and an inbox | accepted | 2026-12-10 | |
-| [0025](0025-tamper-evident-audit-trail.md) | Tamper-evident audit trail: pseudonymised hash chain, sealer, checkpoints, 365-day retention | accepted, amended by 0034 | 2026-12-10 | |
-| [0029](0029-runtime-flags-settings-and-kill-switches.md) | Runtime flags, settings and kill switches: PostgreSQL snapshot per process, announced over Redis pub/sub | accepted | 2026-12-11 | |
+| [0025](0025-tamper-evident-audit-trail.md) | Tamper-evident audit trail: pseudonymised hash chain, sealer, checkpoints, 365-day retention | accepted, amended by 0034; note 2026-12-21 (reason text) | 2026-12-10 | |
+| [0029](0029-runtime-flags-settings-and-kill-switches.md) | Runtime flags, settings and kill switches: PostgreSQL snapshot per process, announced over Redis pub/sub | accepted, amended 2026-12-21 (admin API in `config`, reasons) and 2026-12-22 (`RUNTIME_*` environment defaults, settings moved from the environment, `GET /config`) | 2026-12-11 | |
 | [0030](0030-type-checking-with-ty.md) | Type checking with ty as the only gate | accepted | 2026-12-11 | D6 |
 | [0031](0031-second-factor-totp-and-login-challenge.md) | MFA: TOTP with recovery codes, a login challenge, and a schema open for more methods | accepted | 2026-12-11 | |
 | [0032](0032-code-follows-the-url-split.md) | The code follows the URL split: `users` for `/users/me`, `auth` for `/auth`; router packages | accepted | 2026-12-12 | |

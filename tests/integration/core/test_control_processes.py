@@ -156,13 +156,17 @@ def test_a_log_level_reaches_the_other_process_and_reverts_on_time(
 def test_a_kill_switch_reaches_the_other_process_both_ways(
     child: Child, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    flag = kill_switch_name("audit")
+    flag = kill_switch_name("organizations")
 
     _change(
         monkeypatch,
         lambda db, _client: set_flag(db, flag, enabled=False, actor=SYSTEM_ACTOR),
     )
-    child.wait_for(lambda state: state["audit_enabled"] is False, PROPAGATION_SECONDS)
+    child.wait_for(
+        lambda state: state["organizations_enabled"] is False, PROPAGATION_SECONDS
+    )
 
     _change(monkeypatch, lambda db, _client: clear_flag(db, flag, actor=SYSTEM_ACTOR))
-    child.wait_for(lambda state: state["audit_enabled"] is True, PROPAGATION_SECONDS)
+    child.wait_for(
+        lambda state: state["organizations_enabled"] is True, PROPAGATION_SECONDS
+    )

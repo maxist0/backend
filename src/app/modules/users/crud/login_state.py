@@ -24,6 +24,8 @@ class FailedLogin(NamedTuple):
     attempts: int
     is_locked: bool
     locked_until: datetime | None
+    # This failure set the timed lock; exactly one failure per lock does.
+    lock_set: bool = False
 
 
 async def lock_user(db: AsyncSession, user_id: uuid.UUID) -> None:
@@ -184,6 +186,7 @@ async def register_failed_login(
     )
     attempts = case((lock_expired, 1), else_=User.failed_login_attempts + 1)
     reaches_threshold = attempts >= max_attempts
+    new_lock_until = func.now() + timedelta(seconds=lock_seconds)
     result = await db.execute(
         update(User)
         .where(User.id == user_id)
@@ -200,16 +203,24 @@ async def register_failed_login(
                         reaches_threshold,
                         or_(User.is_locked.is_(False), lock_expired),
                     ),
-                    func.now() + timedelta(seconds=lock_seconds),
+                    new_lock_until,
                 ),
                 (lock_expired, null()),
                 else_=User.locked_until,
             ),
             updated_at=func.now(),
         )
-        .returning(User.failed_login_attempts, User.is_locked, User.locked_until)
+        .returning(
+            User.failed_login_attempts,
+            User.is_locked,
+            User.locked_until,
+            # RETURNING reads the new row; `now()` is fixed per transaction,
+            # so only the lock this UPDATE set equals it. Compared to the
+            # count instead, a threshold lowered at runtime would hide the lock.
+            func.coalesce(User.locked_until == new_lock_until, False),
+        )
     )
     row = result.first()
     if row is None:
         return None
-    return FailedLogin(row[0], row[1], row[2])
+    return FailedLogin(row[0], row[1], row[2], bool(row[3]))

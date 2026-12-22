@@ -13,8 +13,8 @@ from app.core import (
     TaskDbSession,
     already_processed,
     get_logger,
-    get_settings,
     record_delivery,
+    runtime_setting,
     task,
 )
 
@@ -176,7 +176,7 @@ async def cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
     """
     from app.modules.users import service  # noqa: PLC0415 - the package imports tasks
 
-    retention_days = get_settings().AUTH_CLEANUP_RETENTION_DAYS
+    retention_days = runtime_setting(service.CLEANUP_RETENTION_DAYS, int)
     result = await service.cleanup_ended_account_records(
         db, timedelta(days=retention_days)
     )

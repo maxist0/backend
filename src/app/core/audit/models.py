@@ -43,6 +43,23 @@ class ActorType(StrEnum):
     API_KEY = "api_key"
 
 
+class ReasonCategory(StrEnum):
+    """Why a person made an audited change; stored in `details`, inside the hash."""
+
+    INCIDENT = "incident"
+    # The incident is over; a temporary change is taken back by hand.
+    INCIDENT_RESOLVED = "incident_resolved"
+    DEBUGGING = "debugging"
+    MAINTENANCE = "maintenance"
+    ROLLOUT = "rollout"
+    # A support ticket or a customer's request.
+    SUPPORT = "support"
+    OTHER = "other"
+
+
+# Column size of `audit_event_pii.reason`, the free text of an `AuditReason`.
+AUDIT_REASON_MAX_LENGTH = 500
+
 # The prefix of the core's own event types; no module may take this name.
 CORE_EVENT_PREFIX = "core"
 
@@ -149,7 +166,7 @@ class AuditSubject(CreatedAt, Base):
 
 
 class AuditEventPii(Base):
-    """Client address and user agent of an event; outside the hash, deleted early."""
+    """Client data and reason text of an event; outside the hash, deleted early."""
 
     __tablename__ = "audit_event_pii"
 
@@ -158,6 +175,8 @@ class AuditEventPii(Base):
     )
     ip_address: Mapped[str | None] = mapped_column(String(45))
     user_agent: Mapped[str | None] = mapped_column(String(512))
+    # The free text of an `AuditReason`; it may name people, so it is here.
+    reason: Mapped[str | None] = mapped_column(String(AUDIT_REASON_MAX_LENGTH))
 
 
 class AuditCheckpoint(Base):

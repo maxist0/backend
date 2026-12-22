@@ -3,6 +3,7 @@
 import re
 import time
 import uuid
+from datetime import timedelta
 from enum import StrEnum
 from types import ModuleType
 
@@ -63,6 +64,7 @@ class TestBuiltInModules:
             "permissions",
             "organizations",
             "audit",
+            "config",
             "admin",
         ]
         assert registry.task_modules["auth.cleanup"] == "auth"
@@ -70,12 +72,74 @@ class TestBuiltInModules:
         assert registry.task_modules["users.send_token_email"] == "users"
         assert registry.admin_views
 
+    def test_only_organizations_can_be_switched_off(self) -> None:
+        """`audit`: its routes are admin routes and the trail is core."""
+        registry = build_registry(MODULES)
+
+        assert dict(registry.kill_switches) == {
+            kill_switch_name("organizations"): "organizations"
+        }
+
     def test_users_and_auth_have_no_kill_switch(self) -> None:
         """Without them nobody can sign in, the admin included."""
         flags = build_registry(MODULES).flags
 
         assert kill_switch_name("users") not in flags
         assert kill_switch_name("auth") not in flags
+
+
+class TestCoreSettings:
+    def test_the_core_declares_its_retention_windows(self) -> None:
+        settings = build_registry([]).runtime_settings
+
+        assert {
+            name: (s.default, s.minimum, s.maximum) for name, s in settings.items()
+        } == {
+            "core.idempotency_retention_hours": (24, 1, 168),
+            "core.outbox_retention_hours": (168, 24, 8_760),
+        }
+
+    def test_the_moved_environment_values_keep_the_owners_bounds(self) -> None:
+        """Owner decision 2026-12-22: code default < `RUNTIME_*` < admin."""
+        settings = build_registry(MODULES).runtime_settings
+
+        assert {
+            name: (
+                settings[name].default,
+                settings[name].minimum,
+                settings[name].maximum,
+            )
+            for name in (
+                "users.login_max_attempts",
+                "users.login_lockout_seconds",
+                "users.cleanup_retention_days",
+                "auth.login_challenge_max_attempts",
+                "auth.login_challenge_ttl_seconds",
+                "auth.access_token_expire_minutes",
+                "auth.refresh_token_expire_days",
+                "auth.session_max_lifetime_days",
+            )
+        } == {
+            "users.login_max_attempts": (5, 1, 25),
+            "users.login_lockout_seconds": (900, 60, 86_400),
+            "users.cleanup_retention_days": (30, 1, 365),
+            "auth.login_challenge_max_attempts": (5, 1, 10),
+            "auth.login_challenge_ttl_seconds": (300, 30, 900),
+            "auth.access_token_expire_minutes": (15, 5, 60),
+            "auth.refresh_token_expire_days": (30, 1, 90),
+            "auth.session_max_lifetime_days": (90, 1, 365),
+        }
+
+    def test_every_built_in_setting_has_a_description_and_none_is_public_by_accident(
+        self,
+    ) -> None:
+        settings = build_registry(MODULES).runtime_settings
+
+        assert all(len(s.description) >= 30 for s in settings.values())
+        assert sorted(name for name, s in settings.items() if s.public) == [
+            "config.frontend_analytics_enabled",
+            "config.frontend_log_level",
+        ]
 
 
 class TestCollection:
@@ -108,7 +172,11 @@ class TestCollection:
 
         assert set(registry.permissions) == {"notes:note.read"}
         assert set(registry.flags) == {"notes.pinning", kill_switch_name("notes")}
-        assert set(registry.runtime_settings) == {"notes.max_length"}
+        assert set(registry.runtime_settings) == {
+            "notes.max_length",
+            "core.idempotency_retention_hours",
+            "core.outbox_retention_hours",
+        }
         assert set(registry.notifications) == {"notes.shared"}
         assert registry.topics == {"notes.created": "notes"}
         assert registry.subscriptions["notes.created"][0].task is ping_task
@@ -247,6 +315,37 @@ class TestRefusals:
         with pytest.raises(RegistryError, match=message):
             build_registry([_module("notes", runtime_settings=(setting,))])
 
+    def test_two_settings_sharing_a_variable(self) -> None:
+        """`notes_x.y` and `notes.x_y` would both read `RUNTIME_NOTES_X_Y`."""
+        with pytest.raises(RegistryError, match="RUNTIME_NOTES_X_Y"):
+            build_registry(
+                [
+                    _module(
+                        "notes",
+                        runtime_settings=(
+                            RuntimeSetting(
+                                name="notes.x_y", description="p", default=1
+                            ),
+                        ),
+                    ),
+                    _module(
+                        "notes_x",
+                        runtime_settings=(
+                            RuntimeSetting(
+                                name="notes_x.y", description="p", default=1
+                            ),
+                        ),
+                    ),
+                ]
+            )
+
+    def test_a_setting_whose_variable_is_a_settings_field(self) -> None:
+        """`Settings` reads `RUNTIME_RELOAD_SECONDS` itself."""
+        setting = RuntimeSetting(name="reload.seconds", description="p", default=30)
+
+        with pytest.raises(RegistryError, match="field of Settings"):
+            build_registry([_module("reload", runtime_settings=(setting,))])
+
     def test_a_subscription_to_an_undeclared_topic(self) -> None:
         listener = _module(
             "mail", subscriptions=(Subscription(topic="notes.created", task=ping_task),)
@@ -331,6 +430,7 @@ class TestAdminRoutes:
             issued = create_access_token(
                 str(uuid.uuid7()),
                 str(uuid.uuid7()),
+                timedelta(minutes=15),
                 amr=("pwd", "otp", "mfa"),
                 audience=audience,
                 auth_time=int(time.time()),

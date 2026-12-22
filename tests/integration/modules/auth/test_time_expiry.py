@@ -25,7 +25,6 @@ from sqlalchemy import RowMapping
 from sqlalchemy.exc import IntegrityError
 
 from app.core import constraint_name
-from app.core.config import get_settings
 from tests.helpers import (
     LOGIN_LOCKOUT_SECONDS,
     MAXIMUM_LOGIN_ATTEMPTS,
@@ -36,6 +35,7 @@ from tests.helpers import (
     audit_events,
     bearer,
     change_email,
+    declared_default,
     login,
     login_tokens,
     refresh_with,
@@ -59,16 +59,22 @@ def _travel(destination: datetime) -> time_machine.travel:
     return time_machine.travel(destination, tick=False)
 
 
+def _int_default(name: str) -> int:
+    value = declared_default(name)
+    assert type(value) is int
+    return value
+
+
 def _access_lifetime() -> timedelta:
-    return timedelta(minutes=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES)
+    return timedelta(minutes=_int_default("auth.access_token_expire_minutes"))
 
 
 def _refresh_lifetime() -> timedelta:
-    return timedelta(days=get_settings().REFRESH_TOKEN_EXPIRE_DAYS)
+    return timedelta(days=_int_default("auth.refresh_token_expire_days"))
 
 
 def _family_lifetime() -> timedelta:
-    return timedelta(days=get_settings().SESSION_MAX_LIFETIME_DAYS)
+    return timedelta(days=_int_default("auth.session_max_lifetime_days"))
 
 
 class TestAccessTokenExpiry:

@@ -33,6 +33,7 @@ from tests.helpers import (
     refresh_with,
     register_ok,
     run_task,
+    set_runtime_setting,
     user_id_of,
 )
 
@@ -189,20 +190,15 @@ class TestCleanupTask:
         assert (event["sessions_deleted"], event["email_tokens_deleted"]) == (0, 0)
 
     def test_retention_setting_moves_the_cutoff(
-        self, client: TestClient, db: Db, monkeypatch: pytest.MonkeyPatch
+        self, client: TestClient, db: Db
     ) -> None:
         register_ok(client, username="alice")
         user_id = user_id_of(db, "alice")
         db.execute("DELETE FROM email_tokens")
         week_old = _token(db, user_id, expires="now() - interval '8 days'")
-        monkeypatch.setenv("AUTH_CLEANUP_RETENTION_DAYS", "7")
-        from app.core.config import get_settings
+        set_runtime_setting(client, db, "users.cleanup_retention_days", 7)
 
-        get_settings.cache_clear()
-        try:
-            run_task(client, cleanup_task)
-        finally:
-            get_settings.cache_clear()
+        run_task(client, cleanup_task)
 
         assert week_old not in _ids(db, "email_tokens")
 

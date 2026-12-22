@@ -21,6 +21,7 @@ from app.core.audit.chain import (
 )
 from app.core.audit.cleanup import audit_retention_task
 from app.core.audit.models import (
+    AUDIT_REASON_MAX_LENGTH,
     CORE_EVENT_PREFIX,
     ActorType,
     AuditCheckpoint,
@@ -29,19 +30,24 @@ from app.core.audit.models import (
     AuditSubject,
     AuditValue,
     CoreAuditEvent,
+    ReasonCategory,
 )
 from app.core.audit.write import (
+    REASON_CATEGORY_KEY,
     SYSTEM_ACTOR,
     USER_TARGET,
     Actor,
+    AuditReason,
     audit_pseudonym,
     find_audit_pseudonym,
     record_audit,
 )
 
 __all__ = [
+    "AUDIT_REASON_MAX_LENGTH",
     "CORE_EVENT_PREFIX",
     "GENESIS_HASH",
+    "REASON_CATEGORY_KEY",
     "SYSTEM_ACTOR",
     "USER_TARGET",
     "Actor",
@@ -49,10 +55,12 @@ __all__ = [
     "AuditCheckpoint",
     "AuditEvent",
     "AuditEventPii",
+    "AuditReason",
     "AuditSubject",
     "AuditValue",
     "ChainProblem",
     "CoreAuditEvent",
+    "ReasonCategory",
     "SealReport",
     "SealRound",
     "audit_pseudonym",

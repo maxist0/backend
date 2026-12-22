@@ -16,16 +16,17 @@ from app.core import (
     ActorType,
     AuditValue,
     get_logger,
-    get_settings,
     hash_token,
     platform_roles,
     publish,
+    runtime_setting,
 )
 from app.modules.auth import crud
 from app.modules.auth.errors import InvalidMfaCodeError, LoginChallengeInvalidError
 from app.modules.auth.service._shared import (
     AMR_RECOVERY_CODE,
     AMR_TOTP,
+    LOGIN_CHALLENGE_MAX_ATTEMPTS,
     RECOVERY_CODE_USED,
     AuditEventType,
     audit,
@@ -93,7 +94,7 @@ async def complete_mfa_login(
     attempt = await crud.take_challenge_attempt(
         db,
         hash_token(challenge_token),
-        get_settings().LOGIN_CHALLENGE_MAX_ATTEMPTS,
+        runtime_setting(LOGIN_CHALLENGE_MAX_ATTEMPTS, int),
         audience,
     )
     if attempt is None:

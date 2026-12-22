@@ -1,5 +1,5 @@
 ---
-status: accepted (amended by ADR 0034)
+status: accepted (amended by ADR 0034; note 2026-12-21)
 date: 2026-12-10
 decision-makers: project owner
 ---
@@ -76,3 +76,7 @@ Chosen option: "a hash chain formed by a sealer", because it gives tamper eviden
 ## More Information
 
 Design and operation: [audit.md](../audit.md). Schema: [database.md](../database.md#schema-audit-trail-core). Roadmap item M0.4.
+
+## Note 2026-12-21: reason text in `audit_event_pii`
+
+`audit_event_pii` gains the nullable column `reason` (revision `993d23dba3cf`): the free text of an `AuditReason` an admin gives for a change ([ADR 0029 → Amendment 2026-12-21](0029-runtime-flags-settings-and-kill-switches.md#amendment-2026-12-21-the-admin-api-in-module-config-reasons), [audit.md → Reasons](../audit.md#reasons)). It is outside the hash like the address and the user agent, and `audit_purge_pii` and `audit_forget_subject` delete it with them, because both delete whole rows. The reason's category goes into the hashed `details` as `reason_category`. The rights are unchanged: `app_rw` inserts and selects, and cannot update or delete a row.

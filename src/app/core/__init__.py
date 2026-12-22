@@ -6,6 +6,7 @@ settings and opens no connection.
 
 from app.core.admin import back_to_list, selected_ids, session_factory
 from app.core.audit import (
+    AUDIT_REASON_MAX_LENGTH,
     SYSTEM_ACTOR,
     USER_TARGET,
     Actor,
@@ -13,10 +14,12 @@ from app.core.audit import (
     AuditCheckpoint,
     AuditEvent,
     AuditEventPii,
+    AuditReason,
     AuditSubject,
     AuditValue,
     ChainProblem,
     CoreAuditEvent,
+    ReasonCategory,
     find_audit_pseudonym,
     forget_audit_subject,
     record_audit,
@@ -74,6 +77,15 @@ from app.core.errors import (
     problem_responses,
 )
 from app.core.idempotency import idempotent
+from app.core.log_levels import (
+    CORE_TARGET,
+    LogLevelError,
+    LogLevelOverride,
+    clear_log_level,
+    list_log_levels,
+    log_targets,
+    set_log_level,
+)
 from app.core.logging import get_logger
 from app.core.mail import get_mailer, mail_delivery_error, send_templated_email
 from app.core.outbox import already_processed, publish, record_delivery
@@ -108,8 +120,24 @@ from app.core.permissions import (
     revoke_platform_role,
 )
 from app.core.rate_limiting import by_ip, by_ipv6_48, hit, rate_limit
-from app.core.registry import Registry, RegistryDep
-from app.core.runtime import flag_enabled, module_enabled, runtime_setting
+from app.core.registry import Registry, RegistryDep, kill_switch_name
+from app.core.runtime import (
+    FlagOverride,
+    FlagValue,
+    RuntimeConfigError,
+    SettingValue,
+    SubjectType,
+    clear_flag,
+    clear_flag_override,
+    flag_enabled,
+    module_enabled,
+    reset_setting,
+    runtime_setting,
+    set_flag,
+    set_flag_override,
+    set_setting,
+    setting_env_default,
+)
 from app.core.security import (
     TokenData,
     create_access_token,
@@ -125,6 +153,8 @@ from app.core.security import (
 from app.core.tasks import TaskDbSession, TransientTaskError, task
 
 __all__ = [
+    "AUDIT_REASON_MAX_LENGTH",
+    "CORE_TARGET",
     "OWN_SUFFIX",
     "REASON_MAX_LENGTH",
     "RESOLVE_SECONDS",
@@ -141,6 +171,7 @@ __all__ = [
     "AuditColumn",
     "AuditEvent",
     "AuditEventPii",
+    "AuditReason",
     "AuditRef",
     "AuditSubject",
     "AuditValue",
@@ -157,8 +188,12 @@ __all__ = [
     "EntityLabel",
     "EntityResolver",
     "Flag",
+    "FlagOverride",
+    "FlagValue",
     "Forbidden",
     "InvalidValidityRangeError",
+    "LogLevelError",
+    "LogLevelOverride",
     "MfaRequiredError",
     "Module",
     "NotFound",
@@ -175,17 +210,21 @@ __all__ = [
     "PlatformRoleOverlapError",
     "ProblemDetail",
     "RateLimitedError",
+    "ReasonCategory",
     "RedisDep",
     "Registry",
     "RegistryDep",
     "RequiredPermission",
+    "RuntimeConfigError",
     "RuntimeSetting",
     "SameSiteOnly",
+    "SettingValue",
     "Settings",
     "SettingsDep",
     "SortColumn",
     "SortKey",
     "SortedPageParams",
+    "SubjectType",
     "Subscription",
     "TaskDbSession",
     "Timestamps",
@@ -201,6 +240,9 @@ __all__ = [
     "by_ipv6_48",
     "cached",
     "check_platform_permission",
+    "clear_flag",
+    "clear_flag_override",
+    "clear_log_level",
     "constraint_name",
     "count_denied",
     "create_access_token",
@@ -220,7 +262,10 @@ __all__ = [
     "holds_platform_role",
     "idempotent",
     "invalidate",
+    "kill_switch_name",
+    "list_log_levels",
     "lock_open_assignments",
+    "log_targets",
     "log_unexpected_error",
     "login_admission_limiter",
     "mail_delivery_error",
@@ -236,12 +281,18 @@ __all__ = [
     "record_audit",
     "record_chain_verified",
     "record_delivery",
+    "reset_setting",
     "revoke_all_platform_roles",
     "revoke_platform_role",
     "runtime_setting",
     "selected_ids",
     "send_templated_email",
     "session_factory",
+    "set_flag",
+    "set_flag_override",
+    "set_log_level",
+    "set_setting",
+    "setting_env_default",
     "sorted_pagination",
     "task",
     "utcnow",

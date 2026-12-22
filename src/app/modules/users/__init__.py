@@ -13,6 +13,7 @@ from app.core import (
     EntityKind,
     Module,
     Permission,
+    RuntimeSetting,
     Subscription,
 )
 from app.modules.users import models, service, tasks
@@ -56,6 +57,35 @@ module = Module(
     audit_refs=(
         AuditRef(key="session_id", kind="users.session"),
         AuditRef(key="family_id", kind="users.session_family"),
+    ),
+    runtime_settings=(
+        RuntimeSetting(
+            name=service.LOGIN_MAX_ATTEMPTS,
+            description="Wrong passwords or MFA codes in a row that lock an "
+            "account for the lockout time. Lower is safer against guessing but "
+            "lets anyone who knows a username lock its owner out more easily.",
+            default=5,
+            minimum=1,
+            maximum=25,
+        ),
+        RuntimeSetting(
+            name=service.LOGIN_LOCKOUT_SECONDS,
+            description="Seconds an account stays locked after too many wrong "
+            "passwords or MFA codes. A change applies to locks set from then on.",
+            default=900,
+            minimum=60,
+            maximum=86_400,
+        ),
+        RuntimeSetting(
+            name=service.CLEANUP_RETENTION_DAYS,
+            description="Days ended sessions, closed email tokens and stale MFA "
+            "setups are kept before the nightly cleanup deletes them. They hold "
+            "IP addresses, user agents and email addresses, so keep it short; "
+            "long enough to look into a recent incident.",
+            default=30,
+            minimum=1,
+            maximum=365,
+        ),
     ),
     topics=service.TOPICS,
     subscriptions=(

@@ -19,6 +19,7 @@ from starlette.routing import BaseRoute
 from taskiq import AsyncTaskiqDecoratedTask
 
 from app.core.audit.models import CORE_EVENT_PREFIX, CoreAuditEvent
+from app.core.config import Settings
 from app.core.contract import (
     ALL_PERMISSIONS_ROLE,
     AUDIT_COLUMNS,
@@ -37,6 +38,32 @@ from app.core.contract import (
     RequiredPermission,
     RuntimeSetting,
     Subscription,
+)
+
+IDEMPOTENCY_RETENTION_HOURS = "core.idempotency_retention_hours"
+OUTBOX_RETENTION_HOURS = "core.outbox_retention_hours"
+# The core's own runtime settings, named `core.<setting>`; the module name
+# `core` is reserved for them and the core's audit events.
+CORE_RUNTIME_SETTINGS = (
+    RuntimeSetting(
+        name=IDEMPOTENCY_RETENTION_HOURS,
+        description="Hours an Idempotency-Key and its stored response are kept, so "
+        "a retry within them gets the first answer again. Stored responses can "
+        "hold personal data, so the window stays short; the hourly cleanup "
+        "deletes older keys.",
+        default=24,
+        minimum=1,
+        maximum=168,
+    ),
+    RuntimeSetting(
+        name=OUTBOX_RETENTION_HOURS,
+        description="Hours published outbox messages and inbox entries are kept "
+        "before the daily cleanup deletes them. Within this window a "
+        "redelivered message is still recognised as processed.",
+        default=168,
+        minimum=24,
+        maximum=8_760,
+    ),
 )
 
 
@@ -137,12 +164,7 @@ def build_registry(modules: Iterable[Module]) -> Registry:
                 name=name, description=f"Module {module.name} is on.", default=True
             )
             kill_switches[name] = module.name
-    settings = _by_name(
-        "runtime setting",
-        [(m, s.name, s) for m in modules for s in m.runtime_settings],
-    )
-    for setting in settings.values():
-        _check_setting(setting)
+    settings = _runtime_settings(modules)
     notifications = _by_name(
         "notification type",
         [(m, n.name, n) for m in modules for n in m.notifications],
@@ -496,6 +518,37 @@ def _check_setting(setting: RuntimeSetting) -> None:
             setting.check(choice)
     except ValueError as exc:
         raise RegistryError(f"runtime setting {setting.name!r}: {exc}") from None
+
+
+def _runtime_settings(modules: tuple[Module, ...]) -> dict[str, RuntimeSetting]:
+    """The core's runtime settings and every module's, each checked."""
+    settings = {setting.name: setting for setting in CORE_RUNTIME_SETTINGS}
+    # The reserved module name `core` keeps the two sets apart.
+    settings |= _by_name(
+        "runtime setting",
+        [(m, s.name, s) for m in modules for s in m.runtime_settings],
+    )
+    env_names: dict[str, str] = {}
+    for setting in settings.values():
+        _check_setting(setting)
+        _check_env_name(setting, env_names)
+    return settings
+
+
+def _check_env_name(setting: RuntimeSetting, seen: dict[str, str]) -> None:
+    """Each setting gets its own environment variable, none of `Settings`."""
+    env_name = setting.env_name
+    if env_name in Settings.model_fields:
+        raise RegistryError(
+            f"runtime setting {setting.name!r} would be set by {env_name}, "
+            "which is a field of Settings"
+        )
+    if env_name in seen:
+        raise RegistryError(
+            f"runtime settings {seen[env_name]!r} and {setting.name!r} share the "
+            f"environment variable {env_name}"
+        )
+    seen[env_name] = setting.name
 
 
 def _task_modules(modules: tuple[Module, ...]) -> dict[str, str]:

@@ -414,7 +414,7 @@ async def get_client_data(
     event_id: uuid.UUID,
     ip_address: str | None,
 ) -> ClientDataResponse:
-    """The client address and user agent of an event; the read is audited.
+    """The client address, user agent and reason text of an event; audited.
 
     Records `audit.client_data_read` (the admin, the event's target user,
     the event id) and commits, so the answer exists only with its record.
@@ -427,7 +427,7 @@ async def get_client_data(
         ip_address: The admin's client address.
 
     Returns:
-        The address and user agent.
+        The address, user agent and reason text.
 
     Raises:
         ClientDataNotFoundError: The event has none (never stored, aged
@@ -447,7 +447,9 @@ async def get_client_data(
     )
     await db.commit()
     logger.info("audit.client_data_read", user_id=str(admin_id), event_id=str(event_id))
-    return ClientDataResponse(ip_address=row.ip_address, user_agent=row.user_agent)
+    return ClientDataResponse(
+        ip_address=row.ip_address, user_agent=row.user_agent, reason=row.reason
+    )
 
 
 def event_types(registry: Registry) -> EventTypesResponse:

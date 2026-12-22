@@ -85,7 +85,7 @@ class TestFlag:
         self, db: Db, capsys: pytest.CaptureFixture[str]
     ) -> None:
         user = uuid.uuid4()
-        assert cli.main(["flag", "set", "module.audit.enabled", "off"]) == 0
+        assert cli.main(["flag", "set", "module.organizations.enabled", "off"]) == 0
         assert (
             cli.main(["flag", "override", "notes.pinning", "--user", str(user), "on"])
             == 0
@@ -99,9 +99,8 @@ class TestFlag:
 
         lines = [line.split() for line in capsys.readouterr().out.splitlines()]
         assert lines == [
-            ["module.audit.enabled", "off", "kill", "switch"],
             ["module.notes.enabled", "on", "(default)", "kill", "switch"],
-            ["module.organizations.enabled", "on", "(default)", "kill", "switch"],
+            ["module.organizations.enabled", "off", "kill", "switch"],
             ["notes.pinning", "off", "(default)", "1", "overrides,", "public"],
             ["gone.flag", "on", "not", "declared", "(ignored)"],
         ]
@@ -164,6 +163,59 @@ class TestFlag:
         assert db.scalar("SELECT count(*) FROM runtime_flags") == 0
 
 
+def _reason_of_last(db: Db, event_type: str) -> tuple[object, object]:
+    row = db.one(
+        "SELECT e.details, p.reason FROM audit_events e "
+        "LEFT JOIN audit_event_pii p ON p.event_id = e.id "
+        "WHERE e.event_type = :t ORDER BY e.id DESC LIMIT 1",
+        t=event_type,
+    )
+    return row["details"]["reason_category"], row["reason"]
+
+
+class TestReason:
+    """`--reason-category` goes into `details`, `--reason` into the client data."""
+
+    @pytest.mark.parametrize(
+        ("args", "event_type"),
+        [
+            (["flag", "set", "notes.pinning", "on"], "core.flag_changed"),
+            (
+                ["flag", "override", "notes.pinning", "--org", str(uuid.uuid4()), "on"],
+                "core.flag_override_changed",
+            ),
+            (["setting", "set", "notes.max_length", "42"], "core.setting_changed"),
+        ],
+        ids=["flag", "override", "setting"],
+    )
+    def test_a_change_records_the_reason(
+        self, db: Db, args: list[str], event_type: str
+    ) -> None:
+        reason = ["--reason-category", "rollout", "--reason", "for Carla's team"]
+
+        assert cli.main([*args, *reason]) == 0
+
+        assert _reason_of_last(db, event_type) == ("rollout", "for Carla's team")
+
+    def test_a_reset_records_the_reason(self, db: Db) -> None:
+        assert cli.main(["setting", "set", "notes.max_length", "42"]) == 0
+
+        assert (
+            cli.main(
+                [
+                    "setting",
+                    "reset",
+                    "notes.max_length",
+                    "--reason-category",
+                    "maintenance",
+                ]
+            )
+            == 0
+        )
+
+        assert _reason_of_last(db, "core.setting_changed") == ("maintenance", None)
+
+
 class TestSetting:
     def test_set_reads_the_declared_type_and_reset_restores_the_default(
         self, db: Db, capsys: pytest.CaptureFixture[str]
@@ -185,23 +237,54 @@ class TestSetting:
             "notes.max_length was not changed",
         ]
 
-    def test_list_shows_values_and_rules(
-        self, capsys: pytest.CaptureFixture[str]
+    def test_list_shows_values_sources_and_rules(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv("RUNTIME_ORGANIZATIONS_GROUPS_MAX", "250")
         assert cli.main(["setting", "set", "notes.public", "true"]) == 0
         capsys.readouterr()
 
         assert cli.main(["setting", "list"]) == 0
 
-        assert [
+        lines = [
             " ".join(line.split()) for line in capsys.readouterr().out.splitlines()
+        ]
+        assert [
+            line for line in lines if line.startswith(("notes.", "organizations."))
         ] == [
-            "notes.max_length 500 (default) int, min 1, max 10000",
-            "notes.public True bool",
-            "organizations.custom_roles_max 50 (default) int, min 1, max 1000",
-            "organizations.groups_max 100 (default) int, min 1, max 10000",
-            "organizations.invitation_days 7 (default) int, min 1, max 30",
-            "organizations.open_invitations_max 100 (default) int, min 1, max 10000",
+            "notes.max_length 500 (code) int, min 1, max 10000",
+            "notes.public True (admin) bool",
+            "organizations.custom_roles_max 50 (code) int, min 1, max 1000",
+            "organizations.groups_max 250 (env) int, min 1, max 10000",
+            "organizations.invitation_days 7 (code) int, min 1, max 30",
+            "organizations.open_invitations_max 100 (code) int, min 1, max 10000",
+        ]
+        assert "core.outbox_retention_hours 168 (code) int, min 24, max 8760" in lines
+
+    def test_an_invalid_environment_value_stops_the_command(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RUNTIME_ORGANIZATIONS_GROUPS_MAX", "999999")
+
+        assert cli.main(["setting", "list"]) == 2
+
+        err = capsys.readouterr().err
+        assert "RUNTIME_ORGANIZATIONS_GROUPS_MAX" in err
+        assert "at most 10000" in err
+        assert "999999" not in err
+
+    def test_reset_returns_to_the_environment_value(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RUNTIME_ORGANIZATIONS_GROUPS_MAX", "250")
+        assert cli.main(["setting", "set", "organizations.groups_max", "300"]) == 0
+        assert cli.main(["setting", "reset", "organizations.groups_max"]) == 0
+        capsys.readouterr()
+
+        assert cli.main(["setting", "list"]) == 0
+
+        assert "organizations.groups_max 250 (env) int, min 1, max 10000" in [
+            " ".join(line.split()) for line in capsys.readouterr().out.splitlines()
         ]
 
     @pytest.mark.parametrize(

@@ -8,9 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import ReturningDelete
 from taskiq import TaskiqDepends
 
-from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.outbox.models import InboxEntry, OutboxMessage
+from app.core.registry import OUTBOX_RETENTION_HOURS
+from app.core.runtime.state import runtime_setting
 from app.core.tasks import TaskDbSession, task
 
 logger = get_logger(__name__)
@@ -75,7 +76,7 @@ async def delete_old_messages(
     schedule=[{"cron": "41 4 * * *"}],
 )
 async def outbox_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
-    """Delete outbox and inbox rows past `OUTBOX_RETENTION_HOURS`, daily.
+    """Delete outbox and inbox rows past `core.outbox_retention_hours`, daily.
 
     Idempotent: a second run finds only what the first left.
 
@@ -83,6 +84,6 @@ async def outbox_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
         db: The task's database session.
     """
     outbox, inbox = await delete_old_messages(
-        db, timedelta(hours=get_settings().OUTBOX_RETENTION_HOURS)
+        db, timedelta(hours=runtime_setting(OUTBOX_RETENTION_HOURS, int))
     )
     logger.info("outbox.cleanup_done", outbox_deleted=outbox, inbox_deleted=inbox)

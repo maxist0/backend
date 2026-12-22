@@ -2,6 +2,7 @@
 
 import string
 import uuid
+from datetime import timedelta
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -20,6 +21,7 @@ def _issue(user_id: str, session_id: str, amr: list[str], auth_time: int) -> str
     return create_access_token(
         user_id,
         session_id,
+        timedelta(minutes=15),
         amr=amr,
         audience=get_settings().JWT_AUDIENCE,
         auth_time=auth_time,

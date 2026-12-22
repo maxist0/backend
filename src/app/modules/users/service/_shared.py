@@ -20,6 +20,12 @@ from app.core import (
 from app.modules.users import crud
 from app.modules.users.models import EmailToken, EmailTokenPurpose
 
+# Runtime settings of the module (`Module.runtime_settings`), read at the
+# point of decision with `runtime_setting`.
+LOGIN_MAX_ATTEMPTS = "users.login_max_attempts"
+LOGIN_LOCKOUT_SECONDS = "users.login_lockout_seconds"
+CLEANUP_RETENTION_DAYS = "users.cleanup_retention_days"
+
 
 class AuditEventType(StrEnum):
     """The audit event types of the module, stored as `users.<value>`."""

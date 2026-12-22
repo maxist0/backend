@@ -1,23 +1,10 @@
 """Security defaults and the password-verify timing helpers."""
 
-from datetime import timedelta
-
 import anyio
 import pytest
 
 from app.core import security
 from app.core.security import VerifyDurationAverage
-from tests.helpers import SettingsFactory
-
-
-class TestAccessTokenExpiry:
-    def test_default_lifetime_is_fifteen_minutes(
-        self, settings_factory: SettingsFactory
-    ) -> None:
-        """Spec guard: a change of the default must be a deliberate decision."""
-        lifetime = timedelta(minutes=settings_factory().ACCESS_TOKEN_EXPIRE_MINUTES)
-
-        assert lifetime == timedelta(minutes=15)
 
 
 class TestVerifyDurationAverage:

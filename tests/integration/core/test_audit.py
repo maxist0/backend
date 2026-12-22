@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import cli
 from app.core import (
     ActorType,
+    AuditReason,
+    ReasonCategory,
     forget_audit_subject,
     get_settings,
     record_audit,
@@ -374,6 +376,128 @@ class TestPseudonyms:
 
         with pytest.raises(ValueError, match="malformed"):
             call_in_app(client, _record)
+
+
+def _record_with_reason(
+    client: TestClient,
+    reason: AuditReason,
+    *,
+    actor_user_id: uuid.UUID | None = None,
+    details: dict[str, str] | None = None,
+) -> None:
+    async def _record() -> None:
+        async with app_of(client).state.session_factory() as session:
+            await record_audit(
+                session,
+                "probe.happened",
+                actor_type=ActorType.ADMIN,
+                actor_user_id=actor_user_id,
+                details=details,
+                reason=reason,
+            )
+            await session.commit()
+
+    call_in_app(client, _record)
+
+
+def _reason_row(db: Db) -> dict[str, object]:
+    return dict(
+        db.one(
+            "SELECT e.details, p.reason, p.ip_address FROM audit_events e "
+            "LEFT JOIN audit_event_pii p ON p.event_id = e.id "
+            "WHERE e.event_type = 'probe.happened'"
+        )
+    )
+
+
+class TestReasons:
+    """The category is hashed in `details`; the text is client data."""
+
+    def test_the_category_goes_into_details_and_the_text_into_the_pii_row(
+        self, client: TestClient, db: Db
+    ) -> None:
+        text = "  ticket 42 from Carla Nordmann  "
+
+        _record_with_reason(
+            client,
+            AuditReason(ReasonCategory.INCIDENT, text),
+            details={"flag": "notes.pinning"},
+        )
+
+        row = _reason_row(db)
+        assert row["details"] == {
+            "flag": "notes.pinning",
+            "reason_category": "incident",
+        }
+        assert row["reason"] == "ticket 42 from Carla Nordmann"
+        assert row["ip_address"] is None
+        assert (
+            db.scalar(
+                "SELECT count(*) FROM audit_events WHERE details::text LIKE '%Carla%'"
+            )
+            == 0
+        )
+
+    def test_a_long_text_is_cut_to_the_column(self, client: TestClient, db: Db) -> None:
+        _record_with_reason(client, AuditReason(ReasonCategory.OTHER, "x" * 600))
+
+        assert _reason_row(db)["reason"] == "x" * 500
+
+    @pytest.mark.parametrize("text", [None, "   "])
+    def test_a_category_without_text_writes_no_client_data(
+        self, client: TestClient, db: Db, text: str | None
+    ) -> None:
+        _record_with_reason(client, AuditReason(ReasonCategory.MAINTENANCE, text))
+
+        assert _reason_row(db)["details"] == {"reason_category": "maintenance"}
+        assert db.scalar("SELECT count(*) FROM audit_event_pii") == 0
+
+    def test_details_must_not_hold_the_category_key(self, client: TestClient) -> None:
+        with pytest.raises(ValueError, match="reason_category"):
+            _record_with_reason(
+                client,
+                AuditReason(ReasonCategory.OTHER, "why"),
+                details={"reason_category": "forged"},
+            )
+
+    def test_the_purge_deletes_the_text_with_the_client_data(
+        self, client: TestClient, db: Db
+    ) -> None:
+        _record_with_reason(client, AuditReason(ReasonCategory.ROLLOUT, "for Carla"))
+        db.execute(
+            "UPDATE audit_events SET occurred_at = now() - interval '91 days' "
+            "WHERE event_type = 'probe.happened'"
+        )
+
+        async def _purge() -> int:
+            async with app_of(client).state.session_factory() as session:
+                return await purge_pii(session, 90)
+
+        assert call_in_app(client, _purge) == 1
+        row = _reason_row(db)
+        assert row["reason"] is None
+        assert row["details"] == {"reason_category": "rollout"}
+
+    @pytest.mark.usefixtures("captured_emails")
+    def test_forgetting_the_admin_deletes_the_text(
+        self, client: TestClient, db: Db
+    ) -> None:
+        register_ok(client, username="alice")
+        admin_id = uuid.UUID(user_id_of(db, "alice"))
+        _record_with_reason(
+            client,
+            AuditReason(ReasonCategory.DEBUGGING, "for Carla"),
+            actor_user_id=admin_id,
+        )
+
+        async def _forget() -> bool:
+            async with app_of(client).state.session_factory() as session:
+                forgotten = await forget_audit_subject(session, admin_id)
+                await session.commit()
+                return forgotten
+
+        assert call_in_app(client, _forget) is True
+        assert _reason_row(db)["reason"] is None
 
 
 class TestApplicationRole:

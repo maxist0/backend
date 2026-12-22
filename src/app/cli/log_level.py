@@ -10,8 +10,8 @@ import logging
 import re
 import sys
 
-from app.cli._runtime import control_session, run
-from app.core.audit import SYSTEM_ACTOR
+from app.cli._runtime import add_reason_arguments, control_session, reason_of, run
+from app.core.audit import SYSTEM_ACTOR, AuditReason
 from app.core.config import get_settings
 from app.core.log_levels import (
     CORE_TARGET,
@@ -53,12 +53,14 @@ def add_commands(group: argparse.ArgumentParser) -> None:
         default=DEFAULT_TTL,
         help=f"how long, as 30s, 10m or 1h; at most 1h (default {DEFAULT_TTL})",
     )
+    add_reason_arguments(change)
     change.set_defaults(run=_set)
 
     clear = commands.add_parser(
         "clear", help="return a target to LOG_LEVEL in every process now"
     )
     clear.add_argument("target")
+    add_reason_arguments(clear)
     clear.set_defaults(run=_clear)
 
 
@@ -82,11 +84,15 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _set(args: argparse.Namespace) -> int:
-    return run(log_level_set(args.target, args.level, ttl_seconds=args.ttl))
+    return run(
+        log_level_set(
+            args.target, args.level, ttl_seconds=args.ttl, reason=reason_of(args)
+        )
+    )
 
 
 def _clear(args: argparse.Namespace) -> int:
-    return run(log_level_clear(args.target))
+    return run(log_level_clear(args.target, reason=reason_of(args)))
 
 
 async def log_level_list(*, active_only: bool) -> int:
@@ -111,20 +117,30 @@ async def log_level_list(*, active_only: bool) -> int:
     return 0
 
 
-async def log_level_set(target: str, level: str, *, ttl_seconds: int) -> int:
+async def log_level_set(
+    target: str, level: str, *, ttl_seconds: int, reason: AuditReason | None = None
+) -> int:
     """Set `target` to `level` for `ttl_seconds`."""
     async with control_session() as (db, client):
         stored = await set_log_level(
-            db, client, target, level, ttl_seconds=ttl_seconds, actor=SYSTEM_ACTOR
+            db,
+            client,
+            target,
+            level,
+            ttl_seconds=ttl_seconds,
+            actor=SYSTEM_ACTOR,
+            reason=reason,
         )
     _line(f"OK {target} {stored} for {_duration(ttl_seconds)}")
     return 0
 
 
-async def log_level_clear(target: str) -> int:
+async def log_level_clear(target: str, *, reason: AuditReason | None = None) -> int:
     """Remove the override of `target`."""
     async with control_session() as (db, client):
-        changed = await clear_log_level(db, client, target, actor=SYSTEM_ACTOR)
+        changed = await clear_log_level(
+            db, client, target, actor=SYSTEM_ACTOR, reason=reason
+        )
     _line(f"OK {target} back to LOG_LEVEL" if changed else f"{target} has no override")
     return 0
 
