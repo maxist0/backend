@@ -44,6 +44,12 @@ SUPERADMIN_NAV = [
     "/admin/audit/verification",
     "/admin/config/modules",
     "/admin/config/flags",
+    "/admin/jobs",
+    "/admin/jobs/runs",
+    "/admin/jobs/dead-letters",
+    "/admin/jobs/schedules",
+    "/admin/jobs/manual",
+    "/admin/jobs/tasks",
     "/admin",
     "/admin/integrations",
 ]
@@ -95,7 +101,8 @@ class TestContent:
         nav = _get(client, root.token).json()["nav"]
 
         assert all(
-            set(item) == {"label_key", "route", "icon", "permission"} for item in nav
+            set(item) == {"label_key", "route", "icon", "permission", "badge"}
+            for item in nav
         )
         assert all(item["icon"] for item in nav)
         users = next(item for item in nav if item["route"] == "/admin/users")

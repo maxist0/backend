@@ -39,6 +39,7 @@ async def admin_manifest(
             route=item.route,
             icon=item.icon,
             permission=item.permission,
+            badge=item.badge,
         )
         for module in active
         if module.admin is not None

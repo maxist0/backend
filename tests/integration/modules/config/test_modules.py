@@ -42,11 +42,20 @@ class TestOverview:
             "organizations",
             "audit",
             "config",
+            "jobs",
             "admin",
             "notes",
         ]
         modules = {m["name"]: m for m in body["modules"]}
-        for fixed in ("users", "auth", "permissions", "audit", "config", "admin"):
+        for fixed in (
+            "users",
+            "auth",
+            "permissions",
+            "audit",
+            "config",
+            "jobs",
+            "admin",
+        ):
             assert modules[fixed]["can_disable"] is False
             assert modules[fixed]["kill_switch"] is None
         assert modules["notes"]["kill_switch"] == {

@@ -311,7 +311,7 @@ asyncio.run = fake_run
 w.main()
 
 print(json.dumps({
-    "middlewares": sorted(type(m).__name__ for m in w.broker.middlewares),
+    "middlewares": [type(m).__name__ for m in w.broker.middlewares],
     "retry_source_shared": retry.schedule_source is w.retry_source,
     "scheduler_reads_retries": w.scheduler.sources[-1] is w.retry_source,
     "retry_count": retry.default_retry_count,
@@ -353,12 +353,14 @@ print(json.dumps({
 
 
 class TestWorkerRoot:
-    def test_worker_broker_has_retry_and_metrics_middlewares(
+    def test_worker_broker_has_tracking_retry_and_metrics_middlewares(
         self, worker_root: dict[str, object]
     ) -> None:
+        """Tracking first: it counts the delivery and gates the run first."""
         assert worker_root["middlewares"] == [
-            "PrometheusMiddleware",
+            "JobTrackingMiddleware",
             "SmartRetryMiddleware",
+            "PrometheusMiddleware",
         ]
 
     def test_settings_are_wired(self, worker_root: dict[str, object]) -> None:

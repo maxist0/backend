@@ -39,5 +39,6 @@ The first eight decisions were taken by the owner on 2026-11-16, the next two on
 | [0032](0032-code-follows-the-url-split.md) | The code follows the URL split: `users` for `/users/me`, `auth` for `/auth`; router packages | accepted | 2026-12-12 | |
 | [0033](0033-ci-on-github-actions-and-test-tooling.md) | CI on GitHub Actions, with generated and mutation tests | accepted | 2026-12-12 | D5 |
 | [0034](0034-entity-references-and-audit-search.md) | Entity references in the module contract; the audit search, with verifications as audit events | accepted | 2026-12-20 | D15 (stays open) |
+| [0035](0035-job-tracking-dead-letters-and-the-jobs-module.md) | Job tracking, a dead-letter queue and the `jobs` admin module, on taskiq | accepted, amended 2026-12-22 (as built) | 2026-12-22 | |
 
 Conventions that follow from these decisions are in [AGENTS.md](../../AGENTS.md).

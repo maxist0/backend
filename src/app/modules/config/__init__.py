@@ -16,6 +16,7 @@ from app.core import (
     RuntimeSetting,
 )
 from app.modules.config.router import admin_router, router
+from app.modules.config.schemas import ChangeReason
 from app.modules.config.service import (
     FRONTEND_ANALYTICS_ENABLED,
     FRONTEND_LOG_LEVEL,
@@ -84,4 +85,4 @@ module = Module(
     ),
 )
 
-__all__ = ["module"]
+__all__ = ["ChangeReason", "module"]

@@ -270,11 +270,13 @@ async def oldest_unsealed_age(db: AsyncSession) -> float:
     return float(oldest) if oldest is not None else 0.0
 
 
-async def prune_chains(db: AsyncSession, keep_days: int) -> int:
+async def prune_chains(
+    db: AsyncSession, keep_days: int, *, dry_run: bool = False
+) -> int:
     """Delete the closed chains older than `keep_days` days; commits.
 
     The checkpoints stay, so the next chain still verifies. The SQL function
-    refuses fewer than 365 days.
+    refuses fewer than 365 days. A dry run rolls back instead.
 
     Returns:
         The number of deleted events.
@@ -282,12 +284,14 @@ async def prune_chains(db: AsyncSession, keep_days: int) -> int:
     deleted = await db.scalar(
         text("SELECT audit_prune(:keep_days)"), {"keep_days": keep_days}
     )
-    await db.commit()
+    await (db.rollback() if dry_run else db.commit())
     return int(deleted or 0)
 
 
-async def purge_pii(db: AsyncSession, keep_days: int) -> int:
+async def purge_pii(db: AsyncSession, keep_days: int, *, dry_run: bool = False) -> int:
     """Delete client addresses and user agents older than `keep_days`; commits.
+
+    A dry run rolls back instead.
 
     Returns:
         The number of deleted rows.
@@ -295,7 +299,7 @@ async def purge_pii(db: AsyncSession, keep_days: int) -> int:
     deleted = await db.scalar(
         text("SELECT audit_purge_pii(:keep_days)"), {"keep_days": keep_days}
     )
-    await db.commit()
+    await (db.rollback() if dry_run else db.commit())
     return int(deleted or 0)
 
 

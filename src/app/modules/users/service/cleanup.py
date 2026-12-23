@@ -33,6 +33,7 @@ async def cleanup_ended_account_records(
     *,
     batch_size: int = CLEANUP_BATCH_SIZE,
     max_batches: int = CLEANUP_MAX_BATCHES,
+    dry_run: bool = False,
 ) -> CleanupResult:
     """Delete ended account rows in batches with one transaction each.
 
@@ -45,6 +46,8 @@ async def cleanup_ended_account_records(
             or last changed.
         batch_size: Rows per delete statement.
         max_batches: Batches per table in this run.
+        dry_run: Count only: the batches run in one transaction that is
+            rolled back.
 
     Returns:
         The deleted rows per table, and whether a table hit `max_batches`.
@@ -62,13 +65,16 @@ async def cleanup_ended_account_records(
         total = 0
         for _ in range(max_batches):
             deleted = await delete_batch()
-            await db.commit()
+            if not dry_run:
+                await db.commit()
             total += deleted
             if deleted < batch_size:
                 break
         else:
             capped = True
         totals.append(total)
+    if dry_run:
+        await db.rollback()
     return CleanupResult(
         sessions_deleted=totals[0],
         email_tokens_deleted=totals[1],

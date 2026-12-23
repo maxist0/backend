@@ -34,6 +34,9 @@ AUDIT_VERIFY = "audit:chain.verify"
 # Declared by the config module (log levels, kill switches, flags, settings).
 CONFIG_READ = "config:runtime.read"
 CONFIG_MANAGE = "config:runtime.manage"
+# Declared by the jobs module (background work).
+JOBS_READ = "jobs:job.read"
+JOBS_MANAGE = "jobs:job.manage"
 # Declared by the admin module (its manifest).
 DASHBOARD_READ = "admin:dashboard.read"
 TOOL_READ = "admin:tool.read"
@@ -46,6 +49,8 @@ ALL = [
     AUDIT_SUBJECT,
     CONFIG_MANAGE,
     CONFIG_READ,
+    JOBS_MANAGE,
+    JOBS_READ,
     ORG_READ,
     ASSIGN,
     READ,
@@ -72,7 +77,15 @@ class TestMe:
             ("admin", [p for p in ALL if p != ASSIGN]),
             (
                 "support",
-                [DASHBOARD_READ, AUDIT_READ, CONFIG_READ, ORG_READ, READ, USER_READ],
+                [
+                    DASHBOARD_READ,
+                    AUDIT_READ,
+                    CONFIG_READ,
+                    JOBS_READ,
+                    ORG_READ,
+                    READ,
+                    USER_READ,
+                ],
             ),
         ],
     )

@@ -121,6 +121,11 @@ class AuditRefItem(BaseModel):
         description="A second line under `label` that tells entities of the same "
         "name apart (a user's email); null when the kind has none or `label` is null.",
     )
+    gone: bool = Field(
+        default=False,
+        description="True when the admin may read the kind but the entity no longer "
+        "exists (deleted, or removed by a retention cleanup such as job runs).",
+    )
 
 
 class AuditEventItem(BaseModel):

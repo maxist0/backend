@@ -1,7 +1,8 @@
 """Composition root of the outbox relay: one process, `python -m app.relay`.
 
 It sends every outbox message to the tasks subscribed to its topic
-(`app.core.outbox.relay`). A `NOTIFY outbox` from a committing publisher
+(`app.core.outbox.relay`) and every task message an admin asked for
+(`app.core.jobs.dispatch`). A `NOTIFY outbox` from a committing publisher
 wakes it at once; it also checks every `OUTBOX_POLL_SECONDS`. The `LISTEN`
 needs a direct connection, never one through pgBouncer in transaction mode.
 See documentation/outbox.md#the-relay.
@@ -30,6 +31,7 @@ from app.core.database import (
     init_db,
 )
 from app.core.errors import log_unexpected_error
+from app.core.jobs import relay_dispatches
 from app.core.logging import get_logger, setup_logging
 from app.core.outbox import OUTBOX_CHANNEL, oldest_unpublished_age, relay_pending
 from app.core.registry import build_registry
@@ -43,6 +45,9 @@ OUTBOX_LAG = Gauge(
     "Age of the oldest outbox message not yet sent; 0 when the outbox is empty.",
 )
 OUTBOX_SENT = Counter("outbox_messages_sent_total", "Outbox messages sent.")
+JOB_DISPATCHES_SENT = Counter(
+    "job_dispatches_sent_total", "Admin replays and task starts sent."
+)
 RELAY_ERRORS = Counter(
     "outbox_relay_errors_total", "Relay rounds that failed and were retried."
 )
@@ -121,6 +126,11 @@ async def run_relay() -> None:
                             batch_size=settings.OUTBOX_BATCH_SIZE,
                         )
                         OUTBOX_SENT.inc(sent)
+                        JOB_DISPATCHES_SENT.inc(
+                            await relay_dispatches(
+                                session_factory, batch_size=settings.OUTBOX_BATCH_SIZE
+                            )
+                        )
                         async with session_factory() as db:
                             OUTBOX_LAG.set(await oldest_unpublished_age(db))
                         # Wakes on the first NOTIFY or after the poll interval.

@@ -47,6 +47,7 @@ from app.core.config import (
     get_settings,
 )
 from app.core.contract import RuntimeValue
+from app.core.jobs import relay_dispatches
 from app.core.log_levels import LOG_LEVELS_KEY, decode_override
 from app.core.outbox import relay_pending
 from app.core.registry import CORE_RUNTIME_SETTINGS
@@ -1494,3 +1495,97 @@ def insert_invitation(  # noqa: PLR0913 - one column each
         accepted=accepted_user_id,
     )
     return invitation_id
+
+
+JOBS = "/api/v1/admin/jobs"
+
+
+async def relay_dispatches_now(app: FastAPI) -> int:
+    """Send every pending admin dispatch (replay, run now, start) of `app`."""
+    return await relay_dispatches(app.state.session_factory, batch_size=100)
+
+
+def insert_job_run(  # noqa: PLR0913 - one column each
+    db: Db,
+    *,
+    task_id: str | None = None,
+    task_name: str = "users.cleanup",
+    module: str = "users",
+    status: str = "succeeded",
+    attempt: int = 1,
+    started: str = "-1 minute",
+    summary: dict[str, int] | None = None,
+) -> str:
+    """Write a run record as the owner; returns its id.
+
+    `started` is a PostgreSQL interval from `now()` (`"-2 hours"`); the run
+    lasted 120 ms.
+    """
+    run_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO job_runs (id, task_id, task_name, module, status, attempt, "
+        "delivery, worker_id, started_at, finished_at, duration_ms, summary) "
+        "VALUES (CAST(:id AS uuid), :task_id, :task_name, :module, :status, "
+        ":attempt, 1, 'w1', now() + CAST(:started AS interval), "
+        "now() + CAST(:started AS interval) + interval '120 milliseconds', 120, "
+        "CAST(:summary AS jsonb))",
+        id=run_id,
+        task_id=task_id or uuid.uuid4().hex,
+        task_name=task_name,
+        module=module,
+        status=status,
+        attempt=attempt,
+        started=started,
+        summary=json.dumps(summary) if summary is not None else None,
+    )
+    return run_id
+
+
+def insert_dead_letter(
+    db: Db,
+    *,
+    task_name: str = "users.send_token_email",
+    kwargs: dict[str, object] | None = None,
+    labels: dict[str, str] | None = None,
+    reason: str = "retries_exhausted",
+    status: str = "open",
+    created: str = "-1 minute",
+) -> str:
+    """Write a dead letter as the owner; returns its id.
+
+    `created` is a PostgreSQL interval from `now()` (`"-91 days"`).
+    """
+    letter_id = str(uuid.uuid7())
+    db.execute(
+        "INSERT INTO dead_letters (id, task_id, task_name, kwargs, labels, reason, "
+        "error_type, attempts, status, created_at, updated_at) "
+        "VALUES (CAST(:id AS uuid), :task_id, :task_name, CAST(:kwargs AS jsonb), "
+        "CAST(:labels AS jsonb), :reason, 'TransientTaskError', 4, :status, "
+        "now() + CAST(:created AS interval), now() + CAST(:created AS interval))",
+        id=letter_id,
+        task_id=uuid.uuid4().hex,
+        task_name=task_name,
+        kwargs=json.dumps(kwargs if kwargs is not None else {"token_id": "t-1"}),
+        labels=json.dumps(labels or {}),
+        reason=reason,
+        status=status,
+        created=created,
+    )
+    return letter_id
+
+
+def audit_changes(db: Db, event_type: str) -> list[dict[str, Any]]:
+    """The audit events of `event_type`, oldest first, with the reason text and address.
+
+    Each dict has `actor_type`, `details`, `reason` (the free text, stored
+    beside the event as personal data) and `ip_address`.
+    """
+    return [
+        dict(row)
+        for row in db.rows(
+            "SELECT e.actor_type, e.details, p.reason, p.ip_address "
+            "FROM audit_events e LEFT JOIN audit_event_pii p ON p.event_id = e.id "
+            "WHERE e.event_type = :t ORDER BY e.id",
+            t=event_type,
+        )
+    ]

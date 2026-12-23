@@ -27,17 +27,24 @@ CLEANUP_CAPPED = Counter(
 
 
 async def delete_expired_keys(
-    db: AsyncSession, retention: timedelta, *, batch_size: int, max_batches: int
+    db: AsyncSession,
+    retention: timedelta,
+    *,
+    batch_size: int,
+    max_batches: int,
+    dry_run: bool = False,
 ) -> tuple[int, bool]:
     """Delete keys older than `retention`, one transaction per batch.
 
     Rows locked by a request storing its response are skipped (`SKIP
-    LOCKED`) and go in the next run.
+    LOCKED`) and go in the next run. A dry run deletes in one transaction
+    and rolls it back, so it only counts.
 
     Returns:
         The number of deleted rows, and whether the run hit `max_batches`.
     """
     total = 0
+    capped = False
     for _ in range(max_batches):
         batch = (
             select(IdempotencyKey.id)
@@ -53,11 +60,16 @@ async def delete_expired_keys(
             .execution_options(synchronize_session=False)
         )
         deleted = len(result.all())
-        await db.commit()
+        if not dry_run:
+            await db.commit()
         total += deleted
         if deleted < batch_size:
-            return total, False
-    return total, True
+            break
+    else:
+        capped = True
+    if dry_run:
+        await db.rollback()
+    return total, capped
 
 
 @task(
@@ -65,7 +77,9 @@ async def delete_expired_keys(
     retry_on_error=True,
     schedule=[{"cron": "23 * * * *"}],
 )
-async def idempotency_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
+async def idempotency_cleanup_task(
+    *, dry_run: bool = False, db: TaskDbSession = TaskiqDepends()
+) -> dict[str, int]:
     """Delete idempotency keys past `core.idempotency_retention_hours`, hourly.
 
     At most `CLEANUP_MAX_BATCHES` batches of `CLEANUP_BATCH_SIZE` rows per
@@ -74,15 +88,21 @@ async def idempotency_cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
     what the first left.
 
     Args:
+        dry_run: Count without deleting.
         db: The task's database session.
+
+    Returns:
+        The counts for the run record.
     """
     deleted, capped = await delete_expired_keys(
         db,
         timedelta(hours=runtime_setting(IDEMPOTENCY_RETENTION_HOURS, int)),
         batch_size=CLEANUP_BATCH_SIZE,
         max_batches=CLEANUP_MAX_BATCHES,
+        dry_run=dry_run,
     )
-    if capped:
+    if capped and not dry_run:
         CLEANUP_CAPPED.inc()
     log = logger.warning if capped else logger.info
-    log("idempotency.cleanup_done", deleted=deleted, capped=capped)
+    log("idempotency.cleanup_done", deleted=deleted, capped=capped, dry_run=dry_run)
+    return {"deleted": deleted, "capped": int(capped), "dry_run": int(dry_run)}

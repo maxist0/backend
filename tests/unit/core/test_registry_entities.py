@@ -132,6 +132,9 @@ class TestBuiltInModules:
             "users.user": "users:user.read",
             "organizations.organization": "organizations:organization.read",
             "permissions.platform_role_assignment": "permissions:platform_role.read",
+            "jobs.dead_letter": "jobs:job.read",
+            "jobs.task": "jobs:job.read",
+            "jobs.dispatch": "jobs:job.read",
         }
 
 

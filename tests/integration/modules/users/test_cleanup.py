@@ -360,9 +360,11 @@ class TestRunCap:
         real = service.cleanup_ended_account_records
 
         async def _small_run(
-            session: AsyncSession, retention: timedelta
+            session: AsyncSession, retention: timedelta, *, dry_run: bool = False
         ) -> service.CleanupResult:
-            return await real(session, retention, batch_size=1, max_batches=2)
+            return await real(
+                session, retention, batch_size=1, max_batches=2, dry_run=dry_run
+            )
 
         monkeypatch.setattr(service, "cleanup_ended_account_records", _small_run)
         caplog.set_level(logging.INFO)

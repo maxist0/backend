@@ -237,6 +237,8 @@ class TestTaskDecorator:
         assert decorated.labels == {
             "retry_on_error": True,
             "timeout": 30,
+            # The core default, as the caller set no own.
+            "max_age_seconds": app_tasks.DEFAULT_TASK_MAX_AGE_SECONDS,
         }
         assert inspect.unwrap(decorated.original_func) is needs_db
         assert list(inspect.signature(decorated.original_func).parameters) == [

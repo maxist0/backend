@@ -108,15 +108,31 @@ async def send_recovery_code_used_notice_task(
     retry_on_error=True,
     schedule=[{"cron": CLEANUP_CRON}],
 )
-async def cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
+async def cleanup_task(
+    *, dry_run: bool = False, db: TaskDbSession = TaskiqDepends()
+) -> dict[str, int]:
     """Delete login challenges that expired or were used.
 
     Idempotent; see `documentation/authentication.md#cleanup`.
 
     Args:
+        dry_run: Count without deleting.
         db: The task's database session.
+
+    Returns:
+        The counts for the run record.
     """
     from app.modules.auth import service  # noqa: PLC0415 - the package imports tasks
 
-    deleted, capped = await service.cleanup_ended_login_challenges(db)
-    logger.info("auth.cleanup_done", login_challenges_deleted=deleted, capped=capped)
+    deleted, capped = await service.cleanup_ended_login_challenges(db, dry_run=dry_run)
+    logger.info(
+        "auth.cleanup_done",
+        login_challenges_deleted=deleted,
+        capped=capped,
+        dry_run=dry_run,
+    )
+    return {
+        "login_challenges_deleted": deleted,
+        "capped": int(capped),
+        "dry_run": int(dry_run),
+    }

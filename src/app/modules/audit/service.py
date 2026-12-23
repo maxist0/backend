@@ -279,8 +279,10 @@ def _ref_item(
     ref: _Ref, labels: Mapping[str, Mapping[str, EntityLabel]]
 ) -> AuditRefItem:
     found = None
-    if ref.kind is not None and ref.id is not None:
-        found = labels.get(ref.kind.name, {}).get(ref.id)
+    gone = False
+    if ref.kind is not None and ref.id is not None and ref.kind.name in labels:
+        found = labels[ref.kind.name].get(ref.id)
+        gone = found is None
     return AuditRefItem(
         role=ref.role,
         key=ref.key,
@@ -289,6 +291,7 @@ def _ref_item(
         pseudonym=ref.pseudonym,
         label=found.label if found is not None else None,
         description=found.description if found is not None else None,
+        gone=gone,
     )
 
 

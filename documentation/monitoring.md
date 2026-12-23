@@ -43,6 +43,12 @@ A module adds a metric by defining a `prometheus_client` metric at import and in
 
 taskiq's `PrometheusMiddleware` runs in the worker only and serves `GET /metrics` on `TASKIQ_METRICS_HOST`:`TASKIQ_METRICS_PORT` (default `127.0.0.1:9000`; a container sets `0.0.0.0` so the scraper on the monitoring network can reach it). Metrics, all with a `task_name` label (checked in the installed taskiq 0.13.0): `received_tasks`, `success_tasks`, `found_errors` (every failed attempt, retried ones included), `saved_results` and the `execution_time` histogram.
 
+The worker adds one metric of its own, defined in `src/app/core/jobs/tracking.py` ([redis.md → Dead letters](redis.md#dead-letters)):
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `tasks_dead_lettered_total` | counter | `task_name`, `reason`: `failed`, `retries_exhausted`, `delivery_cap`, `expired` | task messages moved to the dead letters; above 0 needs a look, the admin's dead-letter page lists them |
+
 The worker processes write to prometheus_client's multiprocess directory `PROMETHEUS_MULTIPROC_DIR` (default `<tmp>/taskiq-metrics`, set by `app.worker` before anything imports prometheus_client). The first process to bind the port serves the sum of all processes. The directory must start empty, which a fresh container does. On a shared Linux host the default is a predictable path in `/tmp` (known issue 20).
 
 ## Relay metrics
@@ -53,6 +59,7 @@ The outbox relay (`python -m app.relay`), which also runs the audit sealer, serv
 |---|---|---|
 | `outbox_oldest_unpublished_age_seconds` | gauge | age of the oldest message not yet sent; 0 when the outbox is empty. Growing means the relay or the broker is down |
 | `outbox_messages_sent_total` | counter | messages sent |
+| `job_dispatches_sent_total` | counter | admin replays, "run now" requests and manual starts sent ([outbox.md → Admin dispatches](outbox.md#admin-dispatches)) |
 | `outbox_relay_errors_total` | counter | relay rounds that failed and were retried |
 | `audit_unsealed_oldest_age_seconds` | gauge | age of the oldest audit event not yet chained; 0 when all are sealed. Above a minute means the sealer is down or failing |
 | `audit_events_sealed_total` | counter | audit events chained |
@@ -124,6 +131,9 @@ sum(increase(idempotency_requests_total{outcome="outcome_unknown"}[1h]))
 # arrive faster than 100,000 an hour, so expired rows (and the personal data
 # in stored responses) outlive core.idempotency_retention_hours
 increase(idempotency_cleanup_capped_total[3h]) >= 2
+
+# Task messages that failed for good in the last hour, by task and reason
+sum by (task_name, reason) (increase(tasks_dead_lettered_total[1h]))
 
 # Any reuse of a rotated refresh token
 increase(auth_refresh_token_reuse_total[1h]) > 0

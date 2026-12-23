@@ -4,7 +4,8 @@
 and metrics routes, the routers of every module in `MODULES` under
 `API_PREFIX`, the problem-details error handlers, optional admin) without
 any I/O. The lifespan opens the resources (logging, DB engine, Redis, cache,
-runtime flags and the control loop, taskiq broker) and closes them again,
+the broker's Redis, runtime flags and the control loop, taskiq broker) and
+closes them again,
 also when startup fails half-way.
 `app = create_app()` is the entrypoint for uvicorn, `fastapi run` and
 `run.py`; importing this module requires `ENVIRONMENT` to be set.
@@ -40,10 +41,11 @@ from app.core.idempotency import (
     REPLAYED_HEADER,
     register_idempotency,
 )
+from app.core.jobs import open_state_redis
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestMiddleware
 from app.core.rate_limiting import warn_if_disabled
-from app.core.registry import build_registry, check_route_permissions
+from app.core.registry import admin_prefix, build_registry, check_route_permissions
 from app.core.runtime import ModuleDisabledError, module_guard
 from app.core.tasks import build_broker
 from app.modules import MODULES
@@ -113,6 +115,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         setup_cache(settings)
         stack.push_async_callback(close_cache)
 
+        # The broker's Redis (StateRedis) for the queue state of the admin;
+        # connects on first use, so a down broker Redis fails only that page.
+        app.state.state_redis = open_state_redis(settings)
+        stack.push_async_callback(app.state.state_redis.aclose)
+
         # Runtime flags and settings: first load, then follow every change.
         control = await start_control(
             app.state.registry, session_factory, app.state.redis, settings
@@ -169,11 +176,9 @@ def _include_admin_routers(app: FastAPI, settings: Settings, module: Module) -> 
     """
     if module.admin is None:
         return
-    prefix = f"{settings.API_PREFIX}/admin/{module.name}"
-    if module.name == "admin":
-        # The admin module serves the panel itself (`/admin/manifest`), not a
-        # module's pages, so a second `/admin` segment would only repeat it.
-        prefix = f"{settings.API_PREFIX}/admin"
+    # The admin module serves the panel itself (`/admin/manifest`), not a
+    # module's pages, so a second `/admin` segment would only repeat it.
+    prefix = f"{settings.API_PREFIX}{admin_prefix(module.name)}"
     if module.admin.sign_in_router is not None:
         app.include_router(
             module.admin.sign_in_router, prefix=prefix, include_in_schema=False

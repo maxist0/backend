@@ -25,12 +25,17 @@ class AdminNavItem:
         route: Route of the page in the admin SPA.
         icon: Icon name of the frontend's icon set.
         permission: The permission the admin needs to see the entry.
+        badge: Path of a GET route of the module's admin router, relative
+            to `API_PREFIX` (`/admin/jobs/dead-letters/badge`), that answers
+            `{count, tone}`; the shell polls it with the entry's permission
+            and shows the count. Checked by `build_registry`.
     """
 
     label_key: str
     route: str
     icon: str
     permission: str
+    badge: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

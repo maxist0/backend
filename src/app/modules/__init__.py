@@ -12,6 +12,7 @@ from app.modules import (
     audit,
     auth,
     config,
+    jobs,
     organizations,
     permissions,
     users,
@@ -24,5 +25,6 @@ MODULES: tuple[Module, ...] = (
     organizations.module,
     audit.module,
     config.module,
+    jobs.module,
     admin.module,
 )

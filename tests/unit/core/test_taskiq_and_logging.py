@@ -15,6 +15,7 @@ from taskiq.schedule_sources import LabelScheduleSource
 
 import app.core.audit.cleanup as audit_cleanup
 import app.core.idempotency.cleanup as idempotency_cleanup
+import app.core.jobs.cleanup as jobs_cleanup
 import app.core.outbox.cleanup as outbox_cleanup
 import app.core.tasks as app_tasks
 from app.core.config import get_settings
@@ -28,11 +29,13 @@ CORE_TASK_NAMES = [
     "maintenance.idempotency_cleanup",
     "maintenance.outbox_cleanup",
     "maintenance.audit_retention",
+    "maintenance.jobs_cleanup",
 ]
 HEARTBEAT_CRON = "*/5 * * * *"
 IDEMPOTENCY_CLEANUP_CRON = "23 * * * *"
 OUTBOX_CLEANUP_CRON = "41 4 * * *"
 AUDIT_RETENTION_CRON = "23 4 * * *"
+JOBS_CLEANUP_CRON = "53 4 * * *"
 
 
 def _module_task_names() -> list[str]:
@@ -49,6 +52,7 @@ def test_core_declares_only_its_maintenance_tasks() -> None:
         + declared_tasks(idempotency_cleanup)
         + declared_tasks(outbox_cleanup)
         + declared_tasks(audit_cleanup)
+        + declared_tasks(jobs_cleanup)
     )
 
     assert [t.task_name for t in declared] == CORE_TASK_NAMES
@@ -136,7 +140,11 @@ def test_scheduler_finds_every_declared_schedule() -> None:
         await source.startup()
         return await source.get_schedules()
 
-    schedules = asyncio.run(_schedules())
+    # `tests/jobs_harness.py` declares shared probe tasks at import; a full run
+    # collects it in every worker, so its cron task is part of the shared list.
+    schedules = [
+        s for s in asyncio.run(_schedules()) if not s.task_name.startswith("jobsprobe.")
+    ]
 
     declared = [
         (declared.task_name, entry.get("cron"))
@@ -151,6 +159,7 @@ def test_scheduler_finds_every_declared_schedule() -> None:
             ("maintenance.idempotency_cleanup", IDEMPOTENCY_CLEANUP_CRON),
             ("maintenance.outbox_cleanup", OUTBOX_CLEANUP_CRON),
             ("maintenance.audit_retention", AUDIT_RETENTION_CRON),
+            ("maintenance.jobs_cleanup", JOBS_CLEANUP_CRON),
             *declared,
         ]
     )

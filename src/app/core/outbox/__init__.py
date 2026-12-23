@@ -10,10 +10,16 @@ from app.core.outbox.publish import (
     MESSAGE_ID_LABEL,
     OUTBOX_CHANNEL,
     already_processed,
+    current_request_id,
     publish,
     record_delivery,
 )
-from app.core.outbox.relay import oldest_unpublished_age, relay_batch, relay_pending
+from app.core.outbox.relay import (
+    oldest_unpublished_age,
+    relay_batch,
+    relay_pending,
+    unpublished_count,
+)
 
 __all__ = [
     "MESSAGE_ID_LABEL",
@@ -21,6 +27,7 @@ __all__ = [
     "InboxEntry",
     "OutboxMessage",
     "already_processed",
+    "current_request_id",
     "delete_old_messages",
     "oldest_unpublished_age",
     "outbox_cleanup_task",
@@ -28,4 +35,5 @@ __all__ = [
     "record_delivery",
     "relay_batch",
     "relay_pending",
+    "unpublished_count",
 ]

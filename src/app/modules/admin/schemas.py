@@ -10,6 +10,10 @@ class AdminNavItemResponse(BaseModel):
     route: str = Field(description="Route of the page in the admin panel.")
     icon: str = Field(description="Icon name of the frontend's icon set.")
     permission: str = Field(description="The platform permission the entry needs.")
+    badge: str | None = Field(
+        description="Path of a GET route below the API prefix that answers "
+        "`{count, tone}`; the panel polls it and shows the count. `null`: no badge."
+    )
 
 
 class AdminToolResponse(BaseModel):

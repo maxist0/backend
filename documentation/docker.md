@@ -42,7 +42,7 @@ The image build is hardened, but the deployment is not production-ready yet: the
 
 ## Swarm
 
-`deployment/docker/api/docker-compose.yml` is the production stack: Traefik, Postgres, Redis, a one-shot `migrate` service, the API replicas, the taskiq workers, one scheduler and the taskiq dashboard. The workers run `taskiq worker app.worker:broker`, the scheduler `taskiq scheduler app.worker:scheduler --skip-first-run`, and the API the image's entry point. `deployment/` is git-ignored in this repository.
+`deployment/docker/api/docker-compose.yml` is the production stack: Traefik, Postgres, Redis, a one-shot `migrate` service, the API replicas, the taskiq workers and one scheduler. The taskiq dashboard was removed on 2026-12-22; the admin's Jobs pages replace it. The workers run `taskiq worker app.worker:broker`, the scheduler `taskiq scheduler app.worker:scheduler --skip-first-run`, and the API the image's entry point. `deployment/` is git-ignored in this repository.
 
 ```bash
 docker swarm init                                              # once

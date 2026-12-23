@@ -157,6 +157,7 @@ class TestNav:
             "route": "/admin/notes.edit",
             "icon": "shield",
             "permission": NOTES_WRITE,
+            "badge": None,
         }
 
     def test_a_caller_without_any_permission_sees_no_entries(

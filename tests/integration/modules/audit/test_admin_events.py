@@ -411,6 +411,7 @@ class TestRefs:
                 "pseudonym": event["bob_pseudonym"],
                 "label": "Bob Builder",
                 "description": "bob@example.com",
+                "gone": False,
             },
             {
                 "role": "target",
@@ -420,6 +421,7 @@ class TestRefs:
                 "pseudonym": event["carol_pseudonym"],
                 "label": "carol",
                 "description": "carol@example.com",
+                "gone": False,
             },
             {
                 "role": "org",
@@ -429,6 +431,7 @@ class TestRefs:
                 "pseudonym": None,
                 "label": "Acme",
                 "description": None,
+                "gone": False,
             },
             {
                 "role": "detail",
@@ -438,6 +441,7 @@ class TestRefs:
                 "pseudonym": None,
                 "label": None,
                 "description": None,
+                "gone": False,
             },
         ]
 
@@ -484,6 +488,50 @@ class TestRefs:
             (event["carol"], None),
             (event["org"], None),
         ]
+
+    def test_a_readable_kind_whose_entity_is_gone_says_so(
+        self, client: TestClient, db: Db, admin: Staff
+    ) -> None:
+        insert_event(
+            db,
+            "users.session_revoked",
+            occurred_at=T0,
+            actor_type="system",
+            org_id=str(uuid.uuid7()),
+            details={"session_id": str(uuid.uuid7())},
+        )
+
+        refs = {ref["role"]: ref for ref in self._refs(client, admin)}
+        org, session = refs["org"], refs["detail"]
+
+        assert (org["role"], org["label"], org["gone"]) == ("org", None, True)
+        # `users.session` has no resolver: unknown is not the same as gone.
+        assert (session["label"], session["gone"]) == (None, False)
+
+    def test_gone_needs_the_permission_of_its_kind(
+        self,
+        client: TestClient,
+        db: Db,
+        admin: Staff,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def only_audit(*_: object) -> frozenset[str]:
+            return frozenset({"audit:event.read", "audit:subject.read"})
+
+        monkeypatch.setattr(
+            "app.modules.audit.service.platform_permissions", only_audit
+        )
+        insert_event(
+            db,
+            "users.session_revoked",
+            occurred_at=T0,
+            actor_type="system",
+            org_id=str(uuid.uuid7()),
+            details={},
+        )
+
+        refs = {ref["role"]: ref for ref in self._refs(client, admin)}
+        assert (refs["org"]["label"], refs["org"]["gone"]) == (None, False)
 
     def test_a_forgotten_user_has_no_id(
         self, client: TestClient, db: Db, admin: Staff, event: dict[str, str]

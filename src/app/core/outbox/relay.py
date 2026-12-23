@@ -3,6 +3,8 @@
 The process around it is `app.relay`; see documentation/outbox.md#the-relay.
 """
 
+import time
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -11,6 +13,7 @@ from app.core.logging import get_logger
 from app.core.outbox.models import OutboxMessage
 from app.core.outbox.publish import MESSAGE_ID_LABEL
 from app.core.registry import Registry
+from app.core.tasks import REQUEST_ID_LABEL, with_deadline
 
 logger = get_logger(__name__)
 
@@ -21,6 +24,8 @@ async def relay_batch(db: AsyncSession, registry: Registry, *, limit: int) -> in
     One transaction. The rows stay locked (`SKIP LOCKED` for a second relay)
     until the commit; a failure rolls the batch back and its messages go out
     again, so a subscriber can get a message twice (`already_processed`).
+    Each message carries its outbox id, its request id and a deadline from
+    the task's `max_age_seconds` as labels.
 
     Returns:
         The number of messages handled.
@@ -44,7 +49,10 @@ async def relay_batch(db: AsyncSession, registry: Registry, *, limit: int) -> in
             # A copy: the kicker of a shared task holds the task's own labels
             # dict (taskiq 0.13, brokers/shared_broker.py), so `with_labels`
             # would leave the id on the task for every later `kiq`.
-            kicker.labels = {**kicker.labels, MESSAGE_ID_LABEL: str(message.id)}
+            labels = {**kicker.labels, MESSAGE_ID_LABEL: str(message.id)}
+            if message.request_id is not None:
+                labels[REQUEST_ID_LABEL] = message.request_id
+            kicker.labels = with_deadline(labels, time.time())
             await kicker.kiq(**message.payload)
         message.published_at = utcnow()
     await db.commit()
@@ -80,3 +88,13 @@ async def oldest_unpublished_age(db: AsyncSession) -> float:
         .limit(1)
     )
     return float(oldest) if oldest is not None else 0.0
+
+
+async def unpublished_count(db: AsyncSession) -> int:
+    """The number of outbox messages not yet sent."""
+    count = await db.scalar(
+        select(func.count())
+        .select_from(OutboxMessage)
+        .where(OutboxMessage.published_at.is_(None))
+    )
+    return int(count or 0)

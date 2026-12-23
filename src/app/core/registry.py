@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from types import MappingProxyType, ModuleType
 from typing import Annotated
 
-from fastapi import Depends, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import iter_route_contexts
 from sqladmin import ModelView
@@ -39,9 +39,18 @@ from app.core.contract import (
     RuntimeSetting,
     Subscription,
 )
+from app.core.tasks import (
+    MAX_AGE_LABEL,
+    REDELIVERY_IDLE_MS,
+    TIMEOUT_LABEL,
+    label_seconds,
+)
 
 IDEMPOTENCY_RETENTION_HOURS = "core.idempotency_retention_hours"
 OUTBOX_RETENTION_HOURS = "core.outbox_retention_hours"
+JOB_RUN_RETENTION_DAYS = "core.job_run_retention_days"
+DEAD_LETTER_RETENTION_DAYS = "core.dead_letter_retention_days"
+TASK_MAX_DELIVERIES = "core.task_max_deliveries"
 # The core's own runtime settings, named `core.<setting>`; the module name
 # `core` is reserved for them and the core's audit events.
 CORE_RUNTIME_SETTINGS = (
@@ -63,6 +72,35 @@ CORE_RUNTIME_SETTINGS = (
         default=168,
         minimum=24,
         maximum=8_760,
+    ),
+    RuntimeSetting(
+        name=JOB_RUN_RETENTION_DAYS,
+        description="Days the record of a background task run (status, timing, "
+        "error type, counts) is kept before the daily cleanup deletes it. The "
+        "record holds no task arguments.",
+        default=30,
+        minimum=1,
+        maximum=365,
+    ),
+    RuntimeSetting(
+        name=DEAD_LETTER_RETENTION_DAYS,
+        description="Days a dead letter (a task message that failed for good) is "
+        "kept, open or resolved, before the daily cleanup deletes it. Dead "
+        "letters keep the task arguments, ids that can name users, for the "
+        "replay.",
+        default=90,
+        minimum=7,
+        maximum=365,
+    ),
+    RuntimeSetting(
+        name=TASK_MAX_DELIVERIES,
+        description="Deliveries of one task message (per attempt) before it is "
+        "moved to the dead letters instead of being run again. A worker that "
+        "dies on a message gets it again after 10 minutes; this ends such a "
+        "crash loop.",
+        default=5,
+        minimum=2,
+        maximum=50,
     ),
 )
 
@@ -185,16 +223,7 @@ def build_registry(modules: Iterable[Module]) -> Registry:
             )
 
     for module in modules:
-        if module.admin is None:
-            continue
-        needed = [item.permission for item in module.admin.nav]
-        needed += [job.permission for job in module.admin.jobs]
-        for permission in needed:
-            if permission not in permissions:
-                raise RegistryError(
-                    f"module {module.name!r} names the undeclared permission "
-                    f"{permission!r} in its admin contribution"
-                )
+        _check_admin_contribution(module, permissions)
 
     entities = _by_name(
         "entity kind", [(m, e.name, e) for m in modules for e in m.entities]
@@ -551,26 +580,93 @@ def _check_env_name(setting: RuntimeSetting, seen: dict[str, str]) -> None:
     seen[env_name] = setting.name
 
 
+def _check_admin_contribution(
+    module: Module, permissions: Mapping[str, Permission]
+) -> None:
+    """Every permission an admin contribution names is declared; badges resolve."""
+    if module.admin is None:
+        return
+    needed = [item.permission for item in module.admin.nav]
+    needed += [job.permission for job in module.admin.jobs]
+    for permission in needed:
+        if permission not in permissions:
+            raise RegistryError(
+                f"module {module.name!r} names the undeclared permission "
+                f"{permission!r} in its admin contribution"
+            )
+    for item in module.admin.nav:
+        if item.badge is not None:
+            _check_badge(module.name, item.badge, module.admin.router)
+
+
+def admin_prefix(module: str) -> str:
+    """Where a module's admin router is mounted, relative to `API_PREFIX`."""
+    # The admin module serves the panel itself; see `create_app()`.
+    return "/admin" if module == "admin" else f"/admin/{module}"
+
+
+def _check_badge(module: str, badge: str, router: APIRouter | None) -> None:
+    """A badge names a GET route of the module's own admin router."""
+    prefix = admin_prefix(module)
+    path = badge.removeprefix(prefix)
+    if not badge.startswith(f"{prefix}/") or any(c in badge for c in "?#\\ "):
+        raise RegistryError(
+            f"module {module!r}: badge {badge!r} must be a path under {prefix}/"
+        )
+    found = router is not None and any(
+        context.path == path and "GET" in (context.methods or ())
+        for context in iter_route_contexts(router.routes)
+    )
+    if not found:
+        raise RegistryError(
+            f"module {module!r}: badge {badge!r} names no GET route of its admin router"
+        )
+
+
 def _task_modules(modules: tuple[Module, ...]) -> dict[str, str]:
-    """Map the name of every task a module defines to the module."""
+    """Map the name of every task a module defines to the module; check its labels."""
     result: dict[str, str] = {}
     for module in modules:
-        for task_name in _declared_task_names(module.tasks):
+        for declared in _declared_tasks(module.tasks):
+            task_name = declared.task_name
             if task_name in result:
                 raise RegistryError(f"task {task_name!r} is declared twice")
+            _check_task_labels(task_name, declared.labels)
             result[task_name] = module.name
     return result
 
 
-def _declared_task_names(tasks: ModuleType | None) -> list[str]:
-    """Names of the tasks defined in `tasks`, not of the ones imported into it.
+def _check_task_labels(task_name: str, labels: Mapping[str, object]) -> None:
+    """A positive `max_age_seconds`, and a `timeout` below the redelivery idle time.
+
+    A run longer than `REDELIVERY_IDLE_MS` is handed to a second worker
+    while the first still runs it.
+    """
+    timeout = label_seconds(labels, TIMEOUT_LABEL)
+    if timeout is None or not 0 < timeout < REDELIVERY_IDLE_MS / 1000:
+        raise RegistryError(
+            f"task {task_name!r}: the {TIMEOUT_LABEL!r} label must be a number of "
+            f"seconds above 0 and below {REDELIVERY_IDLE_MS // 1000}"
+        )
+    max_age = label_seconds(labels, MAX_AGE_LABEL)
+    if max_age is None or max_age <= 0:
+        raise RegistryError(
+            f"task {task_name!r}: the {MAX_AGE_LABEL!r} label must be a number of "
+            "seconds above 0"
+        )
+
+
+def _declared_tasks(
+    tasks: ModuleType | None,
+) -> list[AsyncTaskiqDecoratedTask[..., object]]:
+    """The tasks defined in `tasks`, not the ones imported into it.
 
     `app.core.task` keeps the function's `__module__` (`functools.wraps`).
     """
     if tasks is None:
         return []
     return [
-        value.task_name
+        value
         for value in vars(tasks).values()
         if isinstance(value, AsyncTaskiqDecoratedTask)
         and value.original_func.__module__ == tasks.__name__

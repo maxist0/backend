@@ -95,6 +95,9 @@ The built-in settings. The values in the first group were `Settings` fields unti
 | `auth.login_challenge_max_attempts` | 5 | 1..10 | each MFA code tried |
 | `core.idempotency_retention_hours` | 24 | 1..168 | each run of `maintenance.idempotency_cleanup` |
 | `core.outbox_retention_hours` | 168 | 24..8760 | each run of `maintenance.outbox_cleanup` |
+| `core.job_run_retention_days` | 30 | 1..365 | each run of `maintenance.jobs_cleanup`: run records and sent dispatches |
+| `core.dead_letter_retention_days` | 90 | 7..365 | each run of `maintenance.jobs_cleanup`: dead letters, open or resolved ([redis.md](redis.md#dead-letters)) |
+| `core.task_max_deliveries` | 5 | 2..50 | before each task run in the worker: the delivery cap that ends a crash loop ([redis.md](redis.md#dead-letters)) |
 | `config.frontend_analytics_enabled` | false | | public: `GET /api/v1/config` |
 | `config.frontend_log_level` | `warn` | `debug`, `info`, `warn`, `error`, `silent` | public: `GET /api/v1/config` |
 | `organizations.*` | | | [organizations.md](organizations.md) |
@@ -205,6 +208,7 @@ Handlers run one at a time, so two reloads of one process never overlap. A messa
 |---|---|---|
 | `runtime` | PostgreSQL (`runtime_flags`, `runtime_flag_overrides`, `runtime_settings`) | `refresh_runtime`: reloads the snapshot |
 | `log_levels` | the Redis hash `app:log_levels` | `refresh_log_levels`: applies the runtime log levels ([logging.md](logging.md#runtime-log-levels)) |
+| `jobs_pauses` | PostgreSQL (`job_pauses`) | `refresh_pauses`: reloads the process's snapshot of the paused tasks ([redis.md](redis.md#pauses)); a failed reload keeps the old snapshot (`jobs.pauses_reload_failed`) |
 
 ## Kill switches
 
@@ -214,6 +218,7 @@ Every module with `can_disable=True` (the default) gets the flag `module.<name>.
 - `permissions`: its state must stay visible;
 - `audit`: its routes are admin routes, which stay reachable while a module is off, and the trail itself is core (`record_audit`), so the switch would change nothing;
 - `config`: switching it off would take away the switches themselves;
+- `jobs`: its routes are admin routes, which stay reachable while a module is off, and the tracking is core; a switch would only stop the task that ends expired pauses;
 - `admin`: without it the admin panel cannot be used.
 
 While the switch is off:

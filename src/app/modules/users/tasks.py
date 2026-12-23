@@ -166,19 +166,25 @@ async def send_mfa_disabled_notice_task(
     retry_on_error=True,
     schedule=[{"cron": CLEANUP_CRON}],
 )
-async def cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
+async def cleanup_task(
+    *, dry_run: bool = False, db: TaskDbSession = TaskiqDepends()
+) -> dict[str, int]:
     """Delete ended sessions, closed email tokens and stale MFA setups.
 
     Idempotent; see `documentation/authentication.md#cleanup`.
 
     Args:
+        dry_run: Count without deleting.
         db: The task's database session.
+
+    Returns:
+        The counts for the run record.
     """
     from app.modules.users import service  # noqa: PLC0415 - the package imports tasks
 
     retention_days = runtime_setting(service.CLEANUP_RETENTION_DAYS, int)
     result = await service.cleanup_ended_account_records(
-        db, timedelta(days=retention_days)
+        db, timedelta(days=retention_days), dry_run=dry_run
     )
     logger.info(
         "users.cleanup_done",
@@ -187,4 +193,12 @@ async def cleanup_task(db: TaskDbSession = TaskiqDepends()) -> None:
         pending_mfa_methods_deleted=result.pending_mfa_methods_deleted,
         capped=result.capped,
         retention_days=retention_days,
+        dry_run=dry_run,
     )
+    return {
+        "sessions_deleted": result.sessions_deleted,
+        "email_tokens_deleted": result.email_tokens_deleted,
+        "pending_mfa_methods_deleted": result.pending_mfa_methods_deleted,
+        "capped": int(result.capped),
+        "dry_run": int(dry_run),
+    }

@@ -516,12 +516,36 @@ Built in slices, each reviewed before the next (owner decision of 2026-12-12, [A
 
 ### M2.1 `jobs`
 
-- [ ] A taskiq middleware writes each run to `job_runs` (task name, status, attempts, start, end, error type; never arguments) and the live state to the state Redis. Retention 30 days.
-- [ ] Dead-letter queue: taskiq-redis 1.2.4 has none and no delivery cap; its stream broker reclaims an unacknowledged message after `idle_timeout` (10 minutes) without counting. The middleware counts deliveries per message id in the state Redis and, after a maximum, moves the message to `dead_letters` and acknowledges it (known issue 21). Retry schedules get an expiry (known issues 22 and 24).
-- [ ] Cron overview from the task labels; pause and resume per cron task.
-- [ ] Manual trigger only for tasks listed in an `AdminJob` with a Pydantic params model; audited; step-up.
-- [ ] The public `taskiq-dashboard` service is removed.
-- *A task that crashes the worker on every attempt lands in the dead-letter queue after the cap and alerts.*
+Stays on taskiq; a switch to another Redis library or a PostgreSQL queue was weighed and rejected on 2026-12-22 ([ADR 0035](adr/0035-job-tracking-dead-letters-and-the-jobs-module.md)). The mechanism is core (`app.core.jobs`, core tables `job_runs`, `dead_letters`, `job_dispatches`, `job_pauses`); the admin API and pages are the module `jobs`, registered after `config`. Owner decisions of 2026-12-22: every final failure is a dead letter; dead letters are kept 90 days, open or resolved; `support` reads, only `admin` changes, with step-up and a reason; every change is audited; one page per view as sidebar entries, no tabs; polling, no server push.
+
+Core (built 2026-12-22; as-built notes in [ADR 0035 → Amendment 2026-12-22](adr/0035-job-tracking-dead-letters-and-the-jobs-module.md#amendment-2026-12-22-as-built), mechanism in [redis.md → Job tracking](redis.md#job-tracking)):
+
+- [x] A worker-only middleware writes each run to `job_runs` (task id, task name, module, status, attempt, delivery, outbox message id, request id, worker, start, end, duration, error type, optional summary; never arguments or error messages), in its own session. Retention `core.job_run_retention_days` (30).
+- [x] Dead-letter queue (known issue 21, closed): deliveries counted per task id in the state Redis; a message goes to `dead_letters` and is acknowledged on `failed` (non-transient), `retries_exhausted`, `delivery_cap` (`core.task_max_deliveries`, 5) or `expired`. Arguments kept for the replay (ids only). Retention `core.dead_letter_retention_days` (90). The `task()` wrapper skips a capped or expired run through a context variable; taskiq 0.13 runs `pre_execute`, the task and `post_execute` in one coroutine, as checked.
+- [x] Dispatch for replay, run now and manual starts: through the table `job_dispatches`, which the relay sends, not through an outbox topic (the registry builds subscriptions only from module topics); a replay keeps the original outbox message id (inbox deduplication).
+- [x] Deadlines: the relay sets a deadline from the task label `max_age_seconds` (default one day); retry schedule keys expire a day past it (known issue 24, closed).
+- [x] Overdue retries are stored again under a new id on every scheduler update (subclass of `ListRedisScheduleSource`, known issue 22, closed; the cause was taskiq's scheduler loop, which does not send a schedule id twice).
+- [x] Default timeout per task (300 s) through taskiq's `timeout` label, counted as a transient error; `build_registry` refuses a module task with one at or above the redelivery idle time.
+- [x] Presence of every worker process and of the scheduler in the state Redis; a second scheduler shows as a warning.
+- [x] Pauses per cron task in `job_pauses`, optionally until a time, applied through the control channel kind `jobs_pauses`; a paused run is recorded as `skipped_paused`; the module cron `jobs.end_expired_pauses` ends expired pauses.
+- [x] `request_id` column on the outbox, set by `publish`, carried into the task's log context and `job_runs`.
+- [x] Task summaries: a task may return `dict[str, int]`, stored in `job_runs.summary`; the cleanup tasks take `dry_run`.
+- [x] Contract: `AdminNavItem.badge` (a module admin route answering `{count, tone}`, polled by the shell every 60 s); `AdminJob` is read by `jobs`.
+- [x] Metrics `tasks_dead_lettered_total{task_name,reason}` (worker) and `job_dispatches_sent_total` (relay).
+
+Module `jobs` (`/api/v1/admin/jobs`; permissions `jobs:job.read` for `admin` and `support`, `jobs:job.manage` for `admin`, sensitive, with a reason; built 2026-12-22):
+
+- [x] Overview: stream length, in flight and oldest idle, waiting retries and the next one, outbox lag, open dead letters, failure rate 24 h, throughput per hour, workers and scheduler. Without the broker's Redis it answers 200 with `state_available: false` and shows the PostgreSQL parts.
+- [x] Runs: cursor pages with filters (task, status, time); the attempts of one task id as a timeline with request id.
+- [x] Dead letters: detail, replay, bulk replay per task (at most 100 per call), discard; badge with the open count.
+- [x] Schedules from the task labels: cron expression, next three runs (`pycron`), last run; pause, resume, run now. `jobs.end_expired_pauses` cannot be paused (`pausable: false`).
+- [x] Manual starts of the declared `AdminJob`s with the JSON schema of the params model (no built-in module declares one yet).
+- [x] Task catalogue: module, labels, subscribed topics, kill switch, runs, failure rate, p50 and p95 duration, last success and failure (24 h, 7 days).
+- [x] Audit events: `jobs.dead_letter_replayed`, `jobs.dead_letter_discarded`, `jobs.schedule_paused`, `jobs.schedule_resumed` (an automatic end with the system as actor), `jobs.schedule_run_requested`, `jobs.job_started`.
+- [ ] Frontend: pages `/admin/jobs` (overview), `/runs`, `/dead-letters`, `/schedules`, `/manual`, `/tasks` as sidebar entries under "Jobs" in the operations area; shared data table, status badges, drawer, toast per action, step-up and reason dialog; polling (overview 5 s, tables 15 s, only while visible). The pages and the sidebar badge are built; the check in the browser against the running backend, in light and dark, is still to do.
+- [x] Not offered: purging the stream, editing arguments, starting tasks that are neither an `AdminJob` nor a cron task, priorities or several queues.
+- [x] The public `taskiq-dashboard` service and its volume are removed from the Swarm stack (owner approval 2026-12-22; `deployment/` is git-ignored, so the change is not in this repository's history).
+- *A task that crashes the worker on every attempt lands in the dead-letter queue after the cap, shows on the badge and can be replayed; every replay, discard, pause and start appears in the audit trail.*
 
 ### M2.2 `config`
 
@@ -640,7 +664,7 @@ The deployment files move from the git-ignored `deployment/` folder into the `in
 - [ ] Post-quantum: Traefik negotiates the hybrid key exchange X25519MLKEM768 by default with TLS 1.3 clients through Go's defaults; setting `curvePreferences` replaces that list, so leave it unset or list X25519MLKEM768 first. Post-quantum certificates do not exist yet (Let's Encrypt plans Merkle Tree Certificates for 2027).
 - [ ] ForwardAuth with `maxBodySize` and `maxResponseBodySize` set.
 - [ ] Rate-limit middleware per address with an IPv6 /64 or /48 grouping; `respondingTimeouts`; access log without query strings.
-- [ ] Routers: `/api` without the strip that hands the app `/v1/...` (README Phase 2); nothing public for `/docs`, `/openapi.json`, `/metrics`, `/health/startup`, `/health/ready`, `/admin`, `/sqladmin` or the taskiq dashboard (known issue 19).
+- [ ] Routers: `/api` without the strip that hands the app `/v1/...` (README Phase 2); nothing public for `/docs`, `/openapi.json`, `/metrics`, `/health/startup`, `/health/ready`, `/admin` or `/sqladmin` (known issue 19; the taskiq dashboard is gone since 2026-12-22).
 - [ ] `FRONTEND_URL`, `CORS_ORIGINS` and `FORWARDED_ALLOW_IPS` set in the stack (known issue 30).
 - [ ] The frontend is served by a small static server container; Traefik itself serves no files (frontend decision F6 needs this correction).
 - *SSL Labs grade A+; `/metrics` from the internet answers 404.*
@@ -742,8 +766,8 @@ Starts when there are at least three servers. Then: Swarm with three managers, P
 | 17 locked-account timing, 23 forgot-password timing | stays open; rate limits mitigate; revisit with M1.3 |
 | 19 `/health/ready` public | I2 |
 | 20 shared `/tmp` metrics directory | I3 |
-| 21 no dead-letter queue | M2.1 |
-| 22, 24 retry schedules | M2.1 |
+| 21 no dead-letter queue | M2.1, closed 2026-12-22 |
+| 22, 24 retry schedules | M2.1, closed 2026-12-22 |
 | 30 stack without `FRONTEND_URL`, `CORS_ORIGINS`, `FORWARDED_ALLOW_IPS` | I2 |
 | 35, 36 idempotency edge cases | M0.8 (request timeout), M1.3 (API-key principal) |
 | 37 idempotent responses with personal data | M1.4 |

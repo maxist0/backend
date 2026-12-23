@@ -29,6 +29,9 @@ class OutboxMessage(UUIDPrimaryKey, CreatedAt, Base):
     # Ids only, as strings: the subscribed tasks get them as keyword arguments.
     payload: Mapped[dict[str, str]] = mapped_column(JSONB)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The request that published it; the relay passes it to the task's log
+    # context and run record.
+    request_id: Mapped[str | None] = mapped_column(String(128))
 
 
 class InboxEntry(Base):

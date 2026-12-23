@@ -54,15 +54,27 @@ async def send_invitation_task(
     retry_on_error=True,
     schedule=[{"cron": CLEANUP_CRON}],
 )
-async def cleanup_invitations_task(db: TaskDbSession = TaskiqDepends()) -> None:
+async def cleanup_invitations_task(
+    *, dry_run: bool = False, db: TaskDbSession = TaskiqDepends()
+) -> dict[str, int]:
     """Delete invitations that ended or expired more than 30 days ago.
 
     Idempotent; see documentation/organizations.md#invitations.
 
     Args:
+        dry_run: Count without deleting.
         db: The task's database session.
+
+    Returns:
+        The counts for the run record.
     """
     from app.modules.organizations import service  # noqa: PLC0415 - the package imports tasks
 
-    deleted, capped = await service.cleanup_invitations(db)
-    logger.info("organizations.invitations_cleaned", deleted=deleted, capped=capped)
+    deleted, capped = await service.cleanup_invitations(db, dry_run=dry_run)
+    logger.info(
+        "organizations.invitations_cleaned",
+        deleted=deleted,
+        capped=capped,
+        dry_run=dry_run,
+    )
+    return {"deleted": deleted, "capped": int(capped), "dry_run": int(dry_run)}

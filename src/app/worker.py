@@ -7,14 +7,15 @@
 Importing this module builds the broker from `get_settings()` (so
 `ENVIRONMENT` must be set) and makes it the default broker of the shared
 tasks. Importing `app.modules` registers every module's tasks
-(`Module.tasks`); the core's own tasks come with `app.core.tasks`. Logging,
-the task database and the runtime flags (with their control loop) are set up
-per worker process in the `WORKER_STARTUP` hooks, not here.
+(`Module.tasks`); the core's own tasks come with `app.core`. Logging, the
+task database, the runtime flags (with their control loop) and the worker's
+presence are set up per worker process in the `WORKER_STARTUP` hooks, not
+here.
 
-The worker broker carries the retry and Prometheus middlewares; the API
-builds its own broker without them. `python -m app.worker` exists for
-Windows, where the `taskiq worker` CLI runs on the ProactorEventLoop that
-psycopg cannot use.
+The worker broker carries the job tracking, retry and Prometheus
+middlewares; the API builds its own broker without them.
+`python -m app.worker` exists for Windows, where the `taskiq worker` CLI
+runs on the ProactorEventLoop that psycopg cannot use.
 """
 
 import asyncio
@@ -43,6 +44,13 @@ METRICS_DIR.mkdir(parents=True, exist_ok=True)
 from app.core import get_settings  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
 from app.core.cache import close_redis, open_redis  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
 from app.core.control import start_control, stop_control  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
+from app.core.jobs import (  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
+    JobTrackingMiddleware,
+    WorkerPresence,
+    open_state_redis,
+    run_presence_loop,
+    stop_presence,
+)
 from app.core.registry import build_registry  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
 from app.core.tasks import (  # noqa: E402 - after PROMETHEUS_MULTIPROC_DIR
     build_retry_source,
@@ -54,6 +62,7 @@ from app.modules import MODULES  # noqa: E402 - after the env var; registers eve
 
 _STATE_CONTROL_REDIS = "control_redis"
 _STATE_CONTROL_TASK = "control_task"
+_STATE_PRESENCE_TASK = "presence_task"
 
 
 async def start_worker_control(state: TaskiqState) -> None:
@@ -83,12 +92,38 @@ async def stop_worker_control(state: TaskiqState) -> None:
         await close_redis(client)
 
 
+async def start_worker_presence(state: TaskiqState) -> None:
+    """Write this process's presence and count deliveries (`WORKER_STARTUP`)."""
+    presence.start(open_state_redis(get_settings()))
+    state[_STATE_PRESENCE_TASK] = asyncio.create_task(
+        run_presence_loop(presence), name="worker-presence"
+    )
+
+
+async def stop_worker_presence(state: TaskiqState) -> None:
+    """Delete the presence key and close the client (`WORKER_SHUTDOWN`)."""
+    task = state.pop(_STATE_PRESENCE_TASK, None)
+    if task is not None:
+        await stop_presence(presence, task)
+    if presence.client is not None:
+        await presence.client.aclose()
+        presence.client = None
+
+
 # The same checks as the API's: a broken module declaration stops the worker.
 registry = build_registry(MODULES)
 _settings = get_settings()
+presence = WorkerPresence(version=_settings.APP_VERSION)
 retry_source = build_retry_source(_settings)
-broker = build_worker_broker(_settings, retry_source, METRICS_DIR)
+broker = build_worker_broker(
+    _settings,
+    retry_source,
+    METRICS_DIR,
+    tracking=JobTrackingMiddleware(registry, presence),
+)
 broker.add_event_handler(TaskiqEvents.WORKER_STARTUP, start_worker_control)
+broker.add_event_handler(TaskiqEvents.WORKER_STARTUP, start_worker_presence)
+broker.add_event_handler(TaskiqEvents.WORKER_SHUTDOWN, stop_worker_presence)
 broker.add_event_handler(TaskiqEvents.WORKER_SHUTDOWN, stop_worker_control)
 async_shared_broker.default_broker(broker)
 scheduler = build_scheduler(broker, retry_source)

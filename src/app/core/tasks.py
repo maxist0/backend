@@ -6,16 +6,24 @@ API lifespan) build the broker and import the module tasks; this file never does
 """
 
 import asyncio
+import datetime as dt
 import functools
+import json
+import os
+import socket
 import time
+import uuid
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
     Callable,
     Coroutine,
+    Mapping,
 )
 from contextlib import asynccontextmanager
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, override
 
@@ -29,9 +37,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from taskiq import (
     AckableMessage,
     AsyncBroker,
+    ScheduledTask,
     ScheduleSource,
     TaskiqDepends,
     TaskiqEvents,
+    TaskiqMiddleware,
     TaskiqScheduler,
     TaskiqState,
     async_shared_broker,
@@ -93,6 +103,42 @@ TASK_RESULT_TTL_SECONDS = 3_600
 # retries would never be found again.
 RETRY_SCHEDULE_PREFIX = "taskiq_retry"
 
+# taskiq-redis' default group name, named here because the queue state
+# (`app.core.jobs.read_queue_state`) reads the group's pending entries.
+TASK_CONSUMER_GROUP = "taskiq"
+
+# Labels of a task message. `timeout` is taskiq's own (receiver.py wraps the
+# run in `anyio.fail_after`); the others are read by `app.core.jobs`.
+TIMEOUT_LABEL = "timeout"
+MAX_AGE_LABEL = "max_age_seconds"
+# Unix time after which a run is dead-lettered as `expired`; set by the relay.
+DEADLINE_LABEL = "job_deadline"
+# A "run now" from the admin: the run passes a pause of its task.
+FORCE_LABEL = "job_force"
+# The request that published the message; bound into the task's log context.
+REQUEST_ID_LABEL = "request_id"
+# The `job_dispatches` row an admin's replay or start sent; set by the relay
+# and stored in `job_runs.dispatch_id`. A retry keeps it with the other labels.
+DISPATCH_ID_LABEL = "job_dispatch_id"
+
+# Every task gets these unless it sets its own. The timeout must stay below
+# REDELIVERY_IDLE_MS, or a slow run is handed to a second worker while the
+# first still runs; `build_registry` refuses a module task that breaks it.
+DEFAULT_TASK_TIMEOUT_SECONDS = 300
+# How long after the relay sent it a message may still run; a mail older
+# than a day is no use (its link has expired).
+DEFAULT_TASK_MAX_AGE_SECONDS = 86_400
+
+# A retry schedule is kept this long past its message's deadline, so a late
+# run still reaches the worker and is dead-lettered as `expired` instead of
+# vanishing; after that the keys expire (Redis memory stays bounded).
+RETRY_SCHEDULE_GRACE_SECONDS = 86_400
+
+# The scheduler writes `<prefix>:<instance>` on every schedule update (once
+# a minute); `app.core.jobs.read_queue_state` reports two live ones.
+SCHEDULER_PRESENCE_PREFIX = "jobs:scheduler"
+SCHEDULER_PRESENCE_TTL_SECONDS = 180
+
 
 class TransientTaskError(Exception):
     """A task failed for a reason that may pass (network, a busy server).
@@ -112,6 +158,11 @@ class TaskDatabaseError(RuntimeError):
 
 class TransientTaskDatabaseError(TaskDatabaseError, TransientTaskError):
     """A database error that may pass (lost connection, deadlock); retried."""
+
+
+# What the retry middleware retries: `TimeoutError` is what taskiq raises
+# for a run past its `timeout` label (`anyio.fail_after`, receiver.py).
+TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (TransientTaskError, TimeoutError)
 
 
 # PostgreSQL error codes (Appendix A of the PostgreSQL documentation):
@@ -180,6 +231,82 @@ def set_task_gate(allows: Callable[[str], bool] | None) -> None:
     _gate.allows = allows
 
 
+class SkipReason(StrEnum):
+    """Why the tracking middleware stops a run before it starts."""
+
+    PAUSED = "paused"
+    DELIVERY_CAP = "delivery_cap"
+    EXPIRED = "expired"
+
+
+@dataclass(slots=True)
+class RunGate:
+    """The tracking middleware's decision for one message, and what the run saw.
+
+    Attributes:
+        task_name: The message's task; a task called inside another's run
+            does not take its gate.
+        skip: Set when the run must not start.
+        skipped_disabled: Set by the run when its module's kill switch is off.
+    """
+
+    task_name: str
+    skip: SkipReason | None = None
+    skipped_disabled: bool = False
+
+
+# taskiq 0.13 runs a message's `pre_execute`, the task and `post_execute` in
+# one coroutine (receiver.py `callback` awaits `run_task`, which awaits the
+# task), so a value set in `pre_execute` is visible in `run` below.
+_run_gate: ContextVar[RunGate | None] = ContextVar("task_run_gate", default=None)
+
+
+def open_run_gate(gate: RunGate) -> Token[RunGate | None]:
+    """Make `gate` the current message's gate; returns its reset token."""
+    return _run_gate.set(gate)
+
+
+def close_run_gate(token: Token[RunGate | None]) -> None:
+    """Restore the gate that was current before `open_run_gate`."""
+    _run_gate.reset(token)
+
+
+def _gate_of(task_name: str) -> RunGate | None:
+    gate = _run_gate.get()
+    return gate if gate is not None and gate.task_name == task_name else None
+
+
+def label_seconds(labels: Mapping[str, Any], name: str) -> float | None:
+    """A numeric label as float; None when it is missing or not a number.
+
+    Labels arrive as strings after the message's JSON round trip.
+    """
+    value = labels.get(name)
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(str(value))
+    except ValueError:
+        return None
+
+
+def with_deadline(labels: Mapping[str, Any], now: float) -> dict[str, Any]:
+    """`labels` with a fresh deadline: `now` plus the task's `max_age_seconds`.
+
+    Set by the relay when it sends a message (an outbox message or an admin
+    dispatch); a run past it is dead-lettered as `expired`.
+
+    Args:
+        labels: The task's labels, with the message's own on top.
+        now: The current Unix time.
+
+    Returns:
+        A copy of `labels` with `DEADLINE_LABEL` as whole seconds.
+    """
+    max_age = label_seconds(labels, MAX_AGE_LABEL) or DEFAULT_TASK_MAX_AGE_SECONDS
+    return {**labels, DEADLINE_LABEL: int(now + max_age)}
+
+
 def task[**P, R](
     task_name: str | None = None,
     **labels: object,
@@ -191,16 +318,20 @@ def task[**P, R](
 
     taskiq's shared task decorator around a wrapper that replaces database
     errors by `task_database_error(exc)`; other exceptions pass unchanged.
-    While the kill switch of the task's module is off, a run does nothing
-    and returns None. A module subscribes the task to an outbox topic
-    (`Subscription`); services publish the topic instead of calling `kiq()`
-    (documentation/outbox.md).
+    While the kill switch of the task's module is off, or the worker's
+    tracking middleware stopped the message (paused, delivery cap, past its
+    deadline), a run does nothing and returns None. A module subscribes the
+    task to an outbox topic (`Subscription`); services publish the topic
+    instead of calling `kiq()` (documentation/outbox.md).
 
     Args:
         task_name: The task's name in messages; renaming it strands queued
             messages.
         **labels: taskiq labels, for example `retry_on_error=True` or
-            `schedule=[{"cron": "*/5 * * * *"}]`.
+            `schedule=[{"cron": "*/5 * * * *"}]`. `timeout` (seconds, default
+            `DEFAULT_TASK_TIMEOUT_SECONDS`) and `max_age_seconds` (default
+            `DEFAULT_TASK_MAX_AGE_SECONDS`) are set unless given. A task
+            may return a `dict[str, int]` of counts; the run record keeps it.
 
     Returns:
         The decorator.
@@ -213,10 +344,18 @@ def task[**P, R](
         # typing of `kiq()` work as without the wrapper.
         @functools.wraps(func)
         async def run(*args: P.args, **kwargs: P.kwargs) -> R | None:
+            gate = _gate_of(name)
+            if gate is not None and gate.skip is not None:
+                # A paused cron task skips every tick; that is no warning.
+                log = logger.info if gate.skip is SkipReason.PAUSED else logger.warning
+                log("task.skipped", task_name=name, reason=gate.skip.value)
+                return None
             if _gate.allows is not None and not _gate.allows(name):
                 # The message is gone: a switched-off module drops its work.
                 TASKS_SKIPPED.labels(task_name=name).inc()
                 logger.warning("task.skipped_module_disabled", task_name=name)
+                if gate is not None:
+                    gate.skipped_disabled = True
                 return None
             try:
                 return await func(*args, **kwargs)
@@ -227,7 +366,14 @@ def task[**P, R](
             raise error
 
         decorated: AsyncTaskiqDecoratedTask[P, Coroutine[Any, Any, R | None]] = (
-            async_shared_broker.task(task_name, **labels)(run)
+            async_shared_broker.task(
+                task_name,
+                **{
+                    TIMEOUT_LABEL: DEFAULT_TASK_TIMEOUT_SECONDS,
+                    MAX_AGE_LABEL: DEFAULT_TASK_MAX_AGE_SECONDS,
+                    **labels,
+                },
+            )(run)
         )
         name = decorated.task_name
         return decorated
@@ -421,6 +567,7 @@ def build_broker(settings: Settings) -> AsyncBroker:
         # `$`, entries added before the group exists (for example after
         # Redis lost its data) would never be delivered.
         consumer_id="0",
+        consumer_group_name=TASK_CONSUMER_GROUP,
         xread_block=XREAD_BLOCK_MS,
         maxlen=TASK_STREAM_MAXLEN,
         approximate=True,
@@ -441,7 +588,135 @@ def build_broker(settings: Settings) -> AsyncBroker:
     return broker
 
 
-def build_retry_source(settings: Settings) -> ListRedisScheduleSource:
+def retry_schedule_ttl(schedule: ScheduledTask, now: float) -> int:
+    """Seconds a retry schedule's keys live: past its deadline plus the grace.
+
+    A message the relay never sent has no deadline; its age then counts from
+    now (the task's `max_age_seconds`).
+    """
+    deadline = label_seconds(schedule.labels, DEADLINE_LABEL)
+    if deadline is None:
+        max_age = label_seconds(schedule.labels, MAX_AGE_LABEL)
+        deadline = now + (max_age or DEFAULT_TASK_MAX_AGE_SECONDS)
+    return max(int(deadline - now), 0) + RETRY_SCHEDULE_GRACE_SECONDS
+
+
+def renewed_schedule(schedule: ScheduledTask, now: float) -> ScheduledTask:
+    """An overdue retry under a new id, with a deadline if it had none.
+
+    The deadline is fixed at the first renewal, so the keys' expiry
+    (`retry_schedule_ttl`) stops moving and a retry that is never sent
+    expires instead of being renewed every minute.
+    """
+    labels = schedule.labels
+    if DEADLINE_LABEL not in labels:
+        labels = with_deadline(labels, now)
+    return schedule.model_copy(
+        update={"schedule_id": uuid.uuid4().hex, "labels": labels}
+    )
+
+
+def overdue_before(now: dt.datetime) -> dt.datetime:
+    """Time keys before this minute were due in an earlier schedule update.
+
+    A one-off schedule still stored under such a key was returned by an
+    earlier `get_schedules` and not sent (a failed send) or the scheduler
+    was down.
+    """
+    return now.replace(second=0, microsecond=0) - dt.timedelta(minutes=1)
+
+
+def _text(value: bytes | str) -> str:
+    return value.decode() if isinstance(value, bytes) else value
+
+
+def _bytes(value: bytes | str) -> bytes:
+    return value.encode() if isinstance(value, str) else value
+
+
+class OverdueListScheduleSource(ListRedisScheduleSource):
+    """The retry schedules, with expiring keys, overdue resends and presence.
+
+    * Each schedule's keys expire `retry_schedule_ttl` after it is added, so
+      Redis does not keep retries of long-dead messages.
+    * taskiq's scheduler loop remembers a sent one-off schedule by id
+      (`SchedulerLoop.time_tasks_last_run`, taskiq 0.13 cli/scheduler/run.py)
+      and never sends that id again while the source still returns it, so a
+      failed send is lost until a restart. An overdue schedule is stored
+      again under a new id, which the loop sends at its next update.
+    * Every `get_schedules` (the scheduler's update, once a minute) writes
+      this scheduler's presence key.
+    """
+
+    _instance_id: str | None = None
+
+    @override
+    async def add_schedule(self, schedule: ScheduledTask) -> None:
+        await super().add_schedule(schedule)
+        if schedule.time is None:
+            return
+        ttl = retry_schedule_ttl(schedule, time.time())
+        async with Redis(connection_pool=self._connection_pool) as redis_conn:
+            pipe = redis_conn.pipeline(transaction=False)
+            pipe.expire(self._get_data_key(schedule.schedule_id), ttl)
+            # The time list holds several schedules: set an expiry once, then
+            # only lengthen it (EXPIRE GT treats "no expiry" as infinite).
+            time_key = self._get_time_key(schedule.time)
+            pipe.expire(time_key, ttl, nx=True)
+            pipe.expire(time_key, ttl, gt=True)
+            await pipe.execute()
+
+    @override
+    async def get_schedules(self) -> list[ScheduledTask]:
+        await self._renew_overdue()
+        await self._write_presence()
+        return await super().get_schedules()
+
+    async def _renew_overdue(self) -> None:
+        cutoff = overdue_before(dt.datetime.now(dt.UTC))
+        async with Redis(connection_pool=self._connection_pool) as redis_conn:
+            async for raw_key in redis_conn.scan_iter(f"{self._prefix}:time:*"):
+                key = _text(raw_key)
+                key_time = self._parse_time_key(key)
+                if key_time is None or key_time >= cutoff:
+                    continue
+                for raw_id in await redis_conn.lrange(key, 0, -1):
+                    schedule_id = _text(raw_id)
+                    raw = await redis_conn.getdel(self._get_data_key(schedule_id))
+                    await redis_conn.lrem(key, 0, schedule_id)
+                    if raw is None:
+                        continue
+                    schedule = ScheduledTask.model_validate(
+                        self._serializer.loadb(_bytes(raw))
+                    )
+                    await self.add_schedule(renewed_schedule(schedule, time.time()))
+                    logger.warning(
+                        "taskiq.retry_schedule_renewed", task_name=schedule.task_name
+                    )
+
+    async def _write_presence(self) -> None:
+        if self._instance_id is None:
+            self._instance_id = f"{socket.gethostname()}:{os.getpid()}"
+        payload = json.dumps(
+            {
+                "id": self._instance_id,
+                "last_tick_at": dt.datetime.now(dt.UTC).isoformat(),
+            }
+        )
+        try:
+            async with Redis(connection_pool=self._connection_pool) as redis_conn:
+                await redis_conn.set(
+                    f"{SCHEDULER_PRESENCE_PREFIX}:{self._instance_id}",
+                    payload,
+                    ex=SCHEDULER_PRESENCE_TTL_SECONDS,
+                )
+        except redis.exceptions.RedisError as exc:
+            logger.warning(
+                "taskiq.scheduler_presence_failed", error_type=type(exc).__name__
+            )
+
+
+def build_retry_source(settings: Settings) -> OverdueListScheduleSource:
     """Build the Redis schedule source that holds delayed retries.
 
     The worker's retry middleware writes to it, the scheduler reads it.
@@ -454,7 +729,7 @@ def build_retry_source(settings: Settings) -> ListRedisScheduleSource:
     """
     # JSON instead of the default pickle: the scheduler loads these values,
     # and unpickling lets anyone who can write to Redis run code.
-    return ListRedisScheduleSource(
+    return OverdueListScheduleSource(
         settings.TASKIQ_BROKER_URL,
         prefix=RETRY_SCHEDULE_PREFIX,
         serializer=JSONSerializer(),
@@ -464,11 +739,12 @@ def build_retry_source(settings: Settings) -> ListRedisScheduleSource:
 def build_retry_middleware(
     settings: Settings, retry_source: ScheduleSource
 ) -> SmartRetryMiddleware:
-    """Build the middleware that retries tasks failing with `TransientTaskError`.
+    """Build the middleware that retries tasks failing with a transient error.
 
-    Only tasks labelled `retry_on_error=True`; a retry is a one-off schedule
-    in `retry_source` (without one taskiq would re-send at once with a
-    `delay` label the Redis brokers ignore).
+    Transient are `TransientTaskError` and `TimeoutError` (a run past its
+    `timeout` label). Only tasks labelled `retry_on_error=True`; a retry is
+    a one-off schedule in `retry_source` (without one taskiq would re-send
+    at once with a `delay` label the Redis brokers ignore).
 
     Args:
         settings: Process settings with `TASKIQ_RETRY_COUNT` and
@@ -486,14 +762,18 @@ def build_retry_middleware(
         # not reach the recovering server in the same instant.
         use_jitter=True,
         schedule_source=retry_source,
-        types_of_exceptions=(TransientTaskError,),
+        types_of_exceptions=TRANSIENT_ERRORS,
     )
 
 
 def build_worker_broker(
-    settings: Settings, retry_source: ScheduleSource, metrics_dir: Path
+    settings: Settings,
+    retry_source: ScheduleSource,
+    metrics_dir: Path,
+    *,
+    tracking: TaskiqMiddleware,
 ) -> AsyncBroker:
-    """Build the worker's broker: `build_broker` plus retries and metrics.
+    """Build the worker's broker: `build_broker` plus tracking, retries and metrics.
 
     Only the worker may call this: building `PrometheusMiddleware` would
     switch an API process's `/metrics` to multiprocess mode. See
@@ -503,17 +783,24 @@ def build_worker_broker(
         settings: Process settings with the `TASKIQ_*` values.
         retry_source: Where delayed retries are stored (`build_retry_source`).
         metrics_dir: prometheus_client's multiprocess directory.
+        tracking: The job tracking middleware (`app.core.jobs`), which this
+            file cannot import.
 
     Returns:
-        The broker with the retry and Prometheus middlewares, and the
-        logging hook for the scheduler process as well.
+        The broker with the tracking, retry and Prometheus middlewares, and
+        the logging hook for the scheduler process as well.
     """
     broker = build_broker(settings)
     # The scheduler builds this broker too, but it is not a worker process,
     # so it fires CLIENT_STARTUP. Without logging set up there, taskiq's
     # kicker would log task arguments at DEBUG (taskiq/kicker.py, `kiq`).
     broker.add_event_handler(TaskiqEvents.CLIENT_STARTUP, configure_worker_logging)
+    # Tracking first: taskiq calls `pre_execute` in this order, so the
+    # delivery is counted and the run gated before anything else. Every
+    # `on_error` runs inside `run_task`, before any `post_execute`
+    # (receiver.py), so its `post_execute` sees the retry decision.
     broker.add_middlewares(
+        tracking,
         build_retry_middleware(settings, retry_source),
         PrometheusMiddleware(
             metrics_path=metrics_dir,

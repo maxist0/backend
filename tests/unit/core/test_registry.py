@@ -65,6 +65,7 @@ class TestBuiltInModules:
             "organizations",
             "audit",
             "config",
+            "jobs",
             "admin",
         ]
         assert registry.task_modules["auth.cleanup"] == "auth"
@@ -97,6 +98,9 @@ class TestCoreSettings:
         } == {
             "core.idempotency_retention_hours": (24, 1, 168),
             "core.outbox_retention_hours": (168, 24, 8_760),
+            "core.job_run_retention_days": (30, 1, 365),
+            "core.dead_letter_retention_days": (90, 7, 365),
+            "core.task_max_deliveries": (5, 2, 50),
         }
 
     def test_the_moved_environment_values_keep_the_owners_bounds(self) -> None:
@@ -176,6 +180,9 @@ class TestCollection:
             "notes.max_length",
             "core.idempotency_retention_hours",
             "core.outbox_retention_hours",
+            "core.job_run_retention_days",
+            "core.dead_letter_retention_days",
+            "core.task_max_deliveries",
         }
         assert set(registry.notifications) == {"notes.shared"}
         assert registry.topics == {"notes.created": "notes"}

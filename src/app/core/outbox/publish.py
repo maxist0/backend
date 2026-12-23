@@ -5,6 +5,7 @@ Design and delivery guarantees: documentation/outbox.md, ADR 0024.
 
 import uuid
 
+import structlog
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +25,9 @@ async def publish(db: AsyncSession, topic: str, **ids: str) -> uuid.UUID:
     A rollback drops the message with the rest of the transaction. Call it
     before the commit that ends the use case, never after.
 
+    The request id of the log context (bound by the request middleware)
+    travels with the message to the task's log context.
+
     Args:
         db: The caller's session; the caller commits.
         topic: A topic the module declares in `Module.topics`.
@@ -33,13 +37,24 @@ async def publish(db: AsyncSession, topic: str, **ids: str) -> uuid.UUID:
     Returns:
         The message id.
     """
-    message = OutboxMessage(id=uuid.uuid7(), topic=topic, payload=ids)
+    message = OutboxMessage(
+        id=uuid.uuid7(),
+        topic=topic,
+        payload=ids,
+        request_id=current_request_id(),
+    )
     db.add(message)
     # Delivered with the commit, not before; through pgBouncer too.
     await db.execute(
         text("SELECT pg_notify(:channel, '')"), {"channel": OUTBOX_CHANNEL}
     )
     return message.id
+
+
+def current_request_id() -> str | None:
+    """The request id bound in the log context, if any."""
+    value = structlog.contextvars.get_contextvars().get("request_id")
+    return str(value) if value is not None else None
 
 
 def _message_id(context: Context) -> uuid.UUID | None:

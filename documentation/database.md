@@ -85,7 +85,7 @@ On a route marked `Idempotent` the guard inserts the `idempotency_keys` row into
 - Avoid lazy loads in async code (they raise): use `selectinload` or `joinedload` in the query, or `await db.refresh(obj, [...])`.
 - Return ORM objects from crud and service functions and convert them to response models in the service or router; never return an ORM object from a route.
 - Bound every list: a list route uses `Pagination` and `paginate` from `app.core` (keyset pages on a UUID key, `limit` at most 100), with an index on the filter columns and the key ([module-features.md](module-features.md#listing-with-pagination)).
-- Lock rows in the documented order: `idempotency_keys` → `invitations` → `email_tokens` → `users` → `sessions` → `password_credentials` → ... → `organizations` → `memberships` → `org_roles` → `org_role_permissions` → `org_role_changes` → `org_groups` → `org_group_members` → `org_role_assignments` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
+- Lock rows in the documented order: `idempotency_keys` → `invitations` → `email_tokens` → `users` → `sessions` → `password_credentials` → ... → `organizations` → `memberships` → `org_roles` → `org_role_permissions` → `org_role_changes` → `org_groups` → `org_group_members` → `org_role_assignments` → `dead_letters` → `job_dispatches` ([authentication.md](authentication.md#serialisation)). The key row of a marked route is always the request's first lock (taken by its insert, before the service runs), so a parallel request with the same key waits there and never holds a business lock while it waits.
 - Database error text can contain user data. Code that reacts to a database error uses `constraint_name(exc)` or the SQLSTATE from `app.core`, and logs with `log_unexpected_error`.
 
 ## Row-level security
@@ -320,6 +320,7 @@ The tables of the transactional outbox ([ADR 0024](adr/0024-transactional-outbox
 | `payload` | jsonb | no | ids as strings, never personal data; the subscribed tasks get them as keyword arguments |
 | `published_at` | timestamptz | yes | set by the relay when it sent the message; index `ix_outbox_published_at` for the cleanup |
 | `created_at` | timestamptz | no | server default `now()` |
+| `request_id` | varchar(128) | yes | the request that published the message (the log context's request id); the relay passes it to the task as a label |
 
 `inbox`:
 
@@ -330,6 +331,71 @@ The tables of the transactional outbox ([ADR 0024](adr/0024-transactional-outbox
 | `processed_at` | timestamptz | no | server default `now()`; index `ix_inbox_processed_at` for the cleanup |
 
 The daily task `maintenance.outbox_cleanup` deletes published outbox rows and inbox rows older than `core.outbox_retention_hours` (7 days), in batches of 1000. Neither table holds personal data.
+
+## Schema: job tracking (core)
+
+The tables of the job tracking ([ADR 0035](adr/0035-job-tracking-dead-letters-and-the-jobs-module.md), [redis.md → Job tracking](redis.md#job-tracking)). The models are in `src/app/core/jobs/models.py`; importing `app.core` registers them. They have no row-level security and no foreign key to a module's table (`resolved_by` and `actor_id` hold a user id without one). `app_rw` keeps the default privileges: the worker inserts, the `jobs` module updates and the cleanup deletes.
+
+`job_runs`: one row per run of a task in a worker. Never the arguments and never an error message.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key (UUIDv7) |
+| `task_id` | varchar(64) | no | taskiq's message id; every attempt of a message shares it; index `ix_job_runs_task_id` |
+| `task_name` | varchar(200) | no | index `ix_job_runs_task_name_started_at` on `(task_name, started_at)` |
+| `module` | varchar(64) | no | the module that defines the task, `core` for the core's own |
+| `status` | varchar(32) | no | CHECK: `succeeded`, `retrying`, `failed`, `timed_out`, `skipped_disabled`, `skipped_paused`, `dead_lettered`; index `ix_job_runs_status` |
+| `attempt` | smallint | no | 1 for the first run, 2 for the first retry |
+| `delivery` | integer | yes | how often this attempt was delivered; empty when the count was not available |
+| `outbox_message_id` | uuid | yes | the outbox message that caused the run |
+| `request_id` | varchar(128) | yes | the request that caused the message |
+| `dispatch_id` | uuid | yes | the admin's dispatch (replay, run now, manual start) that sent the message, from the label `job_dispatch_id`; no foreign key (both are deleted after 30 days); index `ix_job_runs_dispatch_id` |
+| `worker_id` | varchar(200) | no | `<host>:<pid>:<suffix>` of the worker process |
+| `started_at`, `finished_at` | timestamptz | no | index `ix_job_runs_started_at` for the cleanup and the time filter |
+| `duration_ms` | integer | no | |
+| `error_type` | varchar(128) | yes | the exception's class name |
+| `summary` | jsonb | yes | the counts the task returned (`dict[str, int]`) |
+
+`dead_letters`: a task message that failed for good, kept for a replay.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key (UUIDv7) |
+| `task_id` | varchar(64) | no | index `ix_dead_letters_task_id` |
+| `task_name` | varchar(200) | no | partial index `ix_dead_letters_open_task_name` on `task_name` where `status = 'open'`: the open count (the sidebar badge) and the bulk replay of one task |
+| `kwargs` | jsonb | no | the message's keyword arguments: ids and primitives only. These can name users, which is why the retention covers open rows too |
+| `labels` | jsonb | no | only `outbox_message_id`, `request_id` and `job_deadline` |
+| `reason` | varchar(32) | no | CHECK: `failed`, `retries_exhausted`, `delivery_cap`, `expired` |
+| `error_type` | varchar(128) | yes | |
+| `attempts` | smallint | no | |
+| `status` | varchar(16) | no | CHECK: `open` (server default), `replayed`, `discarded` |
+| `resolved_by`, `resolved_at` | uuid, timestamptz | yes | the admin and the time of a replay or discard |
+| `created_at`, `updated_at` | timestamptz | no | server default `now()`; index `ix_dead_letters_created_at` for the cleanup |
+
+`job_dispatches`: the replays, "run now" requests and manual starts that the relay sends after the commit ([outbox.md → Admin dispatches](outbox.md#admin-dispatches)).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | primary key (UUIDv7, so its order is the creation order); partial index `ix_job_dispatches_pending` on `id` where `dispatched_at IS NULL` for the relay's scan |
+| `kind` | varchar(16) | no | CHECK: `replay`, `run_now`, `manual` |
+| `task_name` | varchar(200) | no | |
+| `kwargs`, `labels` | jsonb | no | the message to send; labels such as `outbox_message_id`, `request_id`, `job_force` |
+| `actor_id` | uuid | yes | the admin; empty for the system |
+| `dead_letter_id` | uuid | yes | foreign key to `dead_letters.id`, `ON DELETE SET NULL`, because the cleanup may delete the dead letter first; index `ix_job_dispatches_dead_letter_id` |
+| `dispatched_at` | timestamptz | yes | set by the relay when it sent the message; index `ix_job_dispatches_dispatched_at` for the cleanup |
+| `created_at` | timestamptz | no | server default `now()` |
+
+`job_pauses`: a paused cron task, one row per task.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `task_name` | varchar(200) | no | primary key |
+| `reason_category` | varchar(32) | no | CHECK: the reason categories of [audit.md → Reasons](audit.md#reasons) |
+| `until` | timestamptz | yes | the pause ends on its own then; empty: until resumed |
+| `actor_id` | uuid | yes | the admin who paused it |
+| `created_at` | timestamptz | no | server default `now()`; a changed pause sets it again |
+
+The daily task `maintenance.jobs_cleanup` (04:53 UTC) deletes `job_runs` and sent `job_dispatches` older than `core.job_run_retention_days` (30 days) and `dead_letters` older than `core.dead_letter_retention_days` (90 days), in batches of 1000 and at most 100 batches per table and run.
 
 ## Schema: runtime flags and settings (core)
 
@@ -499,6 +565,7 @@ A partial unique index `uq_invitations_org_id_email_open` on (`org_id`, `email`)
 | `9d8a2544c68c` | add `login_challenges.login_method` (nullable, no table rewrite) with its CHECK added `NOT VALID` and validated in its own transaction; `lock_timeout` 5 s |
 | `f443be92b8a4` | add `audience` to `sessions` and `login_challenges` (constant default `user`, no table rewrite) and `sessions.auth_time` (nullable, then the default `now()`, all under one short ACCESS EXCLUSIVE lock in lock order, `lock_timeout` 5 s); in autocommit: the CHECKs validated, `auth_time` backfilled in batches of 2,000 with the family's first `created_at`, then NOT NULL through a validated CHECK (no table scan under the lock). Re-runnable after a partial run. The downgrade deletes admin login challenges, revokes live admin sessions (`admin_sessions_removed`) and drops the columns |
 | `993d23dba3cf` | add `audit_event_pii.reason` (nullable, no default: a catalogue change under a short ACCESS EXCLUSIVE lock, `lock_timeout` 5 s); `app_rw` keeps its table-level `INSERT`; `audit_purge_pii` and `audit_forget_subject` delete whole rows, so the text goes with them unchanged; the downgrade drops the column and its texts |
+| `eb55e39f436b` | add the core tables `job_runs`, `dead_letters`, `job_dispatches` and `job_pauses` (new tables; `app_rw` keeps the default privileges) and the nullable column `outbox.request_id` (no default, a catalogue change under a short ACCESS EXCLUSIVE lock, `lock_timeout` 5 s); the downgrade drops the four tables with their run history, dead letters, pending dispatches and pauses, and the column |
 
 On 2026-11-22 this baseline replaced the revisions `37a0d49f8bbc`, `8b82d1b725c0` and `14e82733e84f`; no data existed on any of them. A local database created before that is still stamped with a deleted revision, and Alembic stops with "Can't locate revision". Recreate it; never `alembic stamp` it onto the baseline, because its schema differs from the baseline's (enum types, constraint names, columns) and `stamp` changes only the version row:
 

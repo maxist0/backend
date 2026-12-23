@@ -16,6 +16,7 @@ async def cleanup_ended_login_challenges(
     *,
     batch_size: int = CLEANUP_BATCH_SIZE,
     max_batches: int = CLEANUP_MAX_BATCHES,
+    dry_run: bool = False,
 ) -> tuple[int, bool]:
     """Delete expired or used login challenges, one transaction per batch.
 
@@ -23,15 +24,22 @@ async def cleanup_ended_login_challenges(
         db: The task's session; committed after every batch.
         batch_size: Rows per delete statement.
         max_batches: Batches in this run.
+        dry_run: Count only: the batches run in one transaction that is
+            rolled back.
 
     Returns:
         The deleted rows, and whether the run stopped at `max_batches`.
     """
     total = 0
+    capped = True
     for _ in range(max_batches):
         deleted = await crud.delete_ended_login_challenges(db, batch_size)
-        await db.commit()
+        if not dry_run:
+            await db.commit()
         total += deleted
         if deleted < batch_size:
-            return total, False
-    return total, True
+            capped = False
+            break
+    if dry_run:
+        await db.rollback()
+    return total, capped
